@@ -14,6 +14,8 @@ function token(value:unknown,epoch:string):Token|undefined{
  * adapter's opener-attributed events can add a page; arbitrary target IDs cannot. */
 export function existingPageConnection(client:NativeClient,root:Token,initial:Value[]=[]):EngineConnection{
   const claims=new Map<number,Token>([[root.tabId,root]]),routes=new Map<string,number>(),detachedReasons=new Map<number,string>();
+  // Tabs Chrome detached the debugger from while they stayed open: closing the session still closes the ones it opened.
+  const detachedClaims=new Map<number,Token>();
   const listeners=new Set<(event:Event)=>void|Promise<void>>(),queued:Event[]=[];
   let closed=false;
   const emit=(event:Event)=>{
@@ -34,9 +36,10 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
     }
     if(event.method==='Newton.pageClosed'){
       const reason=typeof event.params.reason==='string'&&/^[a-z_]{1,40}$/.test(event.params.reason)?event.params.reason:undefined;
-      if(reason)detachedReasons.set(owned.tabId,reason);
+      if(reason){detachedReasons.set(owned.tabId,reason);if(detachedClaims.size<32)detachedClaims.set(owned.tabId,owned);}
       claims.delete(owned.tabId);for(const [route,id] of routes)if(id===owned.tabId)routes.delete(route);
-      emit({method:'Target.targetDestroyed',params:{targetId:`tab_${owned.tabId}`},sessionId:null});return;
+      // The reason goes with the page's end, so an act on it says Chrome detached it rather than an unknown page.
+      emit({method:'Target.targetDestroyed',params:{targetId:`tab_${owned.tabId}`,...(reason?{reason}:{})},sessionId:null});return;
     }
     if(event.method==='Target.attachedToTarget'&&typeof event.params.sessionId==='string'){
       const route=event.params.sessionId;
@@ -82,9 +85,12 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
       if(closed)return;closed=true;unsubscribe();listeners.clear();queued.length=0;
       try{
         if(client.signal.aborted)return;
+        // An adapter before 0.7.36 refuses these, and the tab may have closed since: neither fails the stop.
+        const detached=Promise.allSettled([...detachedClaims.values()].map(token=>client.call('release',{token,close:true})));
         const results=await Promise.allSettled([...claims.values()].map(token=>client.call('release',{token,close:true})));
+        await detached;
         const failed=results.find(result=>result.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
-      }finally{claims.clear();routes.clear();client.close();}
+      }finally{claims.clear();detachedClaims.clear();routes.clear();client.close();}
     },
   };
 }

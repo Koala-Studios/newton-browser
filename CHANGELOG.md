@@ -7,6 +7,18 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.36] - 2026-11-29
+
+### Fixed
+
+- A page Chrome took away by detaching its debugger now says so. When Chrome ended the debugger session on a tab
+  (`target_closed`, `canceled_by_user`), the next act on that page failed as a bare `unknown_page` and Chrome's reason
+  was lost; it now fails `connection_lost` with "Chrome detached the debugger from this tab (reason)." A tab the person
+  closed is still `unknown_page`.
+- Stopping a session closes the new tabs it opened even after Chrome detached the debugger from them, instead of
+  leaving them open in the person's browser. An operator's own tab is never closed. The tab add-on keeps that record,
+  so existing mode needs its worker updated. Test: tab-detached-created.
+
 ## [0.7.35] - 2026-11-25
 
 ### Fixed

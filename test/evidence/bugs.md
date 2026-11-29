@@ -3600,3 +3600,16 @@ dialog is shown and nothing else about the page changes. The fixture passes here
 chooser and two through a multiple one reach the page's change handler, two files on a single chooser and a
 button that opens nothing are refused with details, and a plain element is still refused before any click.
 The tab add-on's method allow-list gains `Page.setInterceptFileChooserDialog`.
+
+# A new tab Chrome detached left every act unknown_page and the tab open — fixed in 0.7.36
+
+Observed 2026-11-27 in the operator's own Chrome (existing mode, new_tab on login.tailscale.com/admin): session_start
+returned a page, the next act failed `unknown_page` and pages_list was empty, three times; three sign-in tabs stayed
+open and no session could close them. Chrome's debugger detach (`Newton.pageClosed` with a reason since 0.7.31)
+removed the page from the directory, so an act failed there before the connection could name the reason, and the tab
+add-on dropped the claim, so release with close had nothing to close. Fix: `Target.targetDestroyed` from a tab
+connection carries the reason and the directory keeps it for that page (`connection_lost` with the reason); the add-on
+remembers a created tab Chrome detached while it stays open, and the session's own release closes it (never an
+operator tab, never one already closed or claimed again). Why Chrome detached on that page is not yet known; the next
+case names it. Test: `test/tab-detached-created.test.mjs` (4 cases, all fail on 0.7.35).
+

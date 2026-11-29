@@ -38,6 +38,9 @@ export class TabClaims {
   private accepting = true;
   private creating=0;
   private readonly closingCreatedTabs=new Set<number>();
+  /** Tabs opened for a session that Chrome detached the debugger from while they stayed open (Nov 27: three stray
+   * Tailscale sign-in tabs). The claim is over, but the session's own release may still close them. */
+  private readonly detachedCreated=new Map<number,{owner:Owner;generation:number}>();
   private readonly creationJobs=new Map<Promise<ClaimToken>,Owner>();
   private readonly closeLimitMs: number;
   private readonly inputHoldMs: number;
@@ -175,6 +178,7 @@ export class TabClaims {
     const claim = this.claims.get(tabId);
     if (!claim) return;
     claim.browserDetached = true;
+    if (claim.created && this.detachedCreated.size < 32) this.detachedCreated.set(tabId, { owner: claim.owner, generation: claim.generation });
     // A pending revoke sees the proof and ends the claim itself.
     if (claim.state === "revoking") return;
     if (claim.state === "reserved") { void this.revoke(claim).catch(() => undefined); return; }
@@ -185,6 +189,14 @@ export class TabClaims {
   }
   /** Releases a claim. With close, a tab opened for the session is also closed; an operator tab is only released. */
   async release(owner: Owner, token: ClaimToken, close?: { remove(tabId: number): Promise<void> }): Promise<void> {
+    const detached = this.detachedCreated.get(token.tabId);
+    if (detached && detached.owner === owner && detached.generation === token.generation && token.epoch === this.epoch
+      && !this.claims.has(token.tabId)) {
+      this.detachedCreated.delete(token.tabId);
+      // Nothing is attached any more, so no dialog can be answered: a tab that will not close stays open.
+      if (close) await within(close.remove(token.tabId), this.closeLimitMs).catch(() => undefined);
+      return;
+    }
     const claim = this.require(owner, token);
     if (close && claim.created && await this.closeAttached(claim, close)) return;
     await this.revoke(claim);
@@ -214,8 +226,11 @@ export class TabClaims {
     try { await within(Promise.resolve().then(() => this.api.sendCommand({ tabId: claim.tabId }, "Page.handleJavaScriptDialog", { accept: leave })), 1000); }
     catch { /* the dialog closed first */ }
   }
+  /** The tab itself closed: nothing is left to close for it. */
+  removed(tabId: number): void { this.detachedCreated.delete(tabId); }
   async disconnect(owner: Owner): Promise<void> {
     this.owners.delete(owner);
+    for (const [tabId, detached] of this.detachedCreated) if (detached.owner === owner) this.detachedCreated.delete(tabId);
     await this.releaseAll(owner);
   }
   /** Releases one connection's tabs and pending creations; other connections keep theirs. */

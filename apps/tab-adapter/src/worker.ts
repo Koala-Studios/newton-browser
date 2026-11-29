@@ -95,7 +95,7 @@ const pageClosed=(tabId:number,reason?:string)=>{
   authority.detached(tabId);
 };
 chrome.debugger.onDetach.addListener((source, reason) => { if (source.tabId) pageClosed(source.tabId, reason ?? "unknown"); });
-chrome.tabs.onRemoved.addListener(tabId=>pageClosed(tabId));
+chrome.tabs.onRemoved.addListener(tabId=>{pageClosed(tabId);authority.removed(tabId);});
 chrome.webNavigation.onCreatedNavigationTarget.addListener(details=>{
   void authority.claimPopup(details.tabId,details.sourceTabId).then(claim=>{
     if(!claim)return;const connectionId=ids.get(claim.owner);if(!connectionId)return;

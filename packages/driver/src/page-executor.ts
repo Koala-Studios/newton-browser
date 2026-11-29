@@ -430,8 +430,9 @@ export class PageExecutor implements EngineExecutor {
           if(pageId){const page=this.directory.stamp(pageId);if(page.frameId===event.params.frameId)this.directory.describe(page,{url:string(event.params.url)});}
           this.conditionWaiters.forEach(wake => wake());
         } else if (event.method === "Target.targetDestroyed") {
-          const pageId=string(event.params.targetId);
-          this.directory.removePage(pageId);this.domRevisions.delete(pageId);this.attachingPages.delete(pageId);this.pendingNavigations.delete(pageId);
+          const pageId=string(event.params.targetId),reason=string(event.params.reason);
+          // A tab connection names why Chrome ended the page (target_closed, canceled_by_user); keep it for the next act.
+          this.directory.removePage(pageId,/^[a-z_]{1,40}$/.test(reason)?`Chrome detached the debugger from this tab (${reason}).`:undefined);this.domRevisions.delete(pageId);this.attachingPages.delete(pageId);this.pendingNavigations.delete(pageId);
           this.pageAttachments.get(pageId)?.controller.abort();
           for(const [route,owner] of this.routes)if(owner===pageId){this.directory.detachRoute(route);this.routes.delete(route);this.routeParents.delete(route);this.dialogs.delete(route);}
           this.conditionWaiters.forEach(wake => wake());

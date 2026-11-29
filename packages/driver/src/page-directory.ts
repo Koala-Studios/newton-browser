@@ -23,6 +23,9 @@ export class PageDirectory {
   private readonly routeOrder = new Map<string, number>();
   private nextRoute = 1;
   private selected: string | undefined;
+  /** Why pages ended that the browser took away (Chrome detached its debugger), so a later act on one says so. */
+  private readonly ended = new Map<string, string>();
+  private selectedEnded: string | undefined;
   constructor(connectionEpoch: string, claimGeneration = 1) {
     this.connectionEpoch = connectionEpoch; this.claimGeneration = claimGeneration;
   }
@@ -64,14 +67,21 @@ export class PageDirectory {
     if (!page || page.frames.get(frameId)?.route !== route) return;
     this.removeDescendants(page, frameId); page.frames.delete(frameId); this.pruneRefs();
   }
-  removePage(pageId: string): void {
-    this.pages.delete(pageId);
-    if (this.selected === pageId) this.selected = this.pages.keys().next().value;
+  removePage(pageId: string, endedBecause?: string): void {
+    const existed = this.pages.delete(pageId);
+    if (existed && endedBecause) {
+      if (this.ended.size >= 32) this.ended.delete(this.ended.keys().next().value!);
+      this.ended.set(pageId, endedBecause);
+    }
+    if (this.selected === pageId) {
+      this.selected = this.pages.keys().next().value;
+      this.selectedEnded = this.selected ? undefined : endedBecause;
+    }
     this.pruneRefs();
   }
   select(pageId: string): EnginePageStamp { const stamp = this.stamp(pageId); this.selected = pageId; return stamp; }
   stamp(pageId = this.selected): EnginePageStamp {
-    if (!pageId) throw new EngineError("unknown_page");
+    if (!pageId) throw this.selectedEnded ? new EngineError("connection_lost", undefined, this.selectedEnded) : new EngineError("unknown_page");
     const page = this.page(pageId); const frame = page.frames.get(page.root);
     if (!frame) throw new EngineError("evidence_unavailable");
     return Object.freeze({ pageId, frameId: frame.id, documentGeneration: frame.documentGeneration });
@@ -163,7 +173,11 @@ export class PageDirectory {
     if (binding && this.liveRefs.get(bindingKey(binding)) === ref) this.liveRefs.delete(bindingKey(binding));
     this.refs.delete(ref);
   }
-  private page(id: string): Page { const page = this.pages.get(id); if (!page) throw new EngineError("unknown_page"); return page; }
+  private page(id: string): Page {
+    const page = this.pages.get(id); if (page) return page;
+    const ended = this.ended.get(id);
+    throw ended ? new EngineError("connection_lost", undefined, ended) : new EngineError("unknown_page");
+  }
   private removeDescendants(page: Page, id: string): void {
     for (const frame of [...page.frames.values()]) if (frame.parentId === id) { this.removeDescendants(page, frame.id); page.frames.delete(frame.id); }
   }
