@@ -16,12 +16,13 @@ import { SessionEngine } from "../../packages/driver/src/session-engine.ts";
 const ICON = `<svg viewBox="0 0 20 20" focusable="false" aria-hidden="true"><path d="M0 0h20v20H0z"/></svg>`;
 // Nested groups, as an app's cards and layout sections read: each is a node the accessibility tree keeps.
 const deep = (html, depth = 8) => '<div role="group">'.repeat(depth) + html + "</div>".repeat(depth);
-const ROW = name => `<tr><td><a href="/edit?rule=${encodeURIComponent(name)}">${name}</a></td><td>Product</td>
-<td><button type="button" onclick="document.title='paused ${name}'">${ICON}</button><a href="/analytics?rule=${encodeURIComponent(name)}">${ICON}</a></td></tr>`;
+const ROW = name => `<tr><td>${deep(`<a href="/edit?rule=${encodeURIComponent(name)}">${name}</a>`, 3)}</td><td>${deep("Product", 3)}</td>
+<td>${deep(`<button type="button" onclick="document.title='paused ${name}'">${ICON}</button><a href="/analytics?rule=${encodeURIComponent(name)}">${ICON}</a>`, 3)}</td></tr>`;
+const RULES = ["December gift", "Buy 3 get 1", ...Array.from({ length: 10 }, (_, index) => `Rule ${index + 3}`)];
 const APP = `<!doctype html><meta charset="utf-8"><title>Rules</title><main>
 ${Array.from({ length: 60 }, (_, card) => deep(`<h2>Card ${card}</h2><p>Some <b>text</b> about card ${card}.</p>`)).join("")}
 ${deep(`<button type="button" onclick="document.title='create'">Create rule</button>`)}
-${deep(`<table><thead><tr><th>Rule name</th><th>Trigger</th><th>Actions</th></tr></thead><tbody>${ROW("December gift")}${ROW("Buy 3 get 1")}</tbody></table>`)}
+${deep(`<table><thead><tr><th>Rule name</th><th>Trigger</th><th>Actions</th></tr></thead><tbody>${RULES.map(ROW).join("")}</tbody></table>`)}
 </main>`;
 const ADMIN = (port, top) => `<!doctype html><meta charset="utf-8"><title>Admin</title>
 <header><input aria-label="Search"><button>Notifications</button></header>
@@ -72,11 +73,14 @@ test("a read scoped to the app frame is whole, and unnamed row actions carry the
     const scoped = await engine.observe({ maxBytes: 16384, scope: { kind: "selector", selector: "iframe[name=app-iframe]" } });
     assert.equal(scoped.state, "available", JSON.stringify(scoped));
     assert.equal(named(scoped, "button", "Create rule").length, 1);
+    const rows = nodes => nodes.map(node => node.context?.find(item => item.role === "row")?.name);
     const pause = named(scoped, "button", "");
-    assert.equal(pause.length, 2, JSON.stringify(scoped));
-    assert.deepEqual(pause.map(node => node.context?.find(item => item.role === "row")?.name), ["December gift", "Buy 3 get 1"]);
-    const analytics = named(scoped, "link", "").filter(node => node.href?.includes("analytics"));
-    assert.deepEqual(analytics.map(node => node.context?.find(item => item.role === "row")?.name), ["December gift", "Buy 3 get 1"]);
+    assert.deepEqual(rows(pause), RULES, JSON.stringify(scoped));
+    assert.deepEqual(rows(named(scoped, "link", "").filter(node => node.href?.includes("analytics"))), RULES);
+    // A read scoped to the table inside the frame reaches every row's icons too.
+    const table = await engine.observe({ maxBytes: 16384, scope: { kind: "selector", selector: "table" } });
+    assert.equal(table.state, "available", JSON.stringify(table));
+    assert.deepEqual(rows(named(table, "button", "")), RULES);
     // Named controls keep their view: a row context is added only where the control has no name of its own.
     assert.equal(named(scoped, "link", "December gift")[0].context, undefined);
     const clicked = await engine.submit({ commandId: 1, action: { kind: "click", target: { kind: "ref", ref: pause[1].ref } }, timeoutMs: 10_000, maxBytes: 8192, observe: "none" });

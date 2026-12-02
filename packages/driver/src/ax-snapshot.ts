@@ -48,11 +48,12 @@ const terminalRoles = new Set(['StaticText', 'InlineTextBox', 'button', 'link', 
  * Static text leaves cannot contain controls, so their inline layout fragments
  * need not cross either the private pipe or native-messaging transport.
  */
-/** An embedded frame (wholeWhenShort) is read whole when the bounded read stops short: an app's controls sit deep in
- * one frame, and the page outside it is read separately. */
-export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNodeId?: number, limits: {maxNodes:number;maxExpansionCalls:number}={maxNodes:4096,maxExpansionCalls:64}, queryText?: string, wholeWhenShort = false): Promise<{nodes: Ax[]; incomplete: boolean; primary: ReadonlySet<number>}> {
-  const maxNodes=Math.max(1,Math.min(4096,limits.maxNodes));
-  const maxExpansionCalls=Math.max(0,Math.min(64,limits.maxExpansionCalls));
+/** An embedded frame (whole) is read whole, up to the walk's node bound, without role queries: an app's controls sit
+ * deep in its one frame, Chromium withholds role queries from a frame it throttles, and the page around the frame is
+ * read separately. */
+export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNodeId?: number, limits: {maxNodes:number;maxExpansionCalls:number}={maxNodes:4096,maxExpansionCalls:64}, queryText?: string, whole = false): Promise<{nodes: Ax[]; incomplete: boolean; primary: ReadonlySet<number>}> {
+  const maxNodes=whole?AX_WALK_NODES:Math.max(1,Math.min(4096,limits.maxNodes));
+  const maxExpansionCalls=whole?AX_WALK_NODES:Math.max(0,Math.min(64,limits.maxExpansionCalls));
   const initial = scopeBackendNodeId === undefined
     ? await send('Accessibility.getFullAXTree', {frameId, depth: 4})
     : await send('Accessibility.getPartialAXTree', {backendNodeId: scopeBackendNodeId, fetchRelatives: true});
@@ -63,7 +64,6 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
   const named = (node: Ax) => !!queryText && [object(node.name).value, object(node.description).value].some(value => typeof value === 'string' && nameMatches(value, queryText, false));
   const bound = (batch: Ax[], cap: number) => (queryText ? [...batch.filter(named), ...batch.filter(node => !named(node))] : batch).slice(0, cap);
   const primary = new Set<number>();
-  let walked = false;
   const add = (batch: Ax[]) => {
     for (const node of batch) {
       if (typeof node.nodeId !== 'string') { incomplete = true; continue; }
@@ -78,7 +78,7 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
   const rootBackend = scopeBackendNodeId ?? [...found.values()].find(node => object(node.role).value === 'RootWebArea')?.backendDOMNodeId;
   // Scoped reads already have a concrete subtree. Cross-frame queryAXTree can
   // withhold its response; expand that subtree through bounded child reads below.
-  if (scopeBackendNodeId === undefined && Number.isSafeInteger(rootBackend) && Number(rootBackend) > 0) {
+  if (!whole && scopeBackendNodeId === undefined && Number.isSafeInteger(rootBackend) && Number(rootBackend) > 0) {
     // An article's broad link tree must not exhaust traversal before a deeply
     // nested search/form field. Query these scarce high-value roles in Chromium,
     // then fetch their ancestor paths for the same scope/context projection.
@@ -99,14 +99,13 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
     const replies = queried.map(([role]) => bounded(send('Accessibility.queryAXTree',{...root,role})));
     releaseRoleQueries(send, root);
     const matches = await Promise.allSettled(replies);
-    // A frame that withholds its role queries (an embedded app throttled out of view or in a background tab) is read
-    // whole instead: a bounded expansion stops long before an app's controls.
+    // A page that withholds its role queries (a background tab of the person's Chrome) is read whole instead: a bounded
+    // expansion stops long before its deep controls.
     if (matches.some(result => result.status === 'rejected' && unanswered(result.reason))) {
-      walked = true;
       const tree = await walkAXTree(send, frameId);
       if (tree) {
-        const whole = new Map(tree.map(node => [String(node.nodeId), node]));
-        markMainContent(whole, primary);
+        const byId = new Map(tree.map(node => [String(node.nodeId), node]));
+        markMainContent(byId, primary);
         return {nodes: tree, incomplete: false, primary};
       }
     }
@@ -146,7 +145,11 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
       if (Array.isArray(node.childIds) && node.childIds.some(child => typeof child === 'string' && !found.has(child))) pending.push(id);
       if (pending.length === 8) break;
     }
-    if (!pending.length) break;
+    if (!pending.length) {
+      // Every expandable node came back with all its children: the tree is whole, whatever bounded shortcut ran short.
+      if (found.size < maxNodes && !needsExpansion()) incomplete = false;
+      break;
+    }
     if (calls >= maxExpansionCalls || found.size >= maxNodes) { incomplete = true; break; }
     // Independent read-only branches share one bounded batch; every result is
     // consumed before issuing more work. No timers, global AX cache or polling.
@@ -160,10 +163,6 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
       const children = found.get(id)?.childIds;
       if (Array.isArray(children) && children.some(child => typeof child === 'string' && !found.has(child))) incomplete = true;
     }
-  }
-  if (incomplete && wholeWhenShort && scopeBackendNodeId === undefined && !walked) {
-    const tree = await walkAXTree(send, frameId);
-    if (tree) { found.clear(); for (const node of tree) found.set(String(node.nodeId), node); incomplete = false; }
   }
   markMainContent(found, primary);
   return {nodes: [...found.values()], incomplete, primary};

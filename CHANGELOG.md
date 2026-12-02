@@ -7,6 +7,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.38] - 2026-12-02
+
+### Fixed
+
+- An embedded frame is read whole (up to 20,000 accessibility nodes) without role queries, for page and scoped reads
+  alike. In 0.7.37 a read scoped inside an app frame (its rules table) still used the bounded expansion and missed the
+  row icons; a frame Chromium throttles no longer costs the 2.5 s role-query wait first. A read whose expansion reaches
+  every node is whole, not `rendered_subset`. Test: app-frame-controls.
+
 ## [0.7.37] - 2026-12-02
 
 ### Fixed

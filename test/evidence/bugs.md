@@ -3628,3 +3628,9 @@ app's controls already had refs; two defects remained there and are fixed: a rea
 icon actions had empty names with no row (their tooltip names them only on hover); they now carry the row's first
 other cell as `context`. Test: `test/engine-regressions/app-frame-controls.test.mjs` (both cases fail on 0.7.36).
 
+Follow-up, 0.7.38: checked live after 0.7.37 reached Work, a read scoped to the app's rules table (inside the frame)
+still missed the row icons and said `rendered_subset`: a scoped read used the bounded 64-call expansion, and the
+whole-tree read covered only unscoped frame reads. An embedded frame is now read whole up to the walk's node bound in
+every read, without role queries (so a throttled frame no longer waits 2.5 s for them first), and a read whose
+expansion reaches every node is whole. The test adds a twelve-row nested table and a read scoped to it.
+
