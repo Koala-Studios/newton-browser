@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ENGINE_ERRORS, EngineError, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
+import { ENGINE_ERRORS, EngineError, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
 import { CommandContext } from "./command-context.ts";
 import type { EngineConnection, EngineWire } from "./connection.ts";
 import { PageDirectory, type NodeBinding } from "./page-directory.ts";
@@ -18,6 +18,9 @@ const OWN_FILE_INPUT_FUNCTION="function(){const isFile=n=>n&&n.localName==='inpu
 // A combobox built as a wrapper (chips, a toggle and a filter input inside role=combobox) takes typed text in the one
 // text field it holds, as a person's typing goes there after they click it.
 const OWN_TEXT_FIELD_FUNCTION="function(){if(this.getAttribute&&this.getAttribute('role')!=='combobox')return 'not_found';const text=n=>(n.localName==='input'&&['text','search','email','url','tel','number',''].includes((n.getAttribute('type')||'').toLowerCase())||n.localName==='textarea'||n.isContentEditable&&!(n.parentElement&&n.parentElement.isContentEditable))&&!n.disabled&&n.getClientRects().length>0;const found=[...this.querySelectorAll('input,textarea,[contenteditable]')].filter(text);return found.length===1?found[0]:found.length?'ambiguous':'not_found';}";
+// The text of the first cell in this element's table row that does not hold it: an icon-only row action (pause, edit)
+// reads no name until its tooltip shows on hover, and its row tells it from the same icon in the other rows.
+const ROW_LABEL_FUNCTION="function(){const row=this.closest&&this.closest('tr,[role=\"row\"]');if(!row)return '';for(const cell of row.children){if(cell.contains(this))continue;const text=(cell.innerText||'').replace(/\\s+/g,' ').trim();if(text)return text.slice(0,200);}return '';}";
 import {resolveTextEditRange} from './text-edit-range.ts';
 import {nativeSelectionCommands,EDIT_SELECTION_READ} from './native-edit-selection.ts';
 import type {EngineEdit} from '@newton-browser/core';
@@ -1565,7 +1568,7 @@ export class PageExecutor implements EngineExecutor {
       const scopeNode=scoped?.frameId===frame.frameId?scoped.backendNodeId:undefined;
       try {
         const binding = this.directory.binding(frame, 1);
-        let result = await readAXSnapshot((method, params) => context.read(() => this.send(binding, method, params)), frame.frameId, scopeNode, undefined, query?.text);
+        let result = await readAXSnapshot((method, params) => context.read(() => this.send(binding, method, params)), frame.frameId, scopeNode, undefined, query?.text, frame.frameId !== page.frameId);
         // A committed document can precede an observable AX root. Refresh only
         // after a proven loading transition, using the existing deadline. Pages
         // with usable controls never acquire a global load/settle wait.
@@ -1587,7 +1590,8 @@ export class PageExecutor implements EngineExecutor {
           }
         }
         if (visited > 20_000) { incomplete = true; break; }
-        const projection = readAXControls(raw, scopeNode);
+        // Observe reads each frame inside the scope itself, so a frame there does not leave this one incomplete.
+        const projection = readAXControls(raw, scopeNode, true);
         if (!projection.foundScope) throw new EngineError("evidence_unavailable");
         incomplete ||= projection.incomplete;
         for (const {backendNodeId,view} of projection.controls) candidates.push({ view, binding: this.directory.binding(frame, backendNodeId), primary: result.primary.has(backendNodeId) });
@@ -1635,6 +1639,14 @@ export class PageExecutor implements EngineExecutor {
       return ["textbox", "searchbox", "combobox", "spinbutton", "textarea", "listbox"].includes(view.role) ? 0
         : ["button", "checkbox", "radio", "switch", "slider", "tab"].includes(view.role) ? 1 : 2;
     };
+    // Unnamed controls in a table row carry the row, so a model can choose one by ref without a screenshot.
+    let rowReads = 0;
+    for (const candidate of candidates) {
+      if (candidate.view.name || candidate.view.context?.some(item => item.role === "row")) continue;
+      if (++rowReads > 24) break;
+      const row = await this.rowLabel(context, candidate.binding).catch((error: unknown) => { if (context.cancellation) throw error; return ""; });
+      if (row) candidate.view = { ...candidate.view, context: [...(candidate.view.context ?? []), { role: "row", name: row }].slice(-3) };
+    }
     if (query) {
       // Text compares as names read (invisible characters dropped, whitespace collapsed, case ignored); a role finds its ARIA subclass roles.
       const roles = query.role ? rolesFor(query.role) : undefined;
@@ -1671,6 +1683,16 @@ export class PageExecutor implements EngineExecutor {
       ...(outputLimited?{incompleteReason:"output_limit" as const}:readFailed?{incompleteReason:"evidence_unavailable" as const}:incomplete?{incompleteReason:"rendered_subset" as const}:nodes.length<candidates.length?{incompleteReason:"work_limit" as const}:{}),
       snapshotId: published.snapshotId, expiredSnapshots: published.expiredSnapshots,
       nodes: nodes.map((node, i) => ({ ...node, ref: published.refs[i]! })) };
+  }
+  /** The first other cell's text in the element's table row, as it reads; empty outside a row. */
+  private async rowLabel(context: CommandContext, binding: NodeBinding): Promise<string> {
+    const resolved = await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId }));
+    const objectId = string(object(resolved.object).objectId);
+    if (!objectId) return "";
+    try {
+      const result = await context.read(() => this.send(binding, "Runtime.callFunctionOn", { objectId, functionDeclaration: ROW_LABEL_FUNCTION, returnByValue: true, silent: true }));
+      return readableName(string(object(result.result).value)).slice(0, 120);
+    } finally { void this.send(binding, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
   }
   /** One bounded read-only page query. Role-less elements that act like buttons (pointer cursor, onclick or
    * tabindex, a visible label, no interactive child), and a fixed layer covering the viewport centre with its controls. */

@@ -3613,3 +3613,18 @@ remembers a created tab Chrome detached while it stays open, and the session's o
 operator tab, never one already closed or claimed again). Why Chrome detached on that page is not yet known; the next
 case names it. Test: `test/tab-detached-created.test.mjs` (4 cases, all fail on 0.7.35).
 
+# An embedded app frame's controls were missing from observe in the operator's Chrome — fixed in 0.7.37
+
+Observed 2026-12-01 in Shopify admin (MediCrunch, the EG Auto Add to Cart app in its cross-site app frame), standalone
+0.7.29 in the operator's Chrome: observe returned no nodes from the app frame with `rendered_subset`, so every step was a
+`click_at` from a fresh screenshot and several were refused `stale_target` after small layout shifts. Cause: Chromium
+withholds role queries into a cross-site frame it throttles; observe then fell back to a 64-call tree expansion, which
+stops long before an app's controls when the app nests real accessibility nodes (groups, sections). 0.7.32 gave role
+targets a whole-tree walk for this case; observe never got it. Fix: observe walks the frame's tree whole (the same
+bounded walk, now shared in `ax-snapshot.ts`) when its role queries are withheld, and an embedded frame whose bounded
+read stops short is read whole as well. On the same page in Work's Chromium (frame in view, queries answered) the
+app's controls already had refs; two defects remained there and are fixed: a read scoped to the app's iframe was always
+`rendered_subset` (an iframe in the scope marked it partial though observe reads that frame), and the app's per-rule
+icon actions had empty names with no row (their tooltip names them only on hover); they now carry the row's first
+other cell as `context`. Test: `test/engine-regressions/app-frame-controls.test.mjs` (both cases fail on 0.7.36).
+

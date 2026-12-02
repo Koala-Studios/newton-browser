@@ -16,8 +16,9 @@ function compactHref(url: URL): string {
   return url.href.length>256?url.origin+url.pathname.slice(0,200)+(url.search?'?…':''):url.href;
 }
 
-/** Project relationships from AX evidence without per-control geometry or value reads. */
-export function readAXControls(raw: readonly Ax[], scopeBackendNodeId?: number): {
+/** Project relationships from AX evidence without per-control geometry or value reads. A scope holding a frame is
+ * incomplete here unless the caller reads that frame's document too (followsFrames). */
+export function readAXControls(raw: readonly Ax[], scopeBackendNodeId?: number, followsFrames = false): {
   controls: { backendNodeId: number; view: Omit<EngineFieldView, 'ref'> }[]; incomplete: boolean; foundScope: boolean;
 } {
   let incomplete = raw.length > 20_000;
@@ -66,7 +67,7 @@ export function readAXControls(raw: readonly Ax[], scopeBackendNodeId?: number):
   for(const node of nodes) {
     if(selected&&!selected.has(node))continue;
     const role=axRole(node);
-    if(selected&&['Iframe','iframe'].includes(role))incomplete=true;
+    if(selected&&!followsFrames&&['Iframe','iframe'].includes(role))incomplete=true;
     if(node.ignored||!roles.has(role)||!Number.isSafeInteger(node.backendDOMNodeId)||Number(node.backendDOMNodeId)<=0)continue;
     const props=list(node.properties);
     const property=(name:string)=>object(props.find(entry=>entry.name===name)?.value);

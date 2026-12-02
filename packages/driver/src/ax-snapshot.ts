@@ -5,12 +5,37 @@ const object = (value: unknown): Ax => value && typeof value === 'object' && !Ar
 const nodes = (value: unknown): Ax[] => Array.isArray(value) ? value.map(object) : [];
 // Chromium can withhold a role query's reply on pages with embedded frames. A query that does
 // not answer in time leaves the snapshot incomplete instead of holding it to the command deadline.
-const ROLE_QUERY_MS = 2500;
+export const ROLE_QUERY_MS = 2500;
+const UNANSWERED = 'role_query_timeout';
 const bounded = (reply: Promise<Ax>): Promise<Ax> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([reply, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('role_query_timeout')), ROLE_QUERY_MS); })])
+  void reply.catch(() => undefined);
+  return Promise.race([reply, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(UNANSWERED)), ROLE_QUERY_MS); })])
     .finally(() => clearTimeout(timer));
 };
+const unanswered = (error: unknown): boolean => error instanceof Error && error.message === UNANSWERED;
+// Chromium answers a role query only after the frame runs a rendering update, and it throttles a cross-site frame
+// scrolled out of view or hidden (or every frame of a background tab), so the query waits for good. The frame's
+// accessibility tree still reads at once.
+const AX_WALK_NODES = 20_000;
+const AX_LEAVES = new Set(['StaticText', 'InlineTextBox']);
+/** Every node of one frame's accessibility tree, read in bounded batches; undefined when the tree exceeds the bound, a
+ * read did not answer or a branch did not come back whole. */
+export async function walkAXTree(send: Send, frameId: string): Promise<Ax[] | undefined> {
+  const found = new Map<string, Ax>(), frontier: Ax[] = [];
+  const add = (batch: Ax[]) => { for (const node of batch) if (typeof node.nodeId === 'string' && !found.has(node.nodeId)) { found.set(node.nodeId, node); frontier.push(node); } };
+  const missing = (node: Ax) => !AX_LEAVES.has(String(object(node.role).value)) && Array.isArray(node.childIds) && node.childIds.some(id => typeof id === 'string' && !found.has(id));
+  try {
+    add(nodes((await bounded(send('Accessibility.getFullAXTree', {frameId, depth: 4}))).nodes));
+    while (frontier.length) {
+      if (found.size > AX_WALK_NODES) return undefined;
+      const batch: Ax[] = [];
+      while (frontier.length && batch.length < 8) { const node = frontier.shift()!; if (missing(node)) batch.push(node); }
+      for (const reply of await Promise.all(batch.map(node => bounded(send('Accessibility.getChildAXNodes', {id: node.nodeId, frameId}))))) add(nodes(reply.nodes));
+    }
+  } catch (error) { if (unanswered(error)) return undefined; throw error; }
+  return [...found.values()].some(missing) ? undefined : [...found.values()];
+}
 /** Chromium finishes a role query in a background tab of the operator's browser only when another
  * accessibility read arrives after it: no frames run there to complete it. A tiny read sent right
  * after the queries releases them and answers itself. */
@@ -23,7 +48,9 @@ const terminalRoles = new Set(['StaticText', 'InlineTextBox', 'button', 'link', 
  * Static text leaves cannot contain controls, so their inline layout fragments
  * need not cross either the private pipe or native-messaging transport.
  */
-export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNodeId?: number, limits: {maxNodes:number;maxExpansionCalls:number}={maxNodes:4096,maxExpansionCalls:64}, queryText?: string): Promise<{nodes: Ax[]; incomplete: boolean; primary: ReadonlySet<number>}> {
+/** An embedded frame (wholeWhenShort) is read whole when the bounded read stops short: an app's controls sit deep in
+ * one frame, and the page outside it is read separately. */
+export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNodeId?: number, limits: {maxNodes:number;maxExpansionCalls:number}={maxNodes:4096,maxExpansionCalls:64}, queryText?: string, wholeWhenShort = false): Promise<{nodes: Ax[]; incomplete: boolean; primary: ReadonlySet<number>}> {
   const maxNodes=Math.max(1,Math.min(4096,limits.maxNodes));
   const maxExpansionCalls=Math.max(0,Math.min(64,limits.maxExpansionCalls));
   const initial = scopeBackendNodeId === undefined
@@ -36,6 +63,7 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
   const named = (node: Ax) => !!queryText && [object(node.name).value, object(node.description).value].some(value => typeof value === 'string' && nameMatches(value, queryText, false));
   const bound = (batch: Ax[], cap: number) => (queryText ? [...batch.filter(named), ...batch.filter(node => !named(node))] : batch).slice(0, cap);
   const primary = new Set<number>();
+  let walked = false;
   const add = (batch: Ax[]) => {
     for (const node of batch) {
       if (typeof node.nodeId !== 'string') { incomplete = true; continue; }
@@ -71,6 +99,17 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
     const replies = queried.map(([role]) => bounded(send('Accessibility.queryAXTree',{...root,role})));
     releaseRoleQueries(send, root);
     const matches = await Promise.allSettled(replies);
+    // A frame that withholds its role queries (an embedded app throttled out of view or in a background tab) is read
+    // whole instead: a bounded expansion stops long before an app's controls.
+    if (matches.some(result => result.status === 'rejected' && unanswered(result.reason))) {
+      walked = true;
+      const tree = await walkAXTree(send, frameId);
+      if (tree) {
+        const whole = new Map(tree.map(node => [String(node.nodeId), node]));
+        markMainContent(whole, primary);
+        return {nodes: tree, incomplete: false, primary};
+      }
+    }
     const fields: Ax[] = [];
     matches.forEach((result, index) => {
       if (result.status === 'rejected') { incomplete = true; return; }
@@ -121,6 +160,10 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
       const children = found.get(id)?.childIds;
       if (Array.isArray(children) && children.some(child => typeof child === 'string' && !found.has(child))) incomplete = true;
     }
+  }
+  if (incomplete && wholeWhenShort && scopeBackendNodeId === undefined && !walked) {
+    const tree = await walkAXTree(send, frameId);
+    if (tree) { found.clear(); for (const node of tree) found.set(String(node.nodeId), node); incomplete = false; }
   }
   markMainContent(found, primary);
   return {nodes: [...found.values()], incomplete, primary};

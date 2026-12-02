@@ -1,7 +1,7 @@
 import { EngineError, nameMatches, readableName, rolesFor, type EnginePageStamp, type EngineTarget } from "@newton-browser/core";
 import type { CommandContext } from "./command-context.ts";
 import { type NodeBinding } from "./page-directory.ts";
-import { releaseRoleQueries } from "./ax-snapshot.ts";
+import { releaseRoleQueries, walkAXTree } from "./ax-snapshot.ts";
 
 type RecordValue = Record<string, unknown>;
 function object(value: unknown): RecordValue { return value && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : {}; }
@@ -97,25 +97,6 @@ const withheld = <T,>(reply: Promise<T>): Promise<T> => {
   void reply.catch(() => undefined);
   return Promise.race([reply, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new EngineError("search_incomplete")), AX_QUERY_MS); })]).finally(() => clearTimeout(timer));
 };
-// Chromium answers a role query only after the frame runs a rendering update, and it throttles a cross-site frame
-// scrolled out of view or hidden, so the query waits for good. The frame's accessibility tree still reads at once.
-const AX_WALK_NODES = 20_000;
-const AX_LEAVES = new Set(["StaticText", "InlineTextBox"]);
-/** Every node of one frame's accessibility tree, read in bounded batches; undefined when the tree exceeds the bound or
- * a branch did not come back whole. */
-async function walkAXTree(send: (method: string, params: RecordValue) => Promise<RecordValue>, frameId: string): Promise<RecordValue[] | undefined> {
-  const found = new Map<string, RecordValue>(), frontier: RecordValue[] = [];
-  const add = (nodes: RecordValue[]) => { for (const node of nodes) if (typeof node.nodeId === "string" && !found.has(node.nodeId)) { found.set(node.nodeId, node); frontier.push(node); } };
-  const missing = (node: RecordValue) => !AX_LEAVES.has(string(object(node.role).value)) && Array.isArray(node.childIds) && node.childIds.some(id => typeof id === "string" && !found.has(id));
-  add(array((await withheld(send("Accessibility.getFullAXTree", { frameId, depth: 4 }))).nodes));
-  while (frontier.length) {
-    if (found.size > AX_WALK_NODES) return undefined;
-    const batch: RecordValue[] = [];
-    while (frontier.length && batch.length < 8) { const node = frontier.shift()!; if (missing(node)) batch.push(node); }
-    for (const reply of await Promise.all(batch.map(node => withheld(send("Accessibility.getChildAXNodes", { id: node.nodeId, frameId }))))) add(array(reply.nodes));
-  }
-  return [...found.values()].some(missing) ? undefined : [...found.values()];
-}
 type SemanticNode = { binding: NodeBinding; name: string };
 const REMOVED = "The element was removed from the page; observe again.";
 const quoted = (value: string): string => JSON.stringify(value.length > 80 ? `${value.slice(0, 79)}…` : value);
@@ -274,10 +255,7 @@ export class TargetResolver {
     // A cross-site frame tests hits in its own document only, so it would take a click on content its hidden owner
     // keeps from view; such a frame holds no actionable target.
     if (!await this.shown(context, frame)) return {};
-    const tree = await walkAXTree(send, frame.frameId).catch((error: unknown) => {
-      if (error instanceof EngineError && error.code === "search_incomplete" && !error.detail) return undefined;
-      throw error;
-    });
+    const tree = await walkAXTree(send, frame.frameId);
     if (!tree) return { unanswered: `${this.directory.parent(frame) ? "An embedded frame" : "The page"} did not answer the accessibility search within ${AX_QUERY_MS / 1000} s.` };
     return { results: [{ nodes: tree.filter(node => axRoles.includes(string(object(node.role).value))) }] };
   }

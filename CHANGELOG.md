@@ -7,6 +7,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.37] - 2026-12-02
+
+### Fixed
+
+- Controls inside an embedded cross-site app frame come back from observe with refs when Chromium withholds role
+  queries into that frame (an app throttled out of view or in a background tab of the person's own Chrome). Observe
+  now reads such a frame's accessibility tree whole, as role targets have since 0.7.32, instead of a bounded expansion
+  that stopped before the app's controls and left the frame empty with `rendered_subset`. An embedded frame whose
+  bounded read stops short is read whole too, so a read scoped to an app frame is no longer partial for that reason.
+- A read scoped to an iframe element is no longer marked `rendered_subset` merely because it holds a frame: observe
+  reads that frame's document itself.
+- An icon-only control in a table row (a pause, analytics or edit icon whose tooltip names it only on hover) carries
+  its row, named by the row's first other cell, in `context`, so it can be chosen by ref without a screenshot.
+  Test: app-frame-controls.
+
 ## [0.7.36] - 2026-11-29
 
 ### Fixed
