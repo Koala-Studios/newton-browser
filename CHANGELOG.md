@@ -7,6 +7,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.39] - 2026-12-02
+
+### Fixed
+
+- A read scoped to an embedded frame includes the frames inside it. A frame nested in an included frame was checked
+  against that frame's document node, which the check never reaches, so it was always left out: the chat launcher an
+  app embeds was missing from a read scoped to the app, and the read still said it was whole. Only a frame directly
+  under the scoped element is checked now. Test: app-frame-controls.
+
 ## [0.7.38] - 2026-12-02
 
 ### Fixed

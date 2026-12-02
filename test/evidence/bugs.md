@@ -3634,3 +3634,10 @@ whole-tree read covered only unscoped frame reads. An embedded frame is now read
 every read, without role queries (so a throttled frame no longer waits 2.5 s for them first), and a read whose
 expansion reaches every node is whole. The test adds a twelve-row nested table and a read scoped to it.
 
+Follow-up, 0.7.39: on the same live page after 0.7.38, the app's chat launcher (a Freshdesk frame inside the app
+frame) was missing from a read scoped to the app's iframe. A frame nested in an included frame was checked with
+`FRAME_SCOPE_FUNCTION` against that frame's document node; the check walks parent elements and never reaches a
+document, so it always answered outside and the frame was dropped. On the fixture the read even said `available`.
+A frame inside a frame already read whole is now within the scope; only a frame directly under the scoped element is
+checked. The test adds a cross-site chat frame inside the app frame and asserts its button in the scoped read.
+

@@ -15,15 +15,18 @@ import { SessionEngine } from "../../packages/driver/src/session-engine.ts";
 // The app's row actions are icons whose tooltip names them only on hover, so they need their row to tell them apart.
 const ICON = `<svg viewBox="0 0 20 20" focusable="false" aria-hidden="true"><path d="M0 0h20v20H0z"/></svg>`;
 // Nested groups, as an app's cards and layout sections read: each is a node the accessibility tree keeps.
+// The chat frame inside the app is on a third site ([::1]), so it is a cross-site frame inside a cross-site frame.
 const deep = (html, depth = 8) => '<div role="group">'.repeat(depth) + html + "</div>".repeat(depth);
 const ROW = name => `<tr><td>${deep(`<a href="/edit?rule=${encodeURIComponent(name)}">${name}</a>`, 3)}</td><td>${deep("Product", 3)}</td>
 <td>${deep(`<button type="button" onclick="document.title='paused ${name}'">${ICON}</button><a href="/analytics?rule=${encodeURIComponent(name)}">${ICON}</a>`, 3)}</td></tr>`;
 const RULES = ["December gift", "Buy 3 get 1", ...Array.from({ length: 10 }, (_, index) => `Rule ${index + 3}`)];
-const APP = `<!doctype html><meta charset="utf-8"><title>Rules</title><main>
+const WIDGET = `<!doctype html><button type="button">Open chat</button>`;
+const APP = port => `<!doctype html><meta charset="utf-8"><title>Rules</title><main>
 ${Array.from({ length: 60 }, (_, card) => deep(`<h2>Card ${card}</h2><p>Some <b>text</b> about card ${card}.</p>`)).join("")}
 ${deep(`<button type="button" onclick="document.title='create'">Create rule</button>`)}
 ${deep(`<table><thead><tr><th>Rule name</th><th>Trigger</th><th>Actions</th></tr></thead><tbody>${RULES.map(ROW).join("")}</tbody></table>`)}
-</main>`;
+</main>
+<iframe title="Chat" style="position:fixed;right:0;bottom:0;width:120px;height:60px;border:0" src="http://[::1]:${port}/widget"></iframe>`;
 const ADMIN = (port, top) => `<!doctype html><meta charset="utf-8"><title>Admin</title>
 <header><input aria-label="Search"><button>Notifications</button></header>
 <main><iframe name="app-iframe" title="Rules app" style="position:absolute;top:${top}px;width:900px;height:700px;border:0" src="http://localhost:${port}/app"></iframe></main>`;
@@ -36,16 +39,17 @@ async function withApp(top, run) {
   const identity = createNewtonIdentity(store, { browserFamily: "chrome" });
   const fixture = http.createServer((request, response) => {
     response.setHeader("content-type", "text/html; charset=utf-8");
-    response.end(new URL(request.url, "http://fixture").pathname === "/app" ? APP : ADMIN(fixture.address().port, top));
+    const path = new URL(request.url, "http://fixture").pathname, port = fixture.address().port;
+    response.end(path === "/app" ? APP(port) : path === "/widget" ? WIDGET : ADMIN(port, top));
   });
-  await new Promise(resolve => fixture.listen(0, "127.0.0.1", resolve));
+  await new Promise(resolve => fixture.listen(0, "::", resolve));
   const owned = await ownedEngineConnection({ executablePath: browser.path, browserFamily: "chrome", profileStore: store, identityId: identity.id, ephemeralIdentity: true });
   const executor = new PageExecutor(owned);
   try {
     await executor.start(`http://127.0.0.1:${fixture.address().port}/`, { timeoutMs: 15_000 });
     const page = executor.bindPage();
-    for (const deadline = Date.now() + 5000; Date.now() < deadline && executor.directory.frames(page.pageId).length < 2;) await new Promise(resolve => setTimeout(resolve, 50));
-    assert.equal(executor.directory.frames(page.pageId).length, 2, "the app frame attached");
+    for (const deadline = Date.now() + 5000; Date.now() < deadline && executor.directory.frames(page.pageId).length < 3;) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(executor.directory.frames(page.pageId).length, 3, "the app frame and its chat frame attached");
     await run(new SessionEngine("app-frame-controls", executor), executor);
   } finally {
     await executor.close().catch(() => undefined);
@@ -73,6 +77,8 @@ test("a read scoped to the app frame is whole, and unnamed row actions carry the
     const scoped = await engine.observe({ maxBytes: 16384, scope: { kind: "selector", selector: "iframe[name=app-iframe]" } });
     assert.equal(scoped.state, "available", JSON.stringify(scoped));
     assert.equal(named(scoped, "button", "Create rule").length, 1);
+    // A frame the app embeds (its chat launcher, on a third site) is inside a read scoped to the app's frame.
+    assert.equal(named(scoped, "button", "Open chat").length, 1, JSON.stringify(scoped));
     const rows = nodes => nodes.map(node => node.context?.find(item => item.role === "row")?.name);
     const pause = named(scoped, "button", "");
     assert.deepEqual(rows(pause), RULES, JSON.stringify(scoped));
@@ -85,8 +91,9 @@ test("a read scoped to the app frame is whole, and unnamed row actions carry the
     assert.equal(named(scoped, "link", "December gift")[0].context, undefined);
     const clicked = await engine.submit({ commandId: 1, action: { kind: "click", target: { kind: "ref", ref: pause[1].ref } }, timeoutMs: 10_000, maxBytes: 8192, observe: "none" });
     assert.equal(clicked.reason, "completed", JSON.stringify(clicked));
-    const frame = executor.directory.frames(executor.bindPage().pageId).find(item => item.frameId !== executor.bindPage().frameId);
-    const title = async () => (await executor.send(executor.directory.binding(frame, 1), "Runtime.evaluate", { expression: "document.title", returnByValue: true })).result.value;
+    const titles = async () => Promise.all(executor.directory.frames(executor.bindPage().pageId).map(async frame =>
+      (await executor.send(executor.directory.binding(frame, 1), "Runtime.evaluate", { expression: "document.title", returnByValue: true })).result.value));
+    const title = async () => (await titles()).find(value => value.startsWith("paused")) ?? "";
     for (const deadline = Date.now() + 2000; Date.now() < deadline && await title() !== "paused Buy 3 get 1";) await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(await title(), "paused Buy 3 get 1");
   });

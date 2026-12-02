@@ -1557,7 +1557,8 @@ export class PageExecutor implements EngineExecutor {
           if(!container){index++;continue;}
           pending.splice(index,1);progressed=true;
           if(includedScopes.size>=17){incomplete=true;continue;}
-          if(await this.frameWithinScope(context,container,frame))includedScopes.set(frame.frameId,await this.resolver.document(context,frame));
+          // A frame inside a frame already read whole is within the scope; only one under the scoped element needs the check.
+          if(container!==scoped||await this.frameWithinScope(context,container,frame))includedScopes.set(frame.frameId,await this.resolver.document(context,frame));
         }
         if(!progressed)break;
       }
