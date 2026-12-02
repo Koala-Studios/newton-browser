@@ -72,7 +72,20 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
     }
   };
   add(nodes(initial.nodes));
-  const needsExpansion = () => [...found.values()].some(node => !terminalRoles.has(String(object(node.role).value))
+  // A scoped read comes back with the scope's ancestors and siblings; only the scope's own subtree is expanded, so a
+  // large page around it does not spend the bound or leave the read incomplete.
+  const scopeRoot = scopeBackendNodeId === undefined ? undefined : [...found.values()].find(node => node.backendDOMNodeId === scopeBackendNodeId);
+  const inScope = new Set<string>(scopeRoot ? [String(scopeRoot.nodeId)] : []);
+  const grow = () => {
+    const queue = [...inScope];
+    while (queue.length) {
+      const children = found.get(queue.pop()!)?.childIds;
+      if (Array.isArray(children)) for (const child of children) if (typeof child === 'string' && !inScope.has(child)) { inScope.add(child); queue.push(child); }
+    }
+  };
+  const within = (id: string) => !scopeRoot || inScope.has(id);
+  grow();
+  const needsExpansion = () => [...found.values()].some(node => within(String(node.nodeId)) && !terminalRoles.has(String(object(node.role).value))
     && Array.isArray(node.childIds) && node.childIds.some(id => typeof id === 'string' && !found.has(id)));
   if (scopeBackendNodeId === undefined && !needsExpansion()) return {nodes:[...found.values()],incomplete,primary};
   const rootBackend = scopeBackendNodeId ?? [...found.values()].find(node => object(node.role).value === 'RootWebArea')?.backendDOMNodeId;
@@ -141,7 +154,7 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
   for (;;) {
     const pending: string[] = [];
     for (const [id, node] of found) {
-      if (expanded.has(id) || terminalRoles.has(String(object(node.role).value))) continue;
+      if (expanded.has(id) || !within(id) || terminalRoles.has(String(object(node.role).value))) continue;
       if (Array.isArray(node.childIds) && node.childIds.some(child => typeof child === 'string' && !found.has(child))) pending.push(id);
       if (pending.length === 8) break;
     }
@@ -157,6 +170,7 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
     batch.forEach(id => expanded.add(id));
     const results = await Promise.allSettled(batch.map(id => send('Accessibility.getChildAXNodes', {id, frameId})));
     for (const result of results) if (result.status === 'fulfilled') add(nodes(result.value.nodes));
+    grow();
     const failed = results.find(result => result.status === 'rejected');
     if (failed?.status === 'rejected') throw failed.reason;
     for (const id of batch) {

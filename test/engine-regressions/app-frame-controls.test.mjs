@@ -27,9 +27,11 @@ ${deep(`<button type="button" onclick="document.title='create'">Create rule</but
 ${deep(`<table><thead><tr><th>Rule name</th><th>Trigger</th><th>Actions</th></tr></thead><tbody>${RULES.map(ROW).join("")}</tbody></table>`)}
 </main>
 <iframe title="Chat" style="position:fixed;right:0;bottom:0;width:120px;height:60px;border:0" src="http://[::1]:${port}/widget"></iframe>`;
+// The admin around the app is large: a read scoped to the app's iframe must not spend its bound on the iframe's siblings.
 const ADMIN = (port, top) => `<!doctype html><meta charset="utf-8"><title>Admin</title>
 <header><input aria-label="Search"><button>Notifications</button></header>
-<main><iframe name="app-iframe" title="Rules app" style="position:absolute;top:${top}px;width:900px;height:700px;border:0" src="http://localhost:${port}/app"></iframe></main>`;
+<main>${Array.from({ length: 40 }, (_, section) => deep(`<a href="/section/${section}">Section ${section}</a>`, 3)).join("")}
+<iframe name="app-iframe" title="Rules app" style="position:absolute;top:${top}px;width:900px;height:700px;border:0" src="http://localhost:${port}/app"></iframe></main>`;
 
 async function withApp(top, run) {
   const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });

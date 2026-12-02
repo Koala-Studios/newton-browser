@@ -3641,3 +3641,9 @@ document, so it always answered outside and the frame was dropped. On the fixtur
 A frame inside a frame already read whole is now within the scope; only a frame directly under the scoped element is
 checked. The test adds a cross-site chat frame inside the app frame and asserts its button in the scoped read.
 
+Follow-up, 0.7.40: with the chat launcher included, the read scoped to the app's iframe on the live page still said
+`rendered_subset`. In the top frame that scope is read with `getPartialAXTree(fetchRelatives)`, which brings the
+iframe's ancestors and siblings, and the 64-call expansion went to those siblings (the admin's navigation and chrome).
+A scoped read now expands only nodes inside its scope. The fixture's admin gains forty nested sections around the app
+iframe; the scoped read fails on 0.7.39 and passes on 0.7.40.
+

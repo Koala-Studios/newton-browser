@@ -7,6 +7,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.40] - 2026-12-02
+
+### Fixed
+
+- A scoped read expands only its scope. It comes back with the scope's ancestors and siblings, and the bounded
+  expansion spent itself on those, so a read scoped to an app's iframe in a large admin page said `rendered_subset`
+  though the scope was read in full. Test: app-frame-controls.
+
 ## [0.7.39] - 2026-12-02
 
 ### Fixed
