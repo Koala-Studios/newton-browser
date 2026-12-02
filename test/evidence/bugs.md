@@ -3616,7 +3616,7 @@ case names it. Test: `test/tab-detached-created.test.mjs` (4 cases, all fail on 
 # An embedded app frame's controls were missing from observe in the operator's Chrome — fixed in 0.7.37
 
 Observed 2026-12-01 in Shopify admin (MediCrunch, the EG Auto Add to Cart app in its cross-site app frame), standalone
-0.7.29 in the operator's Chrome: observe returned no nodes from the app frame with `rendered_subset`, so every step was a
+0.7.35 or older (the operator's Mac) in the operator's Chrome: observe returned no nodes from the app frame with `rendered_subset`, so every step was a
 `click_at` from a fresh screenshot and several were refused `stale_target` after small layout shifts. Cause: Chromium
 withholds role queries into a cross-site frame it throttles; observe then fell back to a 64-call tree expansion, which
 stops long before an app's controls when the app nests real accessibility nodes (groups, sections). 0.7.32 gave role
