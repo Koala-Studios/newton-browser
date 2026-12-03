@@ -344,9 +344,12 @@ test("stale lease recovery is explicit, exact, and refuses a live owner", () => 
     const identity = createNewtonIdentity(store, { browserFamily: "chrome" });
     const active = acquireNewtonIdentityLease(store, identity.id);
     assert.throws(() => recoverStaleNewtonIdentityLease(store, identity.id, () => true), /profile_identity_lease_active/);
+    const leasePath = path.join(identity.path, ".newton-browser-profile-lease");
+    // A lease records its owner's PID namespace where the platform has one (Linux). The stale lease below must come
+    // from this namespace, or recovery treats its owner as another sandbox's and refuses it as live.
+    const { pidNamespace } = JSON.parse(fs.readFileSync(leasePath, "utf8"));
     releaseNewtonIdentityLease(active);
 
-    const leasePath = path.join(identity.path, ".newton-browser-profile-lease");
     fs.writeFileSync(leasePath, `${JSON.stringify({
       version: 1,
       type: "identity_lease",
@@ -355,6 +358,7 @@ test("stale lease recovery is explicit, exact, and refuses a live owner", () => 
       nonce: "a".repeat(64),
       pid: absentProcessId(),
       createdAt: new Date().toISOString(),
+      ...(pidNamespace === undefined ? {} : { pidNamespace }),
     })}\n`, { flag: "wx", mode: 0o600 });
     assert.throws(
       () => recoverStaleNewtonIdentityLease(store, identity.id, () => false),

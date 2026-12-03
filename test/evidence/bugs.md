@@ -3661,3 +3661,24 @@ A child frame past the bound is now left out of the directory and marks the view
 and role searches that would need the missing frames are refused; the session keeps working. Test: frame-bound (150
 srcdoc frames; fails with `work_limit` on 0.7.41, passes on 0.7.42, including a watch and a selector click). The
 same page then ran 25 s with a watch and no fault.
+
+## Four tests failed on Linux since 0.7.40 or earlier — 2026-12-03 (tests fixed, no product change)
+
+The full suite on P8 (Chromium 156, headless) had four failures that 0.7.40 through 0.7.44 shared. Each was the
+test's fixture, not the code it covers:
+
+1. profile-store "stale lease recovery": since leases record their owner's PID namespace (Linux only), the
+   hand-written stale lease had none, so recovery read it as another sandbox's live owner and refused it
+   `profile_identity_lease_active`. The fixture now takes the namespace from a real lease.
+2. focused-hidden-editor: Chrome leaves a zero-size textarea's caret at 0 after `Input.insertText` (a sized textarea
+   moves it to the end; `DOM.focus` changes neither), so the next text went in front. Past that, the test's own Tab
+   moved focus to the honeypot it then expects to be refused as unfocused, and a focused field takes text by design.
+   A real editor sets its input's caret and keeps Tab for indenting; the fixture now does both. The honeypot also
+   kept a textarea's default padding and border, so it measured 6x6 and counted as visible; it now has no size, as
+   the test intends.
+3. and 4. frame-point-input and frame-scroll: headless Chrome paints a background tab only while something observes
+   it. Probe on P8: three captures of a hidden tab took 54 ms, 2.5 s and over 6 s; with focus emulation 6 s+, 32 ms,
+   3.7 s; under a 1px screencast 56, 67 and 64 ms. The `click_at` and `at` point checks recapture the page, so the
+   commands timed out. Both also fail at the commit that added them. The operator's headed Chrome captures a
+   background tab at once (the live checks in the entries for those fixes), so each test now keeps a 1px screencast
+   on a session of its own; frame-point-input asserts the tab stays hidden.

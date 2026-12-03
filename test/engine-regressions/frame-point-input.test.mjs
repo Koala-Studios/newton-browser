@@ -40,11 +40,13 @@ test("click_at and move over a cross-site frame in a background tab are dispatch
   try {
     await owned.wire.send("Target.createTarget", { url: "about:blank" });
     await executor.start(`http://127.0.0.1:${server.address().port}/`, { timeoutMs: 15_000 });
+    await observeSurface(owned, executor.bindPage().pageId);
     const engine = new SessionEngine("frame-point-input", executor);
     let commandId = 0;
     const act = action => engine.submit({ commandId: ++commandId, action, timeoutMs: 8000, maxBytes: 16384, observe: "none" });
     const page = executor.bindPage(), [main, app] = executor.directory.frames(page.pageId).map(frame => executor.directory.route(executor.directory.binding(frame, 1)));
     assert.ok(app && app !== main, "the app frame has its own renderer route");
+    assert.equal((await owned.wire.send("Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true }, main)).result.value, "hidden", "the tab stays in the background");
     const text = async () => (await owned.wire.send("Runtime.evaluate", { expression: "document.getElementById('go').textContent", returnByValue: true }, app)).result.value;
     const shot = await engine.screenshot({ maxBytes: 4_000_000, options: {} });
     // The button's middle: frame at (200,150), button at (50,40) in it, 120x30.
@@ -68,3 +70,11 @@ test("click_at and move over a cross-site frame in a background tab are dispatch
     assert.deepEqual([covered.errorCode, covered.steps[0]?.coveredBy], ["target_covered", 'div[role=dialog] "Meet the assistant"']);
   } finally { await executor.close(); server.close(); root.remove(); }
 });
+
+// The operator's headed Chrome captures a background tab at once. Headless Chrome on Linux paints one only while
+// something observes it, so a capture there stalls for seconds or never answers. A 1px screencast on a session of the
+// test's own stands in for the headed window; it leaves the tab hidden and the engine's own session untouched.
+async function observeSurface(owned, targetId) {
+  const { sessionId } = await owned.wire.send("Target.attachToTarget", { targetId, flatten: true });
+  await owned.wire.send("Page.startScreencast", { format: "png", maxWidth: 1, maxHeight: 1 }, sessionId);
+}

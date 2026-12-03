@@ -19,11 +19,15 @@ test('keys and text reach a code editor\'s focused invisible input; an unfocused
     response.setHeader('content-type','text/html');
     response.end(`<!doctype html><title>Editor</title>
       <div class="monaco-editor"><textarea id="code" aria-label="Editor content" style="position:absolute;top:0;left:0;width:0;height:0;opacity:0;padding:0;border:0"></textarea></div>
-      <textarea id="honeypot" style="position:absolute;width:0;height:0;opacity:0"></textarea>
+      <textarea id="honeypot" style="position:absolute;width:0;height:0;opacity:0;padding:0;border:0"></textarea>
       <div id="native" role="textbox" aria-multiline="true" tabindex="0" style="width:1px;height:1px;opacity:0"></div>
       <script>
         const code=document.getElementById('code');code.dataset.keys='';
-        code.addEventListener('keydown',e=>{code.dataset.keys+=e.key+' ';});
+        // An editor indents on Tab rather than moving focus, so the honeypot below stays unfocused.
+        code.addEventListener('keydown',e=>{code.dataset.keys+=e.key+' ';if(e.key==='Tab')e.preventDefault();});
+        // An editor puts its input's caret where its own cursor is. Chrome leaves a zero-size textarea's caret at 0
+        // after inserted text, so without this the next text would go in front.
+        code.addEventListener('input',()=>code.setSelectionRange(code.value.length,code.value.length));
         const native=document.getElementById('native');native.dataset.text='';
         if(typeof EditContext==='function'){const context=new EditContext();native.editContext=context;
           context.addEventListener('textupdate',e=>{native.dataset.text+=e.text;});native.dataset.supported='yes';}
@@ -45,7 +49,7 @@ test('keys and text reach a code editor\'s focused invisible input; an unfocused
       assert.equal((await attempt({kind:'press',text:'2'})).state,'not_requested');
       assert.equal(await evaluate("document.getElementById('code').value"),'let x = 1;2');
       assert.equal((await attempt({kind:'press',keys:['Enter']})).state,'not_requested');
-      // A native textarea moves focus on Tab; an editor handles it itself. Either way the key reached the focused input.
+      // The editor takes Tab itself; the key reached its focused input.
       assert.equal((await attempt({kind:'press',target:{kind:'selector',selector:'#code'},keys:['Tab']})).state,'not_requested');
       assert.match(await evaluate("document.getElementById('code').dataset.keys"),/Enter Tab/u);
 

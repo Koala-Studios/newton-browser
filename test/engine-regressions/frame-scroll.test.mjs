@@ -34,6 +34,7 @@ test("a frame element target and a screenshot point scroll a cross-site preview'
   try {
     await owned.wire.send("Target.createTarget", { url: "about:blank" });
     await executor.start(`http://127.0.0.1:${server.address().port}/`, { timeoutMs: 15_000 });
+    await observeSurface(owned, executor.bindPage().pageId);
     const engine = new SessionEngine("frame-scroll", executor);
     let commandId = 0;
     const act = action => engine.submit({ commandId: ++commandId, action, timeoutMs: 8000, maxBytes: 16384, observe: "none" });
@@ -56,3 +57,11 @@ test("a frame element target and a screenshot point scroll a cross-site preview'
     await assert.rejects(async () => act({ kind: "scroll", x: 0, y: 1, at: { captureId: shot.provenance.captureId, x: 1, y: 1 }, target: { kind: "selector", selector: "body" } }), /invalid_arguments/);
   } finally { await executor.close(); server.close(); root.remove(); }
 });
+
+// The operator's headed Chrome captures a background tab at once. Headless Chrome on Linux paints one only while
+// something observes it, so a capture there stalls for seconds or never answers, focus emulation or not. A 1px
+// screencast on a session of the test's own stands in for the headed window; the engine's own session is untouched.
+async function observeSurface(owned, targetId) {
+  const { sessionId } = await owned.wire.send("Target.attachToTarget", { targetId, flatten: true });
+  await owned.wire.send("Page.startScreencast", { format: "png", maxWidth: 1, maxHeight: 1 }, sessionId);
+}
