@@ -3682,3 +3682,22 @@ test's fixture, not the code it covers:
    commands timed out. Both also fail at the commit that added them. The operator's headed Chrome captures a
    background tab at once (the live checks in the entries for those fixes), so each test now keeps a 1px screencast
    on a session of its own; frame-point-input asserts the tab stays hidden.
+
+## An existing-mode stop on a page with more than 128 frames left its tab open — 2026-12-03 (fixed in 0.7.46)
+
+Seen on Frank's Mac in existing mode (0.7.45): a session in a tab of its own on time.is/UTC ran a selector watch on
+`#clock` (start, a changed wait, stop), then `browser.session.stop` returned `cleanup_uncertain`. The session stayed
+listed as quarantined and its tab stayed open, unclaimed. Sessions on admin.shopify.com and Wikipedia stopped and
+closed their tabs in the same pass.
+
+Root cause, from source (the Mac was not reachable for its trace): 0.7.42 fixed the engine's 128-frame bound for this
+page (about 178 cross-site ad frames), but the tab add-on keeps its own bound of 128 debugger routes per tab, and a new
+route past it quarantined the whole claim (an intended "conservative" overflow from the Astra route-retirement fix).
+Release then refused the claim as `stale_claim` because it was no longer attached, so the session's close threw and the
+engine reported `cleanup_uncertain` and quarantined the session. Closing the native connection afterwards revoked the
+claim by debugger detach only, which is why the tab ended up open and unclaimed. Few-frame pages never reach the bound.
+
+A route past the bound is now left out: the add-on does not admit it, runs it if it started paused, and drops its own
+events and its detach; the claim keeps working and release closes the tab as usual. Test: tab-route-retirement (178
+routes on a tab the session created; fails on 0.7.45 at the overflow, passes on 0.7.46 including release closing the
+tab). Not yet checked live in Chrome: the Mac's Newton Desktop had no command link.

@@ -7,6 +7,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.46] - 2026-12-03
+
+### Fixed
+
+- In existing-browser mode, a page holding more than 128 cross-site frames (time.is holds about 178 ad frames) no
+  longer quarantines its tab. The tab add-on leaves a frame past its bound out of the session, as the engine leaves it
+  out of reads, and runs it if it started paused. Before, the next stop failed `cleanup_uncertain`, the session stayed
+  listed as quarantined and the tab it opened stayed open in the person's Chrome. Needs the add-on from this release.
+  Test: tab-route-retirement.
+
 ## [0.7.45] - 2026-12-03
 
 ### Fixed

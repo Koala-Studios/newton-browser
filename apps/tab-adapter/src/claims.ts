@@ -159,10 +159,16 @@ export class TabClaims {
       if (claim.state === "closing" && claim.leaveDialog) void this.answerLeaveDialog(claim, true);
     }
     if (!claim || claim.state !== "attached") return;
+    // A frame left out (below) stays out: its own events and its detach never reach the session.
+    if (sessionId && !claim.routes.has(sessionId)) return;
+    if (method === "Target.detachedFromTarget" && typeof params.sessionId === "string" && !claim.routes.has(params.sessionId)) return;
     if (method === "Target.attachedToTarget" && typeof params.sessionId === "string") {
       if (!claim.routes.has(params.sessionId) && claim.routes.size >= 128) {
-        claim.state = "quarantined";
-        this.endCommands(claim,'route_capacity');
+        // An ad-heavy page holds more cross-site frames than this (time.is: 178). A frame past the bound is left out
+        // of the session, as the engine leaves it out of reads; the claim keeps working. Nobody drives it, so a paused
+        // one runs at once.
+        const route = params.sessionId;
+        if (params.waitingForDebugger === true) void Promise.resolve().then(() => this.api.sendCommand({ tabId, sessionId: route }, "Runtime.runIfWaitingForDebugger", {})).catch(() => undefined);
         return;
       }
       if(!claim.routes.has(params.sessionId))claim.routes.set(params.sessionId,{});
