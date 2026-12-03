@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 
 import {
@@ -12,9 +13,11 @@ import type { EngineHost } from "./browser-runtime/engine-host.ts";
 import { ENGINE_INSTRUCTIONS, handleEngineMcp } from "./engine-mcp.ts";
 import { NEWTON_BROWSER_VERSION } from "./package-metadata.ts";
 import { createDefaultEngineHost } from "./browser-runtime/default-engine-host.ts";
+import { configDirectory } from "./config.ts";
 
 export async function startNewtonBrowserMcpServer(input: { host?: EngineHost } = {}): Promise<void> {
   const host = input.host ?? createDefaultEngineHost();
+  host.watchDirectory ??= path.join(configDirectory(), "watches");
   try {
     await serveNewtonBrowserMcpConnection({ host, readable: process.stdin, writable: process.stdout });
   } finally {

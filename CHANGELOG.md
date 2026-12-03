@@ -7,6 +7,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.41] - 2026-12-03
+
+### Added
+
+- `browser.watch` watches part of a page and returns its change as soon as it shows, instead of an agent sleeping and
+  reading again (a support chat's reply, a job's status). `start` takes the scope's text (a ref, selector or semantic
+  target, or the whole page; shadow roots, closed ones included, and frames inside it) and returns a `watchId`;
+  `wait` returns the added and removed lines once they settle, `unchanged` after its timeout (a change in between is
+  still reported by the next wait) or `ended` (navigation, page closed, scope gone, `endAfterMs`, stop, session stop).
+  `until` narrows a change to text appearing, text disappearing or lines added. Reads run in the session's lane
+  between other commands, on the page's DOM and frame events and at least every second, so a tab in the background
+  of a person's browser is watched too; nothing is added to the page. With `notify: "file"` the stdio server and the
+  bridge also write each change as a JSON line to a private file a harness can follow (Claude Code's Monitor on
+  `tail -F`). Test: page-watch.
+
 ## [0.7.40] - 2026-12-02
 
 ### Fixed

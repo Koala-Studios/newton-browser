@@ -37,6 +37,9 @@ export class EngineHost {
   private readonly discoverExisting:(()=>Promise<ExistingDiscovery>)|undefined;
   private readonly maintenance: LoginMaintenance | undefined;
   private readonly maintenanceFinish = new Map<string, (publish: boolean) => Promise<{ generation: string } | undefined>>();
+  /** Where browser.watch with notify file writes its JSON lines: set by a host whose harness can read them (the stdio
+   * server and the bridge), never by an embedding host, whose model cannot. */
+  watchDirectory: string | undefined;
   constructor(connect: (sourceId?: string, display?: BrowserDisplay) => Promise<EngineConnection>, connectExisting?: (input: ExistingPageRequest) => Promise<EngineConnection>,discoverExisting?:()=>Promise<ExistingDiscovery>, maintenance?: LoginMaintenance) {
     this.connect = connect; this.connectExisting = connectExisting;this.discoverExisting=discoverExisting;this.maintenance=maintenance;
   }

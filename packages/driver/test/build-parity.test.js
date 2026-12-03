@@ -36,7 +36,7 @@ const EXPECTED_FILES = [
   "readonly-world.d.ts", "readonly-world.js",
   "session-diagnostics.d.ts", "session-diagnostics.js", "session-downloads.d.ts", "session-downloads.js",
   "session-engine.d.ts", "session-engine.js",
-  "session-live.d.ts", "session-live.js",
+  "session-live.d.ts", "session-live.js", "session-watch.d.ts", "session-watch.js",
   "structured-reader.d.ts", "structured-reader.js",
   "table-grid.d.ts", "table-grid.js",
   "table-reader.d.ts", "table-reader.js",

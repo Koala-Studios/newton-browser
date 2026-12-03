@@ -285,6 +285,8 @@ export class PageExecutor implements EngineExecutor {
   private readonly stalledLoaders = new Set<string>();
   private readonly lifecycleWaiters = new Set<() => void>();
   private readonly conditionWaiters = new Set<() => void>();
+  /** Watches told that the page may have changed (DOM, frame, navigation and dialog events). */
+  private readonly changeListeners = new Set<() => void>();
   private readonly domRevisions = new Map<string,number>();
   // Each committed frame's origin, for naming the frame a request came from.
   private readonly frameOrigins = new Map<string, string>();
@@ -366,10 +368,10 @@ export class PageExecutor implements EngineExecutor {
           if (pageId && ["alert", "confirm", "prompt", "beforeunload"].includes(type)) {
             this.dialogs.set(route, { id: `dialog${this.nextDialog++}`, pageId, route, type: type as "alert" | "confirm" | "prompt" | "beforeunload", message: string(event.params.message).slice(0, 512) });
             this.dialogWaiters.forEach(wake => wake(pageId));
-            this.conditionWaiters.forEach(wake => wake());
+            this.wakeConditions();
           }
         } else if (event.method === "Page.javascriptDialogClosed") {
-          this.dialogs.delete(event.sessionId ?? ""); this.conditionWaiters.forEach(wake => wake());
+          this.dialogs.delete(event.sessionId ?? ""); this.wakeConditions();
         } else if (event.method === "Target.attachedToTarget") {
           const info = object(event.params.targetInfo); const route = string(event.params.sessionId);
           if (!event.sessionId && info.type === "page") return; // Explicit root attachment is initialized by start().
@@ -396,7 +398,7 @@ export class PageExecutor implements EngineExecutor {
           }
           this.lifecycle.get(loader)!.add(string(event.params.name));
           this.lifecycleWaiters.forEach(wake => wake());
-          this.conditionWaiters.forEach(wake => wake());
+          this.wakeConditions();
         } else if (event.method === "Target.detachedFromTarget") {
           const route = string(event.params.sessionId),pageId=this.routes.get(route);
           this.routeAttachments.get(route)?.abort();this.routeAttachments.delete(route);
@@ -415,37 +417,37 @@ export class PageExecutor implements EngineExecutor {
           }
         } else if (event.method === "Page.frameStoppedLoading") {
           const pageId = this.routes.get(event.sessionId ?? "");
-          if (pageId && event.params.frameId === pageId && this.pendingNavigations.delete(pageId)) this.conditionWaiters.forEach(wake => wake());
+          if (pageId && event.params.frameId === pageId && this.pendingNavigations.delete(pageId)) this.wakeConditions();
         } else if (event.method === "Page.frameNavigated") {
           this.lastFrameChange = performance.now();
           const pageId = this.routes.get(event.sessionId ?? "");
           if (pageId && object(event.params.frame).id === pageId) { this.pendingNavigations.delete(pageId); if (pageId === this.connection.rootTargetId) this.degraded = false; }
           if (pageId) this.frame(pageId, object(event.params.frame), event.sessionId!);
-          this.conditionWaiters.forEach(wake => wake());
+          this.wakeConditions();
         } else if (event.method === "Page.frameDetached") {
           this.lastFrameChange = performance.now();
           const pageId = this.routes.get(event.sessionId ?? "");
           if (pageId) this.directory.detachFrame(pageId, string(event.params.frameId), event.sessionId!);
           if (event.params.reason === "remove") this.pendingFrames.delete(string(event.params.frameId));
-          this.conditionWaiters.forEach(wake => wake());
+          this.wakeConditions();
         } else if (event.method === 'Page.navigatedWithinDocument') {
           const pageId=this.routes.get(event.sessionId??'');
           if(pageId){const page=this.directory.stamp(pageId);if(page.frameId===event.params.frameId)this.directory.describe(page,{url:string(event.params.url)});}
-          this.conditionWaiters.forEach(wake => wake());
+          this.wakeConditions();
         } else if (event.method === "Target.targetDestroyed") {
           const pageId=string(event.params.targetId),reason=string(event.params.reason);
           // A tab connection names why Chrome ended the page (target_closed, canceled_by_user); keep it for the next act.
           this.directory.removePage(pageId,/^[a-z_]{1,40}$/.test(reason)?`Chrome detached the debugger from this tab (${reason}).`:undefined);this.domRevisions.delete(pageId);this.attachingPages.delete(pageId);this.pendingNavigations.delete(pageId);
           this.pageAttachments.get(pageId)?.controller.abort();
           for(const [route,owner] of this.routes)if(owner===pageId){this.directory.detachRoute(route);this.routes.delete(route);this.routeParents.delete(route);this.dialogs.delete(route);}
-          this.conditionWaiters.forEach(wake => wake());
+          this.wakeConditions();
         }
         if (event.method.startsWith("DOM.") || event.method === "Target.attachedToTarget" || event.method === "Target.detachedFromTarget") {
           if(event.method==='DOM.documentUpdated'){
             const pageId=this.routes.get(event.sessionId??'');
             if(pageId)this.domRevisions.set(pageId,(this.domRevisions.get(pageId)??0)+1);
           }
-          this.conditionWaiters.forEach(wake => wake());
+          this.wakeConditions();
         }
       } catch (error) { this.fault = error; }
     });
@@ -1240,6 +1242,9 @@ export class PageExecutor implements EngineExecutor {
   }
   /** Host-only: events for the embedding process (never the model). */
   subscribeEvents(listener: (event: EngineSessionEvent) => void): () => void { return this.live.subscribe(listener); }
+  /** Called on each event that can change what a page shows; a hint to read again, never the read itself. */
+  onChange(listener: () => void): () => void { this.changeListeners.add(listener); return () => { this.changeListeners.delete(listener); }; }
+  private wakeConditions(): void { this.conditionWaiters.forEach(wake => wake()); this.changeListeners.forEach(listener => listener()); }
   /** Host-only: live JPEG frames of a page (the selected one by default). */
   async subscribeFrames(listener: (frame: EngineFrame) => void | Promise<void>, options: EngineFrameOptions & { pageId?: string } = {}): Promise<() => Promise<void>> {
     if (this.closed) throw new EngineError("session_closed");
@@ -1788,62 +1793,12 @@ export class PageExecutor implements EngineExecutor {
       snapshotId = match![1]!; offset = Number(match![2]);
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > snapshot.text.length) throw new EngineError("cursor_expired");
     } else {
-      let root: NodeBinding;
-      let extracted: Awaited<ReturnType<PageExecutor['readBoundText']>>;
-      // A read scope that matches several containers reads the first; the result says how many matched.
-      const scopeMatches:{count:number;candidates:NodeBinding[]}={count:0,candidates:[]};
-      for (;;) {
-        context.checkpoint();
-        scopeMatches.count=0;scopeMatches.candidates=[];
-        root = scope ? await this.resolver.resolve(context,page,scope,scopeMatches) : await this.resolver.document(context,page);
-        extracted = await this.readBoundText(context,root,DOCUMENT_WORK_CHARS,DOCUMENT_WORK_NODES,scope!==undefined);
-        // A scope that matches several containers reads the first one that renders: a checkout keeps a hidden
-        // phone-layout copy of its order summary before the desktop one.
-        for(const candidate of scopeMatches.candidates.slice(1)){
-          if(!extracted.excluded||extracted.loading)break;
-          const next=await this.readBoundText(context,candidate,DOCUMENT_WORK_CHARS,DOCUMENT_WORK_NODES,true);
-          if(!next.excluded){root=candidate;extracted=next;}
-        }
-        if (!extracted.loading) break;
-        // A committed but still-parsing document is not a complete empty page.
-        // Wake on its actual lifecycle/DOM transition; never cache that prefix.
-        await this.waitForCondition(context,context.deadline);
-        page = this.directory.stamp(page.pageId);
-      }
-      this.directory.binding(page, 1);
-      const participants:EnginePageStamp[]=[];
-      {
-        const included=new Map<string,NodeBinding>([[root.frameId,root]]);
-        let remainingNodes=DOCUMENT_WORK_NODES-(extracted.visited??DOCUMENT_WORK_NODES);
-        const pending=this.directory.frames(page.pageId).filter(frame=>frame.frameId!==root.frameId);
-        for(let pass=0;pass<16&&pending.length;pass++){
-          let progressed=false;
-          for(let index=0;index<pending.length;){
-            const frame=pending[index]!,parent=this.directory.parent(frame),container=parent&&included.get(parent.frameId);
-            if(!container){index++;continue;}
-            pending.splice(index,1);progressed=true;
-            if(participants.length>=16||remainingNodes<=0||extracted.text.length>=DOCUMENT_WORK_CHARS){extracted.truncated=true;continue;}
-            if(!await this.frameWithinScope(context,container,frame,container===root&&scope!==undefined))continue;
-            const child=await this.resolver.document(context,frame);
-            const marker='\n[Embedded frame]\n';
-            if(DOCUMENT_WORK_CHARS-extracted.text.length<=marker.length){extracted.truncated=true;continue;}
-            const content=await this.readBoundText(context,child,DOCUMENT_WORK_CHARS-extracted.text.length-marker.length,remainingNodes,false);
-            remainingNodes-=content.visited??remainingNodes;
-            extracted.text+=marker+content.text;
-            extracted.truncated ||= content.truncated||content.loading===true;
-            participants.push(frame);included.set(frame.frameId,child);
-          }
-          if(!progressed)break;
-        }
-        if(pending.some(frame=>{const parent=this.directory.parent(frame);return parent&&included.has(parent.frameId);}))extracted.truncated=true;
-        for(const frame of participants)this.directory.binding(frame,1);
-      }
-      const redacted = extracted.text;
-      const text = boundDocumentUtf8(redacted, DOCUMENT_CACHE_BYTES);
-      const complete = !extracted.truncated && text.length === redacted.length;
+      const read = await this.readScopeText(context, page, scope);
+      page = read.page;
+      const { root, participants, scopeMatches, text, complete } = read;
       snapshotId = `d${this.nextDocumentSnapshot++}`;
       const bytes = Buffer.byteLength(text, "utf8");
-      this.documents.set(snapshotId, { page: {pageId:root.pageId,frameId:root.frameId,documentGeneration:root.documentGeneration},participants, ownerGeneration: page.documentGeneration, text, bytes, complete, expiresAt:performance.now()+DOCUMENT_TTL_MS, ...(scopeMatches.count>1?{scopeMatches:scopeMatches.count}:{}), ...(extracted.excluded?{scopeHidden:true}:{}) });
+      this.documents.set(snapshotId, { page: {pageId:root.pageId,frameId:root.frameId,documentGeneration:root.documentGeneration},participants, ownerGeneration: page.documentGeneration, text, bytes, complete, expiresAt:performance.now()+DOCUMENT_TTL_MS, ...(scopeMatches.count>1?{scopeMatches:scopeMatches.count}:{}), ...(read.excluded?{scopeHidden:true}:{}) });
       this.documentBytes += bytes;
       while (this.documents.size > 8 || this.documentBytes > DOCUMENT_CACHE_BYTES) {
         const oldest = this.documents.keys().next().value!;
@@ -1852,6 +1807,69 @@ export class PageExecutor implements EngineExecutor {
     }
     const snapshot = this.documents.get(snapshotId)!;
     return documentChunk(snapshot.text, snapshot.page, snapshotId, offset, budget, snapshot.complete, snapshot.scopeMatches, snapshot.scopeHidden);
+  }
+  /** The scope's (or the page's) redacted text with the frames inside it, as a document read takes it. */
+  private async readScopeText(context: CommandContext, page: EnginePageStamp, scope?: EngineTarget): Promise<{ page: EnginePageStamp; root: NodeBinding; participants: EnginePageStamp[]; scopeMatches: { count: number }; excluded: boolean; text: string; complete: boolean }> {
+    let root: NodeBinding;
+    let extracted: Awaited<ReturnType<PageExecutor['readBoundText']>>;
+    // A read scope that matches several containers reads the first; the result says how many matched.
+    const scopeMatches:{count:number;candidates:NodeBinding[]}={count:0,candidates:[]};
+    for (;;) {
+      context.checkpoint();
+      scopeMatches.count=0;scopeMatches.candidates=[];
+      root = scope ? await this.resolver.resolve(context,page,scope,scopeMatches) : await this.resolver.document(context,page);
+      extracted = await this.readBoundText(context,root,DOCUMENT_WORK_CHARS,DOCUMENT_WORK_NODES,scope!==undefined);
+      // A scope that matches several containers reads the first one that renders: a checkout keeps a hidden
+      // phone-layout copy of its order summary before the desktop one.
+      for(const candidate of scopeMatches.candidates.slice(1)){
+        if(!extracted.excluded||extracted.loading)break;
+        const next=await this.readBoundText(context,candidate,DOCUMENT_WORK_CHARS,DOCUMENT_WORK_NODES,true);
+        if(!next.excluded){root=candidate;extracted=next;}
+      }
+      if (!extracted.loading) break;
+      // A committed but still-parsing document is not a complete empty page.
+      // Wake on its actual lifecycle/DOM transition; never cache that prefix.
+      await this.waitForCondition(context,context.deadline);
+      page = this.directory.stamp(page.pageId);
+    }
+    this.directory.binding(page, 1);
+    const participants:EnginePageStamp[]=[];
+    {
+      const included=new Map<string,NodeBinding>([[root.frameId,root]]);
+      let remainingNodes=DOCUMENT_WORK_NODES-(extracted.visited??DOCUMENT_WORK_NODES);
+      const pending=this.directory.frames(page.pageId).filter(frame=>frame.frameId!==root.frameId);
+      for(let pass=0;pass<16&&pending.length;pass++){
+        let progressed=false;
+        for(let index=0;index<pending.length;){
+          const frame=pending[index]!,parent=this.directory.parent(frame),container=parent&&included.get(parent.frameId);
+          if(!container){index++;continue;}
+          pending.splice(index,1);progressed=true;
+          if(participants.length>=16||remainingNodes<=0||extracted.text.length>=DOCUMENT_WORK_CHARS){extracted.truncated=true;continue;}
+          if(!await this.frameWithinScope(context,container,frame,container===root&&scope!==undefined))continue;
+          const child=await this.resolver.document(context,frame);
+          const marker='\n[Embedded frame]\n';
+          if(DOCUMENT_WORK_CHARS-extracted.text.length<=marker.length){extracted.truncated=true;continue;}
+          const content=await this.readBoundText(context,child,DOCUMENT_WORK_CHARS-extracted.text.length-marker.length,remainingNodes,false);
+          remainingNodes-=content.visited??remainingNodes;
+          extracted.text+=marker+content.text;
+          extracted.truncated ||= content.truncated||content.loading===true;
+          participants.push(frame);included.set(frame.frameId,child);
+        }
+        if(!progressed)break;
+      }
+      if(pending.some(frame=>{const parent=this.directory.parent(frame);return parent&&included.has(parent.frameId);}))extracted.truncated=true;
+      for(const frame of participants)this.directory.binding(frame,1);
+    }
+    const redacted = extracted.text;
+    const text = boundDocumentUtf8(redacted, DOCUMENT_CACHE_BYTES);
+    return { page, root, participants, scopeMatches, excluded: extracted.excluded === true, text, complete: !extracted.truncated && text.length === redacted.length };
+  }
+  /** The scope's current text for a watch: the same redacted read as a document read, with no snapshot kept. */
+  async readText(context: CommandContext, page: EnginePageStamp, scope?: EngineTarget): Promise<EngineObservation> {
+    await this.renderHidden(context, page);
+    const read = await this.readScopeText(context, page, scope);
+    return { state: read.complete ? "available" : "incomplete", trust: "untrusted_page_content", scope: "document", page: read.page, nodes: [], text: read.text, complete: read.complete,
+      ...(read.scopeMatches.count > 1 ? { scopeMatches: read.scopeMatches.count } : {}), ...(read.excluded ? { scopeHidden: true as const } : {}) };
   }
   private async frameWithinScope(context:CommandContext,container:NodeBinding,frame:EnginePageStamp,useThis=true,preferMain=true):Promise<boolean>{
     const owner=await context.read(()=>this.send(container,'DOM.getFrameOwner',{frameId:frame.frameId}));

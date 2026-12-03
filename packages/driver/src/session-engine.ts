@@ -3,6 +3,7 @@ import { type EngineControlQuery, ENGINE_LIMITS, EngineError, signInSiteName, bo
 import { CommandContext, engineClock, type EngineClock } from "./command-context.ts";
 import { CommandStore, type CommandRecord } from "./command-store.ts";
 import {encodeEngineResult,type EngineRecordShape,type EngineObservationDelta} from '@newton-browser/core';
+import { SessionWatches } from "./session-watch.ts";
 
 // The receipt budget reserves room for the longest detail a failure after the actions can add.
 const LONGEST_LATE_DETAIL=[engineErrorDetail("timed_out"),engineErrorDetail("cancelled"),engineErrorDetail("evidence_unavailable"),engineErrorDetail("cleanup_uncertain")].reduce((a,b)=>a.length>=b.length?a:b);
@@ -27,13 +28,17 @@ export interface EngineExecutor {
   readFocus?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<EngineObservation>;
   /** Bounded layout facts of the scope or page: boxes past the viewport, text past its box, images not loaded, overlaps. */
   readGeometry?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, scope?: EngineTarget): Promise<EngineObservation>;
+  /** The scope's (or page's) whole redacted text, as a document read takes it, without keeping a snapshot. For watches. */
+  readText?(context: CommandContext, page: EnginePageStamp, scope?: EngineTarget): Promise<EngineObservation>;
+  /** Called on each page event that can change what it shows; returns the unsubscribe. */
+  onChange?(listener: () => void): () => void;
   /** Replace a page whose renderer stopped answering with a new page at its last address, keeping the browser and identity. */
   recover?(page: EnginePageStamp): Promise<{ pageId: string; url?: string } | undefined>;
   /** Must close the exact owned runtime, or revoke/detach a borrowed claim. Never await this queue. */
   close(): Promise<void>;
 }
 interface QueueItem { kind: "command"; command: EngineCommand; page: EnginePageStamp; record: CommandRecord; bytes: number; context: CommandContext; host?: EngineHostFill; }
-interface ReadItem { kind: "read"; page: EnginePageStamp; maxBytes: number; bytes: number; context: CommandContext; mode?: "document" | "screenshot" | "records" | "focus" | "geometry"; recordShape?:EngineRecordShape; cursor?: string; previousSnapshotId?: string; scope?: EngineTarget; query?: EngineControlQuery; options?: unknown; beforeRead?: () => void; complete(value: EngineObservation): void; }
+interface ReadItem { kind: "read"; page: EnginePageStamp; maxBytes: number; bytes: number; context: CommandContext; mode?: "document" | "screenshot" | "records" | "focus" | "geometry" | "text"; recordShape?:EngineRecordShape; cursor?: string; previousSnapshotId?: string; scope?: EngineTarget; query?: EngineControlQuery; options?: unknown; beforeRead?: () => void; complete(value: EngineObservation): void; }
 
 export class SessionEngine {
   readonly sessionId: string;
@@ -49,12 +54,19 @@ export class SessionEngine {
   private readonly reconciliationMs: number;
   private readonly signInResults = new WeakMap<CommandRecord, EngineSignInFieldResult[]>();
   private readonly recordSnapshots = new Map<string, { page: EnginePageStamp; scope: string; records: readonly EngineObservationRecord[]; complete: boolean }>();
+  /** browser.watch: parts of pages this session watches for changes. */
+  readonly watches: SessionWatches;
 
   constructor(sessionId: string, executor: EngineExecutor, options: { clock?: EngineClock; reconciliationMs?: number } = {}) {
     if (!/^[a-zA-Z0-9_-]{1,120}$/.test(sessionId)) throw new EngineError("invalid_arguments");
     this.sessionId = sessionId; this.executor = executor;
     this.clock = options.clock ?? engineClock; this.store = new CommandStore(this.clock);
     this.reconciliationMs = options.reconciliationMs ?? 250;
+    this.watches = new SessionWatches({
+      read: (pageId, scope) => this.readText(pageId, scope),
+      bindPage: pageId => this.executor.bindPage(pageId),
+      ...(executor.onChange ? { onChange: (listener: () => void) => executor.onChange!(listener) } : {}),
+    }, this.clock);
   }
   get nextCommandId(): number { return this.store.nextId; }
   get state(): string { return this.admission; }
@@ -147,6 +159,23 @@ export class SessionEngine {
     });
     this.pump(); return result;
   }
+  /** One bounded read of a scope's text in the lane, for a watch. */
+  private readText(pageId: string, scope: EngineTarget | undefined): Promise<EngineObservation> {
+    if (!this.executor.readText) return Promise.reject(new EngineError("unsupported_capability"));
+    if (this.admission !== "open") return Promise.reject(new EngineError("session_closed"));
+    if (this.queue.length + (this.active ? 1 : 0) >= ENGINE_LIMITS.queueItems) return Promise.resolve({ state: "unavailable", errorCode: "queue_full" });
+    const page = this.executor.bindPage(pageId);
+    const context = new CommandContext(10_000, this.clock);
+    let complete!: (value: EngineObservation) => void;
+    const result = new Promise<EngineObservation>(resolve => { complete = resolve; });
+    const item: ReadItem = { kind: "read", page, maxBytes: ENGINE_LIMITS.maxOutputBytes, bytes: 0, context, complete, mode: "text", ...(scope ? { scope } : {}) };
+    this.queue.push(item);
+    void context.aborted.then(() => {
+      const index = this.queue.indexOf(item);
+      if (index !== -1) { this.queue.splice(index, 1); context.dispose(); complete({ state: "unavailable", errorCode: context.cancellation! }); }
+    });
+    this.pump(); return result;
+  }
   screenshot(options: { pageId?: string; maxBytes?: number; timeoutMs?: number; options?: unknown } = {}): Promise<EngineObservation> {
     if (this.admission !== "open") throw new EngineError("session_closed");
     if (this.queue.length + (this.active ? 1 : 0) >= ENGINE_LIMITS.queueItems) throw new EngineError("queue_full");
@@ -166,6 +195,7 @@ export class SessionEngine {
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;
     this.admission = "closed";
+    this.watches.endAll("session_stopped");
     this.active?.context.cancel();
     this.cancelQueued();
     // Invoke immediately, independently of any held executor promise.
@@ -257,9 +287,12 @@ export class SessionEngine {
     }};
     const execution = Promise.resolve().then(async () => {
       // A read during a document navigation waits for the new document, or reports it pending.
-      const ready = item.mode !== "screenshot" && this.executor.readyPage ? await this.executor.readyPage(item.context, item.page) : { page: item.page };
+      // A watch's read never brings its page to the front (the agent may be working on another) and reports a
+      // navigation itself, as a new document generation.
+      const ready = item.mode !== "screenshot" && item.mode !== "text" && this.executor.readyPage ? await this.executor.readyPage(item.context, item.page) : { page: item.page };
       if ("observation" in ready) return ready.observation;
       const page = ready.page;
+      if (item.mode === "text") return this.executor.readText!(item.context, page, item.scope);
       return item.mode === "document" && this.executor.readDocument
       ? this.executor.readDocument(item.context, page, budget, item.cursor, item.scope)
       : item.mode === "screenshot" && this.executor.screenshot

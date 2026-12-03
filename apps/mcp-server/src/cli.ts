@@ -84,7 +84,9 @@ export async function handleUtilityCommand(args: string[]): Promise<boolean> {
   if (args[0] === "bridge") {
     if (args.length !== 1) throw utilityError("bridge_invalid_arguments");
     const directory = ensureConfigDirectory(configDirectory());
-    const bridge = await startSocketBridge({ host: createDefaultEngineHost(), directory });
+    const host = createDefaultEngineHost();
+    host.watchDirectory = path.join(directory, "watches");
+    const bridge = await startSocketBridge({ host, directory });
     process.stdout.write(`${JSON.stringify({ state: "listening", socket: bridge.socket, tokenFile: bridge.tokenFile, version: NEWTON_BROWSER_VERSION })}\n`);
     await new Promise<void>(resolve => { for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => resolve()); });
     await bridge.close();
