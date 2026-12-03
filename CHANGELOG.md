@@ -7,6 +7,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.43] - 2026-12-03
+
+### Fixed
+
+- `browser.watch` start reads its scope again when the first read comes back `stale_target`, half-read or failed
+  while the page redraws it (a ticking clock, a chat drawing a reply), instead of refusing the watch. A scope that is
+  not there is still refused at once. Test: page-watch.
+
 ## [0.7.42] - 2026-12-03
 
 ### Fixed

@@ -38,6 +38,8 @@ export const WATCH_LIMITS = Object.freeze({
   addedChars: 6_000, removedChars: 1_500, lineChars: 500, tailChars: 1_500,
 });
 
+const TRANSIENT_READS = new Set<string>(["stale_target", "search_incomplete", "read_failed"]);
+
 type Watch = {
   id: string; pageId: string; generation: number; scope: EngineTarget | undefined; until: EngineWatchUntil | undefined;
   reported: string; endsAt: number; ended: EngineWatchEnd | undefined; missing: number;
@@ -55,7 +57,13 @@ export class SessionWatches {
     if ([...this.watches.values()].filter(watch => !watch.ended).length >= WATCH_LIMITS.activePerSession) throw new EngineError("work_limit");
     const page = this.reader.bindPage(options.pageId);
     const endAfterMs = options.endAfterMs ?? WATCH_LIMITS.defaultEndAfterMs;
-    const baseline = await this.reader.read(page.pageId, options.scope);
+    let baseline = await this.reader.read(page.pageId, options.scope);
+    // A scope the page re-renders as it is read (a ticking clock, a chat drawing a reply) can come back stale or
+    // half-read once; read it again before refusing the watch.
+    for (let attempt = 1; attempt <= 3 && baseline.state === "unavailable" && TRANSIENT_READS.has(baseline.errorCode); attempt++) {
+      await new Promise<void>(resolve => { this.clock.schedule(resolve, 150 * attempt); });
+      baseline = await this.reader.read(page.pageId, options.scope);
+    }
     if (baseline.state !== "available" && baseline.state !== "incomplete") throw new EngineError(baseline.state === "unavailable" ? baseline.errorCode : "read_failed");
     const text = baseline.text ?? "";
     let stop!: () => void;

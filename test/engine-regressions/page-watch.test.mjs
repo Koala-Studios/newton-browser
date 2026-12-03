@@ -10,7 +10,7 @@ import { EngineHost, ownedEngineConnection } from "../../apps/mcp-server/src/bro
 import { handleEngineMcp } from "../../apps/mcp-server/src/engine-mcp.ts";
 import { PageExecutor } from "../../packages/driver/src/page-executor.ts";
 import { SessionEngine } from "../../packages/driver/src/session-engine.ts";
-import { lineChange } from "../../packages/driver/src/session-watch.ts";
+import { lineChange, SessionWatches } from "../../packages/driver/src/session-watch.ts";
 
 // Dec 2: an agent waiting on a platform's live support chat slept 90 to 240 s and took a screenshot, slow and able to
 // miss a reply. browser.watch reports the chat's change as it lands. The fixture is that chat: messages in an open
@@ -237,4 +237,18 @@ test("line changes keep page order and bound what they return", () => {
   assert.equal(grown.truncated, true);
   assert.equal(grown.added.at(-1), `line 399 ${"x".repeat(40)}`, "the newest lines are kept");
   assert.ok(grown.added.join("").length <= 6000);
+});
+
+test("a watch's first read that comes back stale while the page re-renders is read again", async () => {
+  // Dec 3, live in a Work task: start on a clock the page redraws every second answered stale_target once.
+  const page = { pageId: "p1", frameId: "p1", documentGeneration: 2 };
+  const answers = [{ state: "unavailable", errorCode: "stale_target" }, { state: "available", trust: "untrusted_page_content", scope: "document", page, nodes: [], text: "01:04:31", complete: true }];
+  let reads = 0;
+  const watches = new SessionWatches({ read: async () => answers[Math.min(reads++, 1)], bindPage: () => page },
+    { now: () => performance.now(), schedule: (callback, ms) => { const timer = setTimeout(callback, ms); return () => clearTimeout(timer); } });
+  const started = await watches.start({ scope: { kind: "selector", selector: "#clock" } });
+  assert.deepEqual([started.tail, reads], ["01:04:31", 2]);
+  const missing = new SessionWatches({ read: async () => ({ state: "unavailable", errorCode: "not_found" }), bindPage: () => page },
+    { now: () => 0, schedule: callback => { callback(); return () => undefined; } });
+  await assert.rejects(missing.start({ scope: { kind: "selector", selector: "#nothing" } }), /not_found/u, "a scope that is not there is refused at once");
 });
