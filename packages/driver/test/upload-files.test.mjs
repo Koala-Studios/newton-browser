@@ -126,6 +126,21 @@ test("enforces count, extension, signature, per-file, and total byte limits", (t
   expectCode(() => prepareUploadFiles(total), "file_total_too_large");
 });
 
+test("accepts an SVG icon, checked by its first bytes", (t) => {
+  const root = tempRoot(t);
+  const write = (name, bytes) => { const file = path.join(root, name); fs.writeFileSync(file, bytes); return file; };
+  const accepted = [
+    write("nav-icon.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path d="M0 0h16v16H0z"/></svg>'),
+    write("logo.SVG", '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg"/>'),
+  ];
+  const prepared = prepareUploadFiles(accepted);
+  assert.deepEqual(prepared.names, ["nav-icon.svg", "logo.SVG"]);
+  prepared.close();
+  for (const [name, bytes] of [["fake.svg", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], ["text.svg", "not an svg"]]) {
+    expectCode(() => prepareUploadFiles([write(name, bytes)]), "file_type_not_allowed");
+  }
+});
+
 test("accepts the documents and archives import dialogs take, checked by their first bytes", (t) => {
   const root = tempRoot(t);
   const write = (name, bytes) => { const file = path.join(root, name); fs.writeFileSync(file, bytes); return file; };

@@ -7,6 +7,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.45] - 2026-12-03
+
+### Fixed
+
+- `set_files` takes SVG files, such as an app's navigation icon or a logo, checked like HTML by their first bytes.
+  Before, an `.svg` upload was refused `file_type_not_allowed`. Test: upload-files.
+
 ## [0.7.44] - 2026-12-03
 
 ### Fixed
