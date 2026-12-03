@@ -3647,3 +3647,17 @@ iframe's ancestors and siblings, and the 64-call expansion went to those sibling
 A scoped read now expands only nodes inside its scope. The fixture's admin gains forty nested sections around the app
 iframe; the scoped read fails on 0.7.39 and passes on 0.7.40.
 
+
+## A page with more than 128 frames ended its session — 2026-12-03 (fixed in 0.7.42)
+
+Found in the live check of `browser.watch` from a Work task on a public clock page: the watch ended `page_closed` and
+every later call of the session (pages.list included) failed `evidence_unavailable`. Repro on P8 without a watch: the
+page's ads held 178 cross-site iframe targets at once (Target.getTargets; Chrome's same-process frame tree held 10 to
+34), the page directory reached its 128-frame bound within three seconds, `PageDirectory.navigate` threw `work_limit`
+from the `Page.frameNavigated` handler, and the handler's catch stored it as the session's fault, which every
+`bindPage` then rethrows. Not a leak: detaches were tracked and the count fell back to 74 once the ads settled.
+
+A child frame past the bound is now left out of the directory and marks the view degraded, so reads say incomplete
+and role searches that would need the missing frames are refused; the session keeps working. Test: frame-bound (150
+srcdoc frames; fails with `work_limit` on 0.7.41, passes on 0.7.42, including a watch and a selector click). The
+same page then ran 25 s with a watch and no fault.

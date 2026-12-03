@@ -7,6 +7,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.42] - 2026-12-03
+
+### Fixed
+
+- A page holding more than 128 frames at once (an ad-heavy page held 178 cross-site frames) no longer ends its
+  session. The frames past the bound are left out of reads, which say incomplete; before, every later call failed
+  `evidence_unavailable` and a watch on the page ended as `page_closed`. Test: frame-bound.
+
 ## [0.7.41] - 2026-12-03
 
 ### Added

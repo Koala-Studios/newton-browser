@@ -2146,7 +2146,13 @@ export class PageExecutor implements EngineExecutor {
     try { const url = new URL(string(frame.url)); if (/^https?:$/u.test(url.protocol)) { this.frameOrigins.delete(frameId); this.frameOrigins.set(frameId, url.origin); } } catch { /* about:blank and other local documents have no origin */ }
     while (this.frameOrigins.size > 256) this.frameOrigins.delete(this.frameOrigins.keys().next().value!);
     const parentId = string(frame.parentId) || this.routeParents.get(route) || "";
-    this.directory.navigate(pageId, { frameId, loaderId, route, url:string(frame.url), ...(parentId ? { parentId } : {}) });
+    try { this.directory.navigate(pageId, { frameId, loaderId, route, url:string(frame.url), ...(parentId ? { parentId } : {}) }); }
+    catch (error) {
+      // An ad-heavy page can hold well over a hundred cross-site frames at once. Frames past the directory's bound are
+      // left out of reads, which say so (incomplete); the session itself keeps working.
+      if (!(error instanceof EngineError && error.code === "work_limit" && parentId)) throw error;
+      this.degraded = true;
+    }
     this.pendingFrames.delete(frameId);
   }
   /** Wait, within the command budget, until no frame has changed for FRAME_QUIET_MS and none is attaching. */
