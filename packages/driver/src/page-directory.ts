@@ -114,6 +114,12 @@ export class PageDirectory {
     if (!parent) throw new EngineError("search_incomplete");
     return Object.freeze({ pageId: stamp.pageId, frameId: parent.id, documentGeneration: parent.documentGeneration });
   }
+  /** The parent, undefined for a top frame, or null for a frame that cannot be placed now: replaced, or its parent
+   * already left (an ad frame torn down before its children). No document read shows such a frame. */
+  owner(stamp: EnginePageStamp): EnginePageStamp | undefined | null {
+    try { return this.parent(stamp); }
+    catch (error) { if (error instanceof EngineError && (error.code === "stale_target" || error.code === "search_incomplete")) return null; throw error; }
+  }
   binding(page: EnginePageStamp, backendNodeId: number): NodeBinding {
     const frame = this.page(page.pageId).frames.get(page.frameId);
     if (!frame || frame.documentGeneration !== page.documentGeneration || !Number.isSafeInteger(backendNodeId) || backendNodeId <= 0) throw new EngineError("stale_target");

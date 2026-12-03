@@ -7,6 +7,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.44] - 2026-12-03
+
+### Fixed
+
+- A page whose ad frames reload inside frames left out of the directory no longer fails every read until they
+  leave. Such a frame, whose parent the directory never knew, shows nothing a read can place: reads, selector
+  targets and role searches skip it, and a whole-page read says incomplete. Before, reads failed
+  `search_incomplete` for about 15 s at a time, so a watch on a public clock page reported each change about 20 s
+  late. A child frame replaced mid-read is likewise left out of the read instead of failing it. Test: frame-bound.
+
 ## [0.7.43] - 2026-12-03
 
 ### Fixed

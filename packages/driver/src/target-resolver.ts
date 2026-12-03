@@ -165,15 +165,29 @@ export class TargetResolver {
     if (target.kind === "semantic") return this.semantic(context, page, target, firstOfMany, loading);
     const matches: NodeBinding[] = [];
     let count = 0;
+    let skipped = 0;
     for (const frame of this.directory.frames(page.pageId)) {
-      const base = this.directory.binding(frame, 1);
-      const nodeId = await this.documentRoot(context, frame, base);
-      const result = await context.read(() => this.sendBinding(base, "DOM.querySelectorAll", { nodeId, selector: target.selector })).catch((error: unknown) => {
-        // Chromium refuses a selector that is not CSS ("DOM Error while querying"), such as Playwright's :has-text().
-        if (!(error instanceof EngineError) && /while querying/i.test(String((error as Error | undefined)?.message)))
-          throw new EngineError("invalid_arguments", undefined, `Selector ${quoted(target.selector)} is not valid CSS (extensions such as :has-text() are not CSS); use a CSS selector, or a semantic target with the text as its name.`);
-        throw error;
-      });
+      const owner = this.owner(frame);
+      // A frame that cannot be placed (its owner already left) shows nothing to read or act on.
+      if (owner === null) continue;
+      let base: NodeBinding, result: RecordValue;
+      try {
+        base = this.directory.binding(frame, 1);
+        const nodeId = await this.documentRoot(context, frame, base);
+        const frameBase = base;
+        result = await context.read(() => this.sendBinding(frameBase, "DOM.querySelectorAll", { nodeId, selector: target.selector })).catch((error: unknown) => {
+          // Chromium refuses a selector that is not CSS ("DOM Error while querying"), such as Playwright's :has-text().
+          if (!(error instanceof EngineError) && /while querying/i.test(String((error as Error | undefined)?.message)))
+            throw new EngineError("invalid_arguments", undefined, `Selector ${quoted(target.selector)} is not valid CSS (extensions such as :has-text() are not CSS); use a CSS selector, or a semantic target with the text as its name.`);
+          throw error;
+        });
+      } catch (error) {
+        // A read takes the first match in page order: a child frame being replaced right now (an ad reloading) is left
+        // out of it rather than failing the read. An action still needs every frame, to rule out a second match.
+        if (!firstOfMany || !owner || !(error instanceof EngineError) || !["search_incomplete", "stale_target"].includes(error.code)) throw error;
+        skipped++;
+        continue;
+      }
       const ids = Array.isArray(result.nodeIds) ? result.nodeIds : [];
       count += ids.length;
       if (count > 1 && !firstOfMany) throw new EngineError("ambiguous", undefined, `Selector ${quoted(target.selector)} matches more than one element; make it match one, or act on a ref from observe.`);
@@ -185,7 +199,8 @@ export class TargetResolver {
         if (Number.isSafeInteger(backendNodeId) && backendNodeId > 0) matches.push(this.directory.binding(frame, backendNodeId));
       }
     }
-    if (!matches.length) throw new EngineError(loading ? "search_incomplete" : "not_found", undefined, `${loading ? `${loading} ` : ""}No element matches selector ${quoted(target.selector)}.`);
+    const unread = loading ?? (skipped ? `${skipped} frame(s) were being replaced.` : undefined);
+    if (!matches.length) throw new EngineError(unread ? "search_incomplete" : "not_found", undefined, `${unread ? `${unread} ` : ""}No element matches selector ${quoted(target.selector)}.`);
     if (firstOfMany) { firstOfMany.count += count; firstOfMany.candidates?.push(...matches); }
     return matches[0]!;
   }
@@ -256,12 +271,13 @@ export class TargetResolver {
     // keeps from view; such a frame holds no actionable target.
     if (!await this.shown(context, frame)) return {};
     const tree = await walkAXTree(send, frame.frameId);
-    if (!tree) return { unanswered: `${this.directory.parent(frame) ? "An embedded frame" : "The page"} did not answer the accessibility search within ${AX_QUERY_MS / 1000} s.` };
+    if (!tree) return { unanswered: `${this.owner(frame) !== undefined ? "An embedded frame" : "The page"} did not answer the accessibility search within ${AX_QUERY_MS / 1000} s.` };
     return { results: [{ nodes: tree.filter(node => axRoles.includes(string(object(node.role).value))) }] };
   }
   /** Whether the frame's owner shows (checkVisibility: no hidden visibility, display or content-visibility on its path). */
   private async shown(context: CommandContext, frame: EnginePageStamp): Promise<boolean> {
-    const parent = this.directory.parent(frame);
+    const parent = this.owner(frame);
+    if (parent === null) return false;
     if (!parent) return true;
     const base = this.directory.binding(parent, 1);
     const owner = await context.read(() => this.sendBinding(base, "DOM.getFrameOwner", { frameId: frame.frameId }));
@@ -276,7 +292,8 @@ export class TargetResolver {
     } finally { void this.sendBinding(base, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
   }
   private async rendered(context: CommandContext, frame: EnginePageStamp): Promise<boolean> {
-    const parent = this.directory.parent(frame);
+    const parent = this.owner(frame);
+    if (parent === null) return false;
     if (!parent) return true;
     const base = this.directory.binding(parent, 1);
     const owner = await context.read(() => this.sendBinding(base, "DOM.getFrameOwner", { frameId: frame.frameId }));
@@ -296,6 +313,11 @@ export class TargetResolver {
       if (/box model/i.test(String((error as Error | undefined)?.message))) return false;
       throw error;
     }
+  }
+  /** The parent, undefined for a top frame, or null for a frame that cannot be placed now (replaced, or its parent already left). */
+  private owner(frame: EnginePageStamp): EnginePageStamp | undefined | null {
+    try { return this.directory.parent(frame); }
+    catch (error) { if (error instanceof EngineError && (error.code === "stale_target" || error.code === "search_incomplete")) return null; throw error; }
   }
   async document(context: CommandContext, frame: EnginePageStamp): Promise<NodeBinding> {
     const base = this.directory.binding(frame, 1);

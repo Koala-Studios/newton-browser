@@ -905,7 +905,7 @@ export class PageExecutor implements EngineExecutor {
       }
       // A frame element scrolls the document shown in it (an editor's preview), in that frame's own renderer.
       if (facts.tag === "iframe" || facts.tag === "frame") for (const frame of this.directory.frames(page.pageId)) {
-        if (this.directory.parent(frame)?.frameId !== binding.frameId) continue;
+        if (this.directory.owner(frame)?.frameId !== binding.frameId) continue;
         if ((await context.read(() => this.send(binding, "DOM.getFrameOwner", { frameId: frame.frameId }))).backendNodeId !== binding.backendNodeId) continue;
         const content = object((await context.read(() => this.send(binding, "DOM.getBoxModel", { backendNodeId: binding.backendNodeId }))).model).content;
         if (!Array.isArray(content) || content.length !== 8 || !content.every(finiteNumber)) throw new EngineError("evidence_unavailable");
@@ -1078,7 +1078,8 @@ export class PageExecutor implements EngineExecutor {
       // Admit children only after their visible owner in the parent document.
       // This excludes entire hidden frame families, including remote renderers.
       for(let pass=0;pass<16&&pending.length&&!matched;pass++)for(let index=0;index<pending.length;){
-        const frame=pending[index]!,parent=this.directory.parent(frame);
+        const frame=pending[index]!,parent=this.directory.owner(frame);
+        if(parent===null){pending.splice(index,1);continue;}
         if(parent&&!included.has(parent.frameId)){index++;continue;}
         pending.splice(index,1);
         if(remainingNodes<=0||remainingChars<=0){incomplete=true;break;}
@@ -1091,7 +1092,7 @@ export class PageExecutor implements EngineExecutor {
         incomplete||=read.truncated&&!read.loading;
         if(read.matched){matched=true;break;}
       }
-      incomplete||=pending.some(frame=>{const parent=this.directory.parent(frame);return !parent||included.has(parent.frameId);});
+      incomplete||=pending.some(frame=>{const parent=this.directory.owner(frame);return parent===undefined||(parent!==null&&included.has(parent.frameId));});
       if(!matched&&incomplete)throw new EngineError('search_incomplete');
       // Without a target, hidden or detached is about the text: met once it is gone.
       if (!waitFor.target && (waitFor.state === "hidden" || waitFor.state === "detached")) return !matched;
@@ -1558,7 +1559,8 @@ export class PageExecutor implements EngineExecutor {
       for(let pass=0;pass<16&&pending.length;pass++){
         let progressed=false;
         for(let index=0;index<pending.length;){
-          const frame=pending[index]!,parent=this.directory.parent(frame),container=parent&&includedScopes.get(parent.frameId);
+          const frame=pending[index]!,parent=this.directory.owner(frame),container=parent&&includedScopes.get(parent.frameId);
+          if(parent===null){pending.splice(index,1);continue;}
           if(!container){index++;continue;}
           pending.splice(index,1);progressed=true;
           if(includedScopes.size>=17){incomplete=true;continue;}
@@ -1567,7 +1569,7 @@ export class PageExecutor implements EngineExecutor {
         }
         if(!progressed)break;
       }
-      if(pending.some(frame=>{const parent=this.directory.parent(frame);return parent&&includedScopes.has(parent.frameId);}))incomplete=true;
+      if(pending.some(frame=>{const parent=this.directory.owner(frame);return parent&&includedScopes.has(parent.frameId);}))incomplete=true;
     }
     for (const frame of this.directory.frames(page.pageId)) {
       if (scoped && !includedScopes.has(frame.frameId)) continue;
@@ -1841,12 +1843,20 @@ export class PageExecutor implements EngineExecutor {
       for(let pass=0;pass<16&&pending.length;pass++){
         let progressed=false;
         for(let index=0;index<pending.length;){
-          const frame=pending[index]!,parent=this.directory.parent(frame),container=parent&&included.get(parent.frameId);
+          const frame=pending[index]!,parent=this.directory.owner(frame),container=parent&&included.get(parent.frameId);
+          if(parent===null){pending.splice(index,1);if(!scope)extracted.truncated=true;continue;}
           if(!container){index++;continue;}
           pending.splice(index,1);progressed=true;
           if(participants.length>=16||remainingNodes<=0||extracted.text.length>=DOCUMENT_WORK_CHARS){extracted.truncated=true;continue;}
-          if(!await this.frameWithinScope(context,container,frame,container===root&&scope!==undefined))continue;
-          const child=await this.resolver.document(context,frame);
+          let child:NodeBinding;
+          try{
+            if(!await this.frameWithinScope(context,container,frame,container===root&&scope!==undefined))continue;
+            child=await this.resolver.document(context,frame);
+          }catch(error){
+            // A frame replaced while it is read (an ad reloading) leaves the read incomplete, not failed.
+            if(!(error instanceof EngineError)||!['stale_target','search_incomplete','read_failed','evidence_unavailable'].includes(error.code))throw error;
+            extracted.truncated=true;continue;
+          }
           const marker='\n[Embedded frame]\n';
           if(DOCUMENT_WORK_CHARS-extracted.text.length<=marker.length){extracted.truncated=true;continue;}
           const content=await this.readBoundText(context,child,DOCUMENT_WORK_CHARS-extracted.text.length-marker.length,remainingNodes,false);
@@ -1857,7 +1867,7 @@ export class PageExecutor implements EngineExecutor {
         }
         if(!progressed)break;
       }
-      if(pending.some(frame=>{const parent=this.directory.parent(frame);return parent&&included.has(parent.frameId);}))extracted.truncated=true;
+      if(pending.some(frame=>{const parent=this.directory.owner(frame);return parent&&included.has(parent.frameId);}))extracted.truncated=true;
       for(const frame of participants)this.directory.binding(frame,1);
     }
     const redacted = extracted.text;
