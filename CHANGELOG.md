@@ -7,6 +7,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.48] - 2026-12-15
+
+### Fixed
+
+- The tab add-on stayed unreachable (`adapter_unavailable`) while Chrome and its native host were running. The host
+  holds 16 connections, and connections its clients kept open (on the Mac where it was seen, four MCP hosts of one
+  Codex app, running for hours) filled them; every later connection was dropped before it was read, so discovery and
+  new sessions failed with nothing saying why. A full host now retires the connection idle longest (no request pending, none
+  for a minute) to make room, which releases that connection's tabs; when every connection is in use it answers
+  `native_connection_capacity`, and `adapter status` reports that instead of `adapter_unavailable`. Test:
+  native-broker-capacity.
+- When its native host exits (killed, crashed or replaced), the tab add-on starts a new one at once, with up to six
+  tries a second apart and doubling, and releases the tabs the old host's connections held. It used to connect only when
+  Chrome started its worker, so the add-on stayed unreachable until the worker restarted. Test: tab-adapter-response.
+
 ## [0.7.47] - 2026-12-15
 
 ### Added

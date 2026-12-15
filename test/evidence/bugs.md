@@ -3730,3 +3730,31 @@ Tests: agent-call-shapes and engine-regressions/agent-receipts (Linux Chromium h
 a page point on a clipped capture named the page root instead; a link click reported its navigation and url; a
 `browser.command` navigate ran as act. Not run in this environment: socket-bridge tests (they need /tmp) and the
 existing-mode tab add-on on a real Chrome.
+
+## Tab add-on unreachable while Chrome's native host ran: its 16 connections were full — 2026-12-15 (fixed in 0.7.48)
+
+Seen on Frank's Mac on Dec 15 2026 (newton-browser 0.7.46 clients; the native host build was from Sep 28, with the same
+broker code): `adapter status` answered `adapter_unavailable` in 0.15 s while Chrome and its native host were running and
+the host's advertisement and socket were present. A probe's socket was destroyed before its connect frame was read
+(EPIPE). `lsof` on the host showed its listener plus exactly 16 connected sockets, the broker's cap, so every new
+connection took the `connections.size >= 16` branch and was dropped. A broker that ran `close()` stops listening and
+removes its advertisement, so a clean dispose was ruled out; native-broker-capacity also shows the host exits and
+removes its advertisement when Chrome closes its port, with connections still open. A Unix socket whose peer exits is
+closed and released at once, so the 16 were held by live clients: all four newton-browser MCP hosts on the Mac were
+children of one Codex app-server, running from 03:35 to 06:18 local, and an existing-mode session keeps its connection
+until it is stopped or its host exits. Which sessions held them was not recorded before the host was restarted.
+
+After the host was killed, Chrome started no new host until the add-on's setup page was opened: the worker called
+`connectNative` once at start and had no reconnect.
+
+Fixed: a full broker retires the authenticated connection idle longest (no request pending, none for 60 s) to make
+room, and the add-on releases that connection's tabs; if none qualifies it answers `refused` with
+`native_connection_capacity` before closing, and discovery reports that code. The add-on starts a new host when its port
+disconnects (six tries, 1 s doubling; a host that served a minute starts a new streak), releasing the old connections'
+tabs while it keeps accepting claims.
+
+Tests: native-broker-capacity (16 idle connections then a 17th: dropped with EPIPE on 0.7.47, admitted on 0.7.48 with
+the oldest retired and the add-on told; pending or recently used connections are kept; a busy broker is reported as
+`native_connection_capacity`; the real native-host entry exits on port close) and tab-adapter-response (port
+disconnect: no new host on 0.7.47 within 3 s; on 0.7.48 a new host after 1 s, same instance, the old claim released and
+a new claim accepted).

@@ -6,15 +6,21 @@ import type { Readable, Writable } from "node:stream";
 import { NativeChannel } from "./native-wire.ts";
 import { nativeSocketEndpoint } from "./native-endpoint.ts";
 
-/** Chrome-launched, port-owned private IPC. It is never installed as a daemon. */
-export async function startNativeBroker(directory: string, input: Readable, output: Writable) {
+type Peer={channel:NativeChannel;inFlight:Set<number>;usedAt?:number;retire():void};
+const CONNECTION_LIMIT=16;
+
+/** Chrome-launched, port-owned private IPC. It is never installed as a daemon.
+ * The table holds 16 connections (the adapter binds as many). When it is full, the connection idle longest (at least
+ * idleEvictMs since its last request or response, none pending) makes room, so sessions nobody stopped cannot lock
+ * every later caller out of the browser. With no such connection a caller is told the browser is at capacity. */
+export async function startNativeBroker(directory: string, input: Readable, output: Writable, options:{idleEvictMs?:number}={}) {
+  const idleEvictMs=options.idleEvictMs??60_000;
   const root = await fs.realpath(directory);
   if ((await fs.lstat(root)).isSymbolicLink()) throw new Error("native_directory_invalid");
   // Installer restricts this directory to the current OS user. The capability is never sent to Chrome or the model.
   const token = randomBytes(32).toString("hex"); const epoch = randomUUID();
   const endpoint = await nativeSocketEndpoint(epoch);
-  const connections = new Map<string, NativeChannel>();
-  const requests=new Map<string,Set<number>>();
+  const connections = new Map<string, Peer>();
   let disposed = false;
   let advertised=false;
   const advertisement = path.join(root, `connection-${epoch}.json`);
@@ -36,18 +42,32 @@ export async function startNativeBroker(directory: string, input: Readable, outp
       hello = message;acceptHello();return;
     }
     if (typeof message.connectionId !== "string") return;
-    const client = connections.get(message.connectionId);
-    if(client){
+    const peer = connections.get(message.connectionId);
+    if(peer){
       const payload=message.payload as Record<string,unknown>|undefined;
-      if(payload?.type==='response'&&(!Number.isSafeInteger(payload.id)||!requests.get(message.connectionId)?.delete(Number(payload.id)))){client.close();return;}
-      void client.send(message.payload).catch(()=>client.close());
+      if(payload?.type==='response'){
+        if(!Number.isSafeInteger(payload.id)||!peer.inFlight.delete(Number(payload.id))){peer.channel.close();return;}
+        peer.usedAt=performance.now();
+      }
+      void peer.channel.send(message.payload).catch(()=>peer.channel.close());
     }
   }, () => { void close(); });
+  const evictIdle=()=>{
+    const now=performance.now();let oldest:Peer|undefined;
+    for(const peer of connections.values())if(peer.usedAt!==undefined&&!peer.inFlight.size&&now-peer.usedAt>=idleEvictMs&&(!oldest||peer.usedAt<oldest.usedAt!))oldest=peer;
+    oldest?.retire();return oldest!==undefined;
+  };
   server = net.createServer(socket => {
-    if (disposed || connections.size >= 16) { socket.destroy(); return; }
-    const connectionId = randomUUID(); let authenticated = false; let opened = false;const inFlight=new Set<number>();requests.set(connectionId,inFlight);
+    if (disposed) { socket.destroy(); return; }
+    if (connections.size >= CONNECTION_LIMIT && !evictIdle()) {
+      // Said, not just dropped: a bare close reads as a browser that is gone.
+      const refused=new NativeChannel(socket,socket,()=>{},()=>{});const timer=setTimeout(()=>socket.destroy(),3000);
+      void refused.send({type:'refused',error:'native_connection_capacity'}).then(()=>socket.end(),()=>socket.destroy());
+      socket.on('close',()=>clearTimeout(timer));return;
+    }
+    const connectionId = randomUUID(); let authenticated = false; let opened = false;const inFlight=new Set<number>();
     const releaseOwner=()=>{
-      clearTimeout(timer);connections.delete(connectionId);requests.delete(connectionId);
+      clearTimeout(timer);connections.delete(connectionId);
       if(opened){opened=false;void native.send({type:'close',connectionId}).catch(()=>{});}
     };
     const timer = setTimeout(() => socket.destroy(), 3000);
@@ -56,7 +76,7 @@ export async function startNativeBroker(directory: string, input: Readable, outp
       if (!authenticated) {
         if (message.type !== "connect" || message.protocolMajor !== 1 || typeof message.token !== "string"
           || message.token.length !== token.length || !timingSafeEqual(Buffer.from(message.token), Buffer.from(token))) { client.close(); return; }
-        authenticated = true; clearTimeout(timer);
+        authenticated = true; clearTimeout(timer);peer.usedAt=performance.now();
         if (!hello || hello.protocolMajor !== 1) { client.close(); return; }
         opened = true;
         void native.send({ type: "open", connectionId }).then(() => client.send({ type: "connected", ...hello, brokerEpoch: epoch })).catch(() => client.close());
@@ -64,10 +84,11 @@ export async function startNativeBroker(directory: string, input: Readable, outp
       }
       // Caller cannot select another owner, native destination or authority operation.
       if (message.type !== "request" || !Number.isSafeInteger(message.id) || Number(message.id) <= 0 || inFlight.size >= 64||inFlight.has(Number(message.id))) { client.close(); return; }
-      inFlight.add(Number(message.id));
+      inFlight.add(Number(message.id));peer.usedAt=performance.now();
       void native.send({ type: "request", connectionId, request: message }).catch(() => client.close());
     }, releaseOwner);
-    connections.set(connectionId, client);
+    const peer:Peer={channel:client,inFlight,retire:()=>{releaseOwner();client.close();}};
+    connections.set(connectionId, peer);
     socket.on("close",releaseOwner);
   });
   try{
@@ -84,7 +105,7 @@ export async function startNativeBroker(directory: string, input: Readable, outp
   async function close(reason=new Error('connection_lost')): Promise<void> {
     if (disposed) {server?.close();return;} disposed = true;
     clearTimeout(startupTimer);rejectHello(reason);rejectClosed(reason);
-    connections.forEach(client => client.close()); connections.clear();requests.clear(); native.close(); server?.close();
+    connections.forEach(peer => peer.channel.close()); connections.clear(); native.close(); server?.close();
     if(advertised)await fs.unlink(advertisement).catch(() => undefined);
   }
   return { advertisement, close };

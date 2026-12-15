@@ -29,8 +29,10 @@ export async function discoverExistingDirectory(directory:string):Promise<Existi
   const found=await Promise.allSettled(files.map(file=>discoverExistingBrowser(file)));
   const connections=found.flatMap(result=>result.status==='fulfilled'?[result.value]:[]);
   const incomplete=found.some(result=>result.status==='rejected');
+  // A browser whose connections are all in use is there but busy, not missing.
+  const busy=found.some(result=>result.status==='rejected'&&(result.reason as Error)?.message==='native_connection_capacity');
   if(connections.length===1)return {...connections[0]!,incomplete:incomplete||connections[0]!.incomplete};
-  const result:ExistingDiscovery={mode:'existing',available:connections.length>0,trust:'untrusted_page_content',tabs:[],connections,incomplete,...(!connections.length?{errorCode:'adapter_unavailable'}:{})};
+  const result:ExistingDiscovery={mode:'existing',available:connections.length>0,trust:'untrusted_page_content',tabs:[],connections,incomplete,...(!connections.length?{errorCode:busy?'native_connection_capacity':'adapter_unavailable'}:{})};
   while(true){
     try{encodeEngineResult(result,8192);break;}catch{
       result.incomplete=true;

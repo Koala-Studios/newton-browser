@@ -40,6 +40,8 @@ export async function connectNative(advertisement:string,expectedInstanceId?:str
   channel=new NativeChannel(socket,socket,raw=>{
     if(!raw||typeof raw!=='object'||Array.isArray(raw)){close();return;}
     const message=raw as Value;
+    // A broker at capacity says so before it closes, so the caller learns the browser is busy rather than gone.
+    if(message.type==='refused'&&!greetingReceived){close(new Error(message.error==='native_connection_capacity'?'native_connection_capacity':'connection_failed'));return;}
     if(message.type==='hello'||message.type==='connected'){
       if(greetingReceived){close(new Error('native_protocol_mismatch'));return;}
       if(message.protocolMajor!==1||typeof message.epoch!=='string'||!/^[a-zA-Z0-9_-]{1,120}$/.test(message.epoch)||typeof message.digest!=='string'||!/^[a-f0-9]{64}$/.test(message.digest)||!Array.isArray(message.capabilities)||message.capabilities.length>16||!message.capabilities.every(cap=>typeof cap==='string'&&/^[a-z_]{1,80}$/.test(cap))){close(new Error('native_protocol_mismatch'));return;}

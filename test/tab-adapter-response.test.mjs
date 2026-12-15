@@ -50,3 +50,50 @@ test('adapter worker starts with the browser and on tab activity so its native c
   assert.deepEqual([...registered].sort(),['activated','installed','startup','updated']);
   assert.equal(connections,1);
 });
+
+// Frank's Mac, Dec 15 2026: after its native host was killed, the add-on stayed unreachable until its setup page was
+// opened, because the worker connected once at start and never again.
+test('adapter worker starts a new native host when its host exits, releasing the old connections\' tabs',{timeout:8000},async()=>{
+  const bundled=await build({entryPoints:[fileURLToPath(new URL('../apps/tab-adapter/src/worker.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',logLevel:'silent'});
+  const listener={addListener(){}};const ports=[];let attached=0,detached=0;
+  const connectNative=()=>{
+    const port={received:[],assembly:new NativeAssembly(),messages:[],disconnect:[],waiters:[],
+      onMessage:{addListener(fn){port.messages.push(fn);}},onDisconnect:{addListener(fn){port.disconnect.push(fn);}},
+      postMessage(packet){const value=port.assembly.accept(packet)?.value;if(!value)return;port.received.push(value);for(const waiter of port.waiters.splice(0))waiter();}};
+    ports.push(port);return port;
+  };
+  const chrome={
+    runtime:{id:'a'.repeat(32),getURL:file=>'chrome-extension://'+'a'.repeat(32)+'/'+file,reload(){},onMessage:listener,onStartup:listener,onInstalled:listener,connectNative},
+    debugger:{attach:async()=>{attached++;},detach:async()=>{detached++;},onEvent:listener,onDetach:listener,sendCommand:async()=>({})},
+    tabs:{query:async()=>[],onCreated:listener,onRemoved:listener,onActivated:listener,onUpdated:listener},
+    webNavigation:{onCreatedNavigationTarget:listener},
+  };
+  vm.runInNewContext(bundled.outputFiles[0].text,{chrome,crypto:webcrypto,fetch:async()=>({arrayBuffer:async()=>new ArrayBuffer(0)}),URL,TextEncoder,TextDecoder,performance,setTimeout,clearTimeout});
+  let next=0;
+  const until=async(port,match)=>{while(!port.received.some(match))await new Promise(resolve=>port.waiters.push(resolve));return port.received.find(match);};
+  const deliver=(port,value)=>{for(const packet of nativePackets('message'+(++next),value))for(const fn of port.messages)fn(packet);};
+  const claim=async(port,tabId)=>{const id=++next;deliver(port,{type:'request',connectionId:'owner',request:{id,method:'claim',args:{tabId}}});
+    return (await until(port,value=>value.payload?.id===id)).payload;};
+
+  const first=await until(ports[0],value=>value.type==='hello');
+  deliver(ports[0],{type:'broker_ready'});deliver(ports[0],{type:'open',connectionId:'owner'});
+  assert.ok((await claim(ports[0],7)).result?.generation);assert.equal(attached,1);
+
+  for(const fn of ports[0].disconnect)fn();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(detached,1,'the lost connection\'s tab is released');
+  assert.equal(ports.length,1,'not reconnected in the same tick');
+  for(let waited=0;!ports[1]&&waited<3000;waited+=50)await new Promise(resolve=>setTimeout(resolve,50));
+  assert.ok(ports[1],'a new host is started');
+  const second=await until(ports[1],value=>value.type==='hello');
+  assert.equal(second.epoch,first.epoch);assert.equal(second.digest,first.digest);
+
+  deliver(ports[1],{type:'broker_ready'});deliver(ports[1],{type:'open',connectionId:'owner'});
+  const again=await claim(ports[1],7);
+  assert.ok(again.result?.generation>0,'the new host\'s callers can claim tabs');assert.equal(attached,2);
+  // The old port is gone: anything still arriving there is ignored.
+  deliver(ports[0],{type:'open',connectionId:'stale'});
+  for(const fn of ports[0].disconnect)fn();
+  await new Promise(resolve=>setTimeout(resolve,1200));
+  assert.equal(ports.length,2,'a stale port\'s disconnect starts no extra host');
+});

@@ -24,26 +24,46 @@ const updateBinding=new UpdateBinding(chrome.tabs,chrome.runtime.getURL('update.
 const owners = new Map<string, object>();
 const ids = new Map<object, string>();
 const assembly = new NativeAssembly();
-const native = chrome.runtime.connectNative(`newton.browser.${chrome.runtime.id}`);
+let native!: NativePort;
 let nativeConnected!: () => void;
 let nativeFailed!: (error: Error) => void;
-const nativeReady = new Promise<void>((resolve, reject) => { nativeConnected = resolve; nativeFailed = reject; });
-void nativeReady.catch(() => undefined);
+let nativeReady!: Promise<void>;
 const post = (value: unknown) => { for (const packet of nativePackets(crypto.randomUUID(), value)) native.postMessage(packet); };
 // MV3 service workers cannot use top-level await. Register listeners synchronously.
 let digest = "";
 const ready = (async () => {
   digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await (await fetch(chrome.runtime.getURL("worker.js"))).arrayBuffer())), byte => byte.toString(16).padStart(2, "0")).join("");
-  post({ type: "hello", protocolMajor: 1, epoch, digest, capabilities: ["tab_claim", "scoped_cdp", "tab_inventory", "native_chunks", "dev_reload", "update_binding", "owned_popups", "create_tab", "resume_targets"] });
 })();
 void ready.catch(() => undefined);
+// Chrome starts the native host when the port opens; a host that exits (killed, crashed, upgraded) is started again here
+// rather than leaving the add-on unreachable until Chrome restarts this worker. Six tries a streak (a host that served a
+// minute starts a new streak), then the next worker start.
+let reconnects = 0, servingSince = 0;
+const connectHost = () => {
+  nativeReady = new Promise<void>((resolve, reject) => { nativeConnected = resolve; nativeFailed = reject; });
+  void nativeReady.catch(() => undefined);
+  const port = chrome.runtime.connectNative(`newton.browser.${chrome.runtime.id}`);
+  native = port;
+  port.onMessage.addListener(raw => { if (port === native) receiveNative(raw); });
+  port.onDisconnect.addListener(() => {
+    if (port !== native) return;
+    if (servingSince && performance.now() - servingSince >= 60_000) reconnects = 0;
+    servingSince = 0;
+    nativeFailed(new Error("native_connection_failed"));
+    // Every connection went with the host: release their tabs, but keep taking claims for the next host's callers.
+    for (const owner of owners.values()) void authority.disconnect(owner).catch(() => undefined);
+    assembly.clear(); owners.clear(); ids.clear(); updaters.clear();
+    if (reconnects < 6) setTimeout(connectHost, 1000 * 2 ** reconnects++);
+  });
+  void ready.then(() => { if (port === native) post({ type: "hello", protocolMajor: 1, epoch, digest, capabilities: ["tab_claim", "scoped_cdp", "tab_inventory", "native_chunks", "dev_reload", "update_binding", "owned_popups", "create_tab", "resume_targets"] }); });
+};
 
 const updaters = new Set<unknown>();
-native.onMessage.addListener(raw => {
+const receiveNative = (raw: unknown) => {
   try {
     const complete = assembly.accept(raw); if (!complete) return;
     const message = complete.value as Record<string, unknown>;
-    if (message.type === "broker_ready") { nativeConnected(); return; }
+    if (message.type === "broker_ready") { servingSince = performance.now(); nativeConnected(); return; }
     const connectionId = String(message.connectionId);
     if (message.type === "open") {
       if (owners.has(connectionId) || owners.size >= 16) return;
@@ -74,11 +94,8 @@ native.onMessage.addListener(raw => {
         post({ connectionId, payload: { type: "response", id: request.id, error: boundedError(error), ...(detail ? { detail } : {}) } }); })
       .catch(() => authority.disconnect(owner).catch(() => undefined));
   } catch { void authority.quiesce().catch(() => undefined); }
-});
-native.onDisconnect.addListener(() => {
-  nativeFailed(new Error("native_connection_failed"));
-  assembly.clear(); owners.clear(); ids.clear(); void authority.quiesce().catch(() => undefined);
-});
+};
+connectHost();
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!source.tabId) return;
   const destination = authority.event(source.tabId, method, params, source.sessionId); if (!destination) return;
@@ -103,7 +120,7 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(details=>{
   }).catch(()=>{/* Closed, already owned or unattachable popups never grant a claim. */});
 });
 // Chrome starts this worker only for an event it listens to. Browser launch and install start it, and so does any tab
-// switch or page load, so a worker Chrome stopped (or one whose native port dropped and idled out) comes back with a
+// switch or page load, so a worker Chrome stopped (or one that gave up reconnecting and idled out) comes back with a
 // fresh connection on ordinary browsing instead of waiting for a tab to open or close. The manifest stays unchanged.
 chrome.runtime.onStartup.addListener(() => undefined);
 chrome.runtime.onInstalled.addListener(() => undefined);
