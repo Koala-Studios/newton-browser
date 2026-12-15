@@ -131,6 +131,17 @@ export type EngineStepReceipt = Readonly<{
   coveredBy?: string;
   /** Why the step failed and what to do next, when known (may quote untrusted page content). */
   detail?: string;
+} & EngineStepFacts>;
+/** What a pointer step met, for the agent to check it hit what it meant to. */
+export type EngineStepFacts = Readonly<{
+  /** click_at and move: the element under the point, as an observation names it (untrusted page content). `ref` when
+   * the element already has one; `frame`, the embedded frame's origin, when the point is inside one. */
+  hit?: Readonly<{ role: string; name: string; ref?: string; frame?: string }>;
+  /** A point on a clipped screenshot: the clip, in page CSS pixels. The point was in pixels of that clip's image. */
+  clip?: Readonly<{ x: number; y: number; width: number; height: number }>;
+  /** click or click_at without waitFor started loading a document: the page's (with its url) or an embedded frame's
+   * (inFrame). What a read shows next may still be the page before it; wait for what should appear. */
+  navigation?: Readonly<{ state: "started"; url?: string; inFrame?: true }>;
 }>;
 export type EngineFieldView = Readonly<{
   ref: string; recordId?: string; role: string; name: string; value?: string; readonly?: boolean; disabled?: boolean;
@@ -211,7 +222,8 @@ export type EngineObservation =
       geometry?: EngineGeometry;
       dialog?: Readonly<{ dialogId: string; type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string }>;
       nodes: readonly EngineFieldView[]; records?: readonly EngineObservationRecord[]; delta?: EngineObservationDelta; text?: string; cursor?: string; complete?: boolean; imageData?: string; mimeType?: string;
-      provenance?: Readonly<{ pageId: string; documentGeneration: number; captureId: string; viewport: Readonly<{ width: number; height: number }>; clip: Readonly<{ x: number; y: number; width: number; height: number }>; maskDisposition: "mask_applied" | "mask_not_configured" | "mask_not_applicable" }> }>;
+      provenance?: Readonly<{ pageId: string; documentGeneration: number; captureId: string; viewport: Readonly<{ width: number; height: number }>; clip: Readonly<{ x: number; y: number; width: number; height: number }>;
+        /** Image pixels per page CSS pixel, when below 1. */ scale?: number; maskDisposition: "mask_applied" | "mask_not_configured" | "mask_not_applicable" }> }>;
 export type EngineReceipt = Readonly<{
   sessionId: string; commandId: number; state: "finished"; reason: EngineFinish;
   dispatch: EngineDispatch; postcondition: EnginePostcondition; nextCommandId: number;

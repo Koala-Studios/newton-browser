@@ -103,7 +103,7 @@ async function handle(host: EngineHost, message: ModernMcpRequest, signal: Abort
   if (message.method === "ping") return { jsonrpc: "2.0", id: message.id, result: {} };
   if (!["server/discover", "tools/list", "tools/call"].includes(message.method)) return rpcError(message.id, -32601, "Unsupported MCP method.");
   const { cursor: _cursor, ...params } = isObject(message.params) ? message.params : {};
-  return handleEngineMcp(host, { ...message, params: { _meta: {}, ...params } }, { signal });
+  return handleEngineMcp(host, { ...message, params: { _meta: {}, ...params } }, { signal }, { rerouteTools: true });
 }
 
 /** One tool call through a running bridge: the result's JSON, with each image written to a file in `out` and

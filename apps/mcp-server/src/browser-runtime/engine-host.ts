@@ -24,6 +24,16 @@ export function engineConnectionFromRuntime(runtime: OwnedBrowserRuntime, option
     ...(options.downloads ? { downloadDirectory: runtime.downloadDirectory } : {}), close: () => runtime.close() };
 }
 
+/** session.start fields that only an owned browser takes, and what to do instead in the operator's own browser. */
+const OWNED_ONLY: Readonly<Record<string, string>> = Object.freeze({
+  url: "put it in target: {kind: \"new_tab\", url, instanceId}.",
+  sourceId: "the tab already has the person's sign-in.",
+  viewport: "the tab keeps its window's size; change the page width with browser.act resize.",
+  locale: "the tab keeps the browser's language.",
+  timezone: "the tab keeps the browser's time zone.",
+  collect: "call browser.console or browser.network once the session starts.",
+});
+
 /** Injectable replacement host until the full catalog cutover. No legacy result translation. */
 export class EngineHost {
   readonly kind = "session_engine";
@@ -55,6 +65,7 @@ export class EngineHost {
     const collect = parseCollect(args.collect);
     const timeoutMs = args.timeoutMs === undefined ? 30_000 : boundedInteger(args.timeoutMs, 1_000, 120_000);
     if (mode === "owned") {
+      for (const key of ["connectionId", "target"]) if (args[key] !== undefined) throw new EngineError("invalid_arguments", undefined, `${key} is for mode existing (the operator's own browser); mode owned opens url in its own browser.`);
       exactObject(args, ["mode", "url", "sourceId", "viewport", "locale", "timezone", "collect", "timeoutMs"]);
       url = normalizeEngineUrl(args.url);
       const sourceId = args.sourceId === undefined ? undefined : boundedString(args.sourceId, 120);
@@ -76,7 +87,9 @@ export class EngineHost {
         connect = async () => { const begun = await maintenance.begin(source, requested); finish = begun.finish; return begun.connection; };
       } else connect = () => this.connect(sourceId, requested);
     } else if (mode === "existing" && this.connectExisting) {
-      exactObject(args, ["mode", "target", "connectionId"]);
+      const ownedOnly = Object.keys(args).find(key => key in OWNED_ONLY);
+      if (ownedOnly) throw new EngineError("invalid_arguments", undefined, `${ownedOnly} is for mode owned; in mode existing ${OWNED_ONLY[ownedOnly]}`);
+      exactObject(args, ["mode", "target", "connectionId", "timeoutMs"]);
       const target = exactObject(args.target, ["kind", "tabId", "instanceId", "url"]);
       if (target.kind !== "tab"&&target.kind!=='new_tab') throw new EngineError("unsupported_capability");
       exactObject(target,target.kind==='tab'?['kind','tabId','instanceId']:['kind','url','instanceId']);

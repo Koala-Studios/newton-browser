@@ -19,7 +19,8 @@ const MIN_OUTPUT_BYTES = 2048;
 const DRAG_KINDS = new Set(["drag_and_drop", "dragAndDrop", "drag_drop", "drag_to"]);
 const MAX_NOTES = 8;
 
-export type NormalizedArguments = { args: unknown; normalized: string[] };
+/** `tool` is set when the call can only mean another tool (browser.command carrying an action means browser.act). */
+export type NormalizedArguments = { args: unknown; normalized: string[]; tool?: string };
 
 /** Rewrites unambiguous near-miss arguments of one tool call into the exact contract shape. */
 export function normalizeToolArguments(tool: unknown, raw: unknown): NormalizedArguments {
@@ -27,6 +28,18 @@ export function normalizeToolArguments(tool: unknown, raw: unknown): NormalizedA
   const notes: string[] = [];
   const note = (text: string) => { if (notes.length < MAX_NOTES) notes.push(text); };
   const args: Value = structuredClone(raw);
+  // browser.command only gets or cancels a command; one carrying an action can only mean: run it.
+  if (tool === "browser.command" && args.cancel === undefined && (isObject(args.command) || isObject(args.action))) {
+    const payload = isObject(args.command) ? args.command : args.action as Value;
+    // A payload holding an action is the command; any other is the action itself.
+    const command: Value = payload.action === undefined ? { action: payload } : { ...payload };
+    if (command.commandId === undefined && args.commandId !== undefined) command.commandId = args.commandId;
+    const act: Value = { sessionId: args.sessionId, command };
+    for (const key of Object.keys(args)) if (!["sessionId", "commandId", "command", "action"].includes(key)) act[key] = args[key];
+    note("browser.command with an action → browser.act");
+    normalizeAct(act, note);
+    return { args: act, normalized: notes, tool: "browser.act" };
+  }
   if (tool === "browser.act") normalizeAct(args, note);
   else {
     for (const key of ["timeoutMs", "maxBytes", "limit"]) numeric(args, key, key, note);

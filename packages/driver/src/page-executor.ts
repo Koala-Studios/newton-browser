@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ENGINE_ERRORS, EngineError, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
+import { ENGINE_ERRORS, EngineError, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
 import { CommandContext } from "./command-context.ts";
 import type { EngineConnection, EngineWire } from "./connection.ts";
 import { PageDirectory, type NodeBinding } from "./page-directory.ts";
@@ -136,6 +136,10 @@ type CaptureRecord = Readonly<{
   spatial: CaptureSpatialState;
   regions: readonly { x: number; y: number; width: number; height: number }[];
   tiles: TileDigests;
+  /** Image pixels per CSS pixel: 1, or the screenshot's scale. click_at points are in image pixels. */
+  scale: number;
+  /** Taken of a clip the caller gave, so its points are not page points. */
+  clipped: boolean;
 }>;
 
 // Names what sits over a target: the nearest dialog or form around the hit element, else an open modal
@@ -235,6 +239,11 @@ const WRITE_INDEXED_DB = `async function(data){
 }`;
 // CSS pixels around a click_at/move point that must look as captured.
 const CAPTURE_POINT_RADIUS = 24;
+/** How long a click without waitFor waits for Chrome to report a navigation it started. */
+const NAVIGATION_GRACE_MS = 60;
+/** Roles a click_at receipt names as what it hit, innermost first, before falling back to the nearest named node. */
+const HIT_CONTROL_ROLES = new Set(["button", "link", "checkbox", "radio", "switch", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option",
+  "combobox", "textbox", "searchbox", "slider", "spinbutton", "treeitem", "row", "gridcell", "columnheader", "rowheader", "listitem"]);
 const FILE_CHOOSER_MS = 2000;
 // The private pipe and the tab add-on's messages carry at most 4 MiB, and a lossless capture of a photo-heavy
 // viewport is larger. Its click_at tiles are then read in bands that fit, and the image goes out as a JPEG.
@@ -297,6 +306,11 @@ export class PageExecutor implements EngineExecutor {
   private timezone: string | undefined;
   // Main-frame document navigations requested but not yet committed or stopped, per page.
   private readonly pendingNavigations = new Map<string, string>();
+  /** Document loads started in any frame, and the last one, so a click can say it started one. */
+  private navigationStarts = 0;
+  private lastNavigation: { pageId: string; top: boolean; url?: string } | undefined;
+  /** What the current act met, for its step receipt. */
+  private stepFacts: { -readonly [K in keyof EngineStepFacts]: EngineStepFacts[K] } | undefined;
   private readonly captureObservations = new Set<string>();
   private documentBytes = 0;
   private nextDocumentSnapshot = 1;
@@ -415,6 +429,13 @@ export class PageExecutor implements EngineExecutor {
           if (pageId && event.params.frameId === pageId && !sameDocument && (event.params.disposition === undefined || event.params.disposition === "currentTab")) {
             this.pendingNavigations.set(pageId, string(event.params.url).slice(0, 2048));
           }
+          if (pageId && !sameDocument && (event.params.disposition === undefined || event.params.disposition === "currentTab")) {
+            this.navigationStarts++; this.wakeConditions();
+            this.lastNavigation = { pageId, top: event.params.frameId === pageId, ...(string(event.params.url) ? { url: string(event.params.url).slice(0, 256) } : {}) };
+          }
+        } else if (event.method === "Page.frameStartedLoading") {
+          const pageId = this.routes.get(event.sessionId ?? "");
+          if (pageId) { this.navigationStarts++; this.lastNavigation = { pageId, top: event.params.frameId === pageId }; this.wakeConditions(); }
         } else if (event.method === "Page.frameStoppedLoading") {
           const pageId = this.routes.get(event.sessionId ?? "");
           if (pageId && event.params.frameId === pageId && this.pendingNavigations.delete(pageId)) this.wakeConditions();
@@ -502,7 +523,12 @@ export class PageExecutor implements EngineExecutor {
       return this.directory.inventory();
     }finally{context.dispose();}
   }
+  takeStepFacts(): EngineStepFacts | undefined {
+    const facts = this.stepFacts; this.stepFacts = undefined;
+    return facts;
+  }
   async act(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
+    this.stepFacts = undefined;
     if(!this.actionPages.has(context))this.actionPages.set(context,new Set(this.directory.inventory().map(item=>item.pageId)));
     if (this.input) throw new EngineError("queue_full");
     this.localField = undefined;
@@ -554,7 +580,7 @@ export class PageExecutor implements EngineExecutor {
     if (action.kind === "navigate") return this.navigate(context, page, action.url);
     if (action.kind === "click_at" || action.kind === "move") return this.clickAt(context, page, action);
     if (action.kind === "back" || action.kind === "forward" || action.kind === "reload") return this.history(context, page, action.kind);
-    if (action.kind === "scroll" && action.at) { const at = await this.capturePoint(context, page, action.at); return this.wheelAt(context, page, await this.framePoint(context, this.directory.binding(page, 1), at.x, at.y), action.x, action.y); }
+    if (action.kind === "scroll" && action.at) { const at = await this.capturePoint(context, page, action.at); if (at.clip) this.stepFacts = { clip: at.clip }; return this.wheelAt(context, page, await this.framePoint(context, this.directory.binding(page, 1), at.x, at.y), action.x, action.y); }
     if (action.kind === "scroll") return this.scroll(context, page, action.x, action.y, action.target);
     // A wait_for is the whole command: without its own timeoutMs it may use the command's budget.
     if (action.kind === "wait_for") return this.waitFor(context, page, action.waitFor, true);
@@ -755,10 +781,12 @@ export class PageExecutor implements EngineExecutor {
     if (!facts.drawn) await this.verifyHit(context, binding, box.x + box.width / 2, box.y + box.height / 2);
     const { x, y } = await this.pointerPoint(context, binding);
     await context.input(() => this.send(binding, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", clickCount: 0 }));
+    const starts = this.navigationStarts;
     if (press) {
       const verify = async () => { const current = await this.pointerPoint(context, binding); if (current.x !== x || current.y !== y) throw new EngineError("target_moved", undefined, "The element moved while the pointer went to it; retry once it settles."); };
       await verify();
       await this.input!.click(binding, x, y, press.button, press.count, verify);
+      if (!waitFor) await this.noteNavigation(context, binding.pageId, starts);
     }
     if (waitFor) return this.waitFor(context, { pageId: binding.pageId, frameId: binding.frameId, documentGeneration: binding.documentGeneration }, waitFor);
     return { state: "not_requested" };
@@ -2021,6 +2049,7 @@ export class PageExecutor implements EngineExecutor {
       ? { x: Number(rawClip.x), y: Number(rawClip.y), width: Number(rawClip.width), height: Number(rawClip.height) }
       : defaultClip;
     if(clip.width*clip.height*spatial.deviceScaleFactor**2>MAX_RASTER_PIXELS)throw new EngineError('output_budget');
+    const scale = typeof options.scale === "number" && options.scale >= 0.1 && options.scale < 1 ? options.scale : 1;
     const collectRegions=async()=>{
     const regions: { x: number; y: number; width: number; height: number }[] = [];
     for (const target of zones) {
@@ -2042,9 +2071,11 @@ export class PageExecutor implements EngineExecutor {
     const collected=await collectRegions(),regions=collected.regions;
     const shoot=(format:'png'|'jpeg',quality?:number)=>context.read(()=>this.send(root,"Page.captureScreenshot",{
       format, ...(quality===undefined?{}:{quality}), fromSurface: true, captureBeyondViewport: beyondViewport,
-      // One image pixel per CSS pixel, so positions in the image are the ones click_at takes.
-      clip: { ...clip, scale: 1 / spatial.deviceScaleFactor },
+      // One image pixel per CSS pixel (or `scale` of one), so click_at takes positions in the image.
+      clip: { ...clip, scale: scale / spatial.deviceScaleFactor },
     }));
+    // Said, not waited for: a page that loads for long still gets its picture, marked as maybe unfinished.
+    const loading = await this.pageLoading(context, page);
     const result = await shoot("png").catch((error: unknown) => { if (replyTooLarge(error)) return undefined; throw error; });
     const data = result ? string(result.data) : "";
     if (result && !data) throw new EngineError("evidence_unavailable");
@@ -2052,22 +2083,22 @@ export class PageExecutor implements EngineExecutor {
     if (data) { try { masked = maskCapturedPng(data, clip, regions); } catch { throw new EngineError("evidence_unavailable"); } }
     // The ID is published only once the capture's checks below pass; a recapture takes it instead.
     const captureId = `c${this.nextCapture}`;
-    const provenance = (disposition: "mask_applied" | "mask_not_applicable") => ({ pageId: page.pageId, documentGeneration: page.documentGeneration, captureId, viewport, clip, maskDisposition: disposition });
+    const provenance = (disposition: "mask_applied" | "mask_not_applicable") => ({ pageId: page.pageId, documentGeneration: page.documentGeneration, captureId, viewport, clip, ...(scale === 1 ? {} : { scale }), maskDisposition: disposition });
     let observation: EngineObservation | undefined;
     if (masked && Buffer.byteLength(masked.base64, "utf8") <= maxBytes) {
-      observation = { state: "available", trust: "untrusted_page_content", scope: "page", nodes: [], imageData: masked.base64, mimeType: "image/png",
+      observation = { state: "available", trust: "untrusted_page_content", scope: "page", nodes: [], imageData: masked.base64, mimeType: "image/png", ...(loading ? { loading: true as const } : {}),
         provenance: provenance(masked.appliedRegions > 0 ? "mask_applied" : "mask_not_applicable") };
       if (!budget.fits(observation)) observation = undefined;
     }
     // A JPEG cannot be masked here, so a capture with a sensitive field in it stays a PNG or is refused.
     if (!observation && (masked ? masked.appliedRegions > 0 : regions.length > 0)) throw new EngineError("output_budget", undefined, "A password or payment field is in view, so the capture must stay a lossless masked PNG, which does not fit; capture a smaller clip.");
-    const tiles = masked ? pngTileDigests(masked.base64) : await this.bandedTiles(context, root, clip, spatial, beyondViewport, regions);
+    const tiles = masked ? pngTileDigests(masked.base64) : await this.bandedTiles(context, root, clip, spatial, beyondViewport, regions, scale);
     if (!observation) {
       for (const quality of JPEG_QUALITIES) {
         const jpeg = string((await shoot("jpeg", quality)).data);
         if (!jpeg) throw new EngineError("evidence_unavailable");
         if (Buffer.byteLength(jpeg, "utf8") > maxBytes) continue;
-        const candidate: EngineObservation = { state: "available", trust: "untrusted_page_content", scope: "page", nodes: [], imageData: jpeg, mimeType: "image/jpeg", provenance: provenance("mask_not_applicable") };
+        const candidate: EngineObservation = { state: "available", trust: "untrusted_page_content", scope: "page", nodes: [], imageData: jpeg, mimeType: "image/jpeg", ...(loading ? { loading: true as const } : {}), provenance: provenance("mask_not_applicable") };
         if (budget.fits(candidate)) { observation = candidate; break; }
       }
       if (!observation) throw new EngineError("output_budget");
@@ -2093,6 +2124,8 @@ export class PageExecutor implements EngineExecutor {
       spatial,
       regions,
       tiles,
+      scale,
+      clipped: options.clip !== undefined,
     });
     while (this.captures.size > 32) this.captures.delete(this.captures.keys().next().value!);
     return observation;
@@ -2320,18 +2353,87 @@ export class PageExecutor implements EngineExecutor {
   private async clickAt(context: CommandContext, page: EnginePageStamp, action: EngineClickAt): Promise<EnginePostcondition> {
     const at = await this.capturePoint(context, page, action);
     const point = await this.framePoint(context, this.directory.binding(page, 1), at.x, at.y);
+    // Name what is under the point before input changes it, so a point in the wrong frame of reference shows.
+    const hit = await this.pointHit(context, page, point);
+    this.stepFacts = { ...(hit ? { hit } : {}), ...(at.clip ? { clip: at.clip } : {}) };
+    const starts = this.navigationStarts;
     await context.input(() => this.send(point.binding, "Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 }));
     if (action.kind === "click_at") await this.input!.click(point.binding, point.x, point.y);
+    if (action.kind === "click_at" && !action.waitFor) await this.noteNavigation(context, page.pageId, starts);
     if (action.waitFor) return this.waitFor(context, page, action.waitFor);
     return { state: "not_requested" };
   }
+  /** A click on this page started loading a document since `starts`: say so in its step receipt. Chrome reports the
+   * request just after the click is acknowledged, so a click that has started none yet waits briefly for one. */
+  private async noteNavigation(context: CommandContext, pageId: string, starts: number): Promise<void> {
+    const deadline = performance.now() + NAVIGATION_GRACE_MS;
+    while (this.navigationStarts === starts && performance.now() < deadline) {
+      try { await this.waitForCondition(context, deadline, NAVIGATION_GRACE_MS); }
+      catch (error) { if (error instanceof EngineError && error.code === "timed_out") break; throw error; }
+    }
+    const last = this.lastNavigation;
+    if (this.navigationStarts === starts || !last || last.pageId !== pageId) return;
+    // Chrome's started-loading event names no url; the page's pending navigation does.
+    const url = last.top ? this.pendingNavigations.get(pageId)?.slice(0, 256) ?? last.url : undefined;
+    this.stepFacts = { ...this.stepFacts, navigation: { state: "started", ...(last.top ? (url ? { url } : {}) : { inFrame: true as const }) } };
+  }
+  /** The element under a frame point, named as an observation names it: the innermost control around the hit node
+   * (else the first named node), its ref when it already has one, and the frame's origin when inside an embedded
+   * frame. Best effort: undefined when the page does not say. Untrusted page content. */
+  private async pointHit(context: CommandContext, page: EnginePageStamp, point: { binding: NodeBinding; x: number; y: number }): Promise<EngineStepFacts["hit"]> {
+    try {
+      const scroll = object(object((await context.read(() => this.send(point.binding, "Runtime.evaluate", { expression: "({x:scrollX,y:scrollY})", returnByValue: true, silent: true }))).result).value);
+      if (!finiteNumber(scroll.x) || !finiteNumber(scroll.y)) return undefined;
+      const found = await context.read(() => this.send(point.binding, "DOM.getNodeForLocation", { x: Math.round(point.x + Number(scroll.x)), y: Math.round(point.y + Number(scroll.y)), includeUserAgentShadowDOM: false }));
+      if (!Number.isSafeInteger(found.backendNodeId)) return undefined;
+      const frameId = string(found.frameId) || point.binding.frameId;
+      const frame = this.directory.frames(page.pageId).find(item => item.frameId === frameId);
+      if (!frame) return undefined;
+      const binding = this.directory.binding(frame, Number(found.backendNodeId));
+      const nodes = array((await context.read(() => this.send(binding, "Accessibility.getPartialAXTree", { backendNodeId: binding.backendNodeId, fetchRelatives: true }))).nodes);
+      const byId = new Map(nodes.map(node => [string(node.nodeId), node]));
+      let named: RecordValue | undefined, control: RecordValue | undefined;
+      let node = nodes.find(item => item.backendDOMNodeId === binding.backendNodeId);
+      for (let depth = 0; node && depth < 24 && !control; depth++, node = byId.get(string(node.parentId))) {
+        if (node.ignored === true) continue;
+        if (HIT_CONTROL_ROLES.has(string(object(node.role).value))) control = node;
+        else if (!named && string(object(node.name).value).trim()) named = node;
+      }
+      const chosen = control ?? named ?? nodes.find(item => item.backendDOMNodeId === binding.backendNodeId);
+      if (!chosen) return undefined;
+      const backendNodeId = Number(chosen.backendDOMNodeId);
+      const ref = Number.isSafeInteger(backendNodeId) ? this.directory.knownRef(this.directory.binding(frame, backendNodeId)) : undefined;
+      const origin = frameId !== page.frameId ? this.frameOrigins.get(frameId) : undefined;
+      return { role: string(object(chosen.role).value).slice(0, 80) || "generic", name: string(object(chosen.name).value).replace(/\s+/gu, " ").trim().slice(0, 120),
+        ...(ref ? { ref } : {}), ...(origin ? { frame: origin } : {}) };
+    } catch (error) { if (context.cancellation) throw error; return undefined; }
+  }
+  /** The page is still loading: a document navigation pending, a frame attaching, or a frame whose document is not
+   * complete. A frame that fired load is complete without asking; at most 32 others are asked. */
+  private async pageLoading(context: CommandContext, page: EnginePageStamp): Promise<boolean> {
+    if (this.pendingNavigations.has(page.pageId) || this.pendingFrames.size || this.pendingAttachments.size) return true;
+    let asked = 0;
+    for (const frame of this.directory.frames(page.pageId)) {
+      try {
+        if (this.lifecycle.get(this.directory.loader(frame))?.has("load")) continue;
+        if (++asked > 32) break;
+        const binding = this.directory.binding(frame, 1);
+        const contextId = await context.read(() => this.readonlyWorlds.context(binding));
+        const ready = await context.read(() => this.connection.wire.send("Runtime.evaluate", { expression: "document.readyState", contextId, returnByValue: true, silent: true }, this.directory.route(binding)));
+        if (object(ready.result).value !== "complete") return true;
+      } catch (error) { if (context.cancellation) throw error; }
+    }
+    return false;
+  }
   /** The click_at tiles of a capture too large for one reply, read in bands of whole tiles that each fit. */
-  private async bandedTiles(context: CommandContext, root: NodeBinding, clip: CaptureRecord["clip"], spatial: CaptureSpatialState, beyondViewport: boolean, regions: CaptureRecord["regions"]): Promise<TileDigests> {
-    const rows = Math.max(32, Math.floor(PNG_BAND_BYTES / (Math.ceil(clip.width) * 4) / 32) * 32);
+  private async bandedTiles(context: CommandContext, root: NodeBinding, clip: CaptureRecord["clip"], spatial: CaptureSpatialState, beyondViewport: boolean, regions: CaptureRecord["regions"], scale = 1): Promise<TileDigests> {
+    // Whole tiles of the image per band: its rows are image pixels, its clip CSS pixels.
+    const imageRows = Math.max(32, Math.floor(PNG_BAND_BYTES / (Math.ceil(clip.width * scale) * 4) / 32) * 32);
+    const rows = imageRows / scale;
     const bands: TileDigests[] = [];
     for (let top = 0; top < clip.height; top += rows) {
       const band = { x: clip.x, y: clip.y + top, width: clip.width, height: Math.min(rows, clip.height - top) };
-      const shot = await context.read(() => this.send(root, "Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: beyondViewport, clip: { ...band, scale: 1 / spatial.deviceScaleFactor } }));
+      const shot = await context.read(() => this.send(root, "Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: beyondViewport, clip: { ...band, scale: scale / spatial.deviceScaleFactor } }));
       const data = string(shot.data);
       if (!data) throw new EngineError("evidence_unavailable");
       try { bands.push(pngTileDigests(maskCapturedPng(data, band, regions).base64)); } catch { throw new EngineError("evidence_unavailable"); }
@@ -2339,20 +2441,21 @@ export class PageExecutor implements EngineExecutor {
     try { return stackTileDigests(bands); } catch { throw new EngineError("evidence_unavailable"); }
   }
   /** A screenshot point as a viewport point, once what was captured around it is still there. */
-  private async capturePoint(context: CommandContext, page: EnginePageStamp, action: { captureId: string; x: number; y: number }): Promise<{ x: number; y: number }> {
+  private async capturePoint(context: CommandContext, page: EnginePageStamp, action: { captureId: string; x: number; y: number }): Promise<{ x: number; y: number; clip?: CaptureRecord["clip"] }> {
     const capture = this.captures.get(action.captureId);
     if (!capture || capture.pageId !== page.pageId) throw new EngineError("stale_target", undefined, "unknown captureId for this page; take a screenshot first");
     if (capture.documentGeneration !== page.documentGeneration) throw new EngineError("stale_target", undefined, "the page loaded a new document since this screenshot; take a new one");
-    if (action.x < 0 || action.y < 0 || action.x > capture.clip.width || action.y > capture.clip.height) throw new EngineError("stale_target", undefined, `the point is outside the ${capture.clip.width}x${capture.clip.height} screenshot`);
+    const imageWidth = Math.round(capture.clip.width * capture.scale), imageHeight = Math.round(capture.clip.height * capture.scale);
+    if (action.x < 0 || action.y < 0 || action.x > imageWidth || action.y > imageHeight) throw new EngineError("stale_target", undefined, `the point is outside the ${imageWidth}x${imageHeight} screenshot`);
     const root = this.directory.binding(page, 1);
     const currentSpatial = await this.captureSpatialState(context, root);
     if (!sameCaptureSpatial(capture.spatial, currentSpatial)) throw new EngineError("stale_target", undefined, "the page scrolled, zoomed or resized since this screenshot; take a new one");
     const recapture = async (): Promise<TileDigests> => {
       const shot = await context.read(() => this.send(root, "Page.captureScreenshot", {
         format: "png", fromSurface: true, captureBeyondViewport: capture.captureBeyondViewport===true,
-        clip: { ...capture.clip, scale: 1 / capture.spatial.deviceScaleFactor },
+        clip: { ...capture.clip, scale: capture.scale / capture.spatial.deviceScaleFactor },
       })).catch((error: unknown) => { if (replyTooLarge(error)) return undefined; throw error; });
-      if (!shot) return this.bandedTiles(context, root, capture.clip, capture.spatial, capture.captureBeyondViewport===true, capture.regions);
+      if (!shot) return this.bandedTiles(context, root, capture.clip, capture.spatial, capture.captureBeyondViewport===true, capture.regions, capture.scale);
       const data = string(shot.data);
       if (!data) throw new EngineError("evidence_unavailable");
       try { return pngTileDigests(maskCapturedPng(data, capture.clip, capture.regions).base64); } catch { throw new EngineError("evidence_unavailable"); }
@@ -2361,12 +2464,14 @@ export class PageExecutor implements EngineExecutor {
     const currentTiles = capture.observedSurface ? await this.withPaintedSurface(context, page, recapture) : await recapture();
     // Animation elsewhere on the page does not invalidate a point: what was captured
     // around it must still be there, pixel for pixel.
+    // The point is in image pixels; the page takes CSS pixels.
+    const cssX = action.x / capture.scale, cssY = action.y / capture.scale;
     const scale = capture.tiles.width / capture.clip.width;
-    if (!sameTilesNear(capture.tiles, currentTiles, action.x * scale, action.y * scale, CAPTURE_POINT_RADIUS * scale)) throw new EngineError("stale_target", undefined, "the page around this point changed since the screenshot; take a new one");
-    const x = capture.clip.x + action.x-currentSpatial.pageX+currentSpatial.offsetX;
-    const y = capture.clip.y + action.y-currentSpatial.pageY+currentSpatial.offsetY;
+    if (!sameTilesNear(capture.tiles, currentTiles, cssX * scale, cssY * scale, CAPTURE_POINT_RADIUS * scale)) throw new EngineError("stale_target", undefined, "the page around this point changed since the screenshot; take a new one");
+    const x = capture.clip.x + cssX-currentSpatial.pageX+currentSpatial.offsetX;
+    const y = capture.clip.y + cssY-currentSpatial.pageY+currentSpatial.offsetY;
     if(x<0||y<0||x>=currentSpatial.width||y>=currentSpatial.height)throw new EngineError('target_moved');
-    return { x, y };
+    return { x, y, ...(capture.clipped ? { clip: { ...capture.clip } } : {}) };
   }
   /** The frame under a viewport point, with the point in its own viewport. Chrome routes root-level input into an
    * out-of-process frame by the hit-test data its painted frames carry; a background tab's frame may have painted

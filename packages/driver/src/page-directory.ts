@@ -174,6 +174,11 @@ export class PageDirectory {
     this.snapshots.push(snapshot);
     return { snapshotId: snapshot.id, refs: snapshot.refs, expiredSnapshots };
   }
+  /** The ref an element already has from an observation still kept, without publishing a new snapshot. */
+  knownRef(binding: NodeBinding): string | undefined {
+    const ref = this.liveRefs.get(bindingKey(binding));
+    return ref && this.refs.has(ref) ? ref : undefined;
+  }
   private forget(ref: string): void {
     const binding = this.refs.get(ref);
     if (binding && this.liveRefs.get(bindingKey(binding)) === ref) this.liveRefs.delete(bindingKey(binding));

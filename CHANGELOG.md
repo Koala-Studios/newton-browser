@@ -7,6 +7,29 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.47] - 2026-12-15
+
+### Added
+
+- A `click_at` or `move` step names the element under the point (`hit`: role, name, its ref when it has one, and the
+  embedded frame's origin), read before the input; on a clipped screenshot it also gives the `clip`. Page coordinates
+  sent against a clipped capture used to click something else with nothing in the receipt to show it. Test:
+  agent-receipts.
+- `browser.screenshot` takes `scale` (0.1 to 1): `0.5` returns half the width and height, about a quarter of the image
+  tokens. `click_at` takes points of the returned image and maps them back. Test: agent-receipts.
+- A screenshot taken while the page or one of its frames is still loading says `loading: true`, and a `click` or
+  `click_at` without `waitFor` that started loading a page or frame says `navigation: { state: "started" }`. A capture
+  right after a click used to show a half-rendered embedded app as if it were finished. Test: agent-receipts.
+- `browser.command` carrying an action (a call written as `browser.act`) runs it as `browser.act` and lists the rewrite
+  under `normalized`, in the stdio server and the socket bridge. An embedding host keeps its own tool policy and
+  reroutes with `normalizeToolArguments`, which now returns the tool to run. Test: agent-call-shapes.
+
+### Fixed
+
+- `browser.session.start` in mode existing takes `timeoutMs`. The published schema, which merges the modes for clients
+  that cannot show them apart, now marks each field "Mode owned only." or "Mode existing only.", and a field of the
+  other mode is refused with a detail that names its mode and what to do instead. Test: agent-call-shapes.
+
 ## [0.7.46] - 2026-12-03
 
 ### Fixed

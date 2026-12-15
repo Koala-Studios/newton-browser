@@ -3701,3 +3701,32 @@ A route past the bound is now left out: the add-on does not admit it, runs it if
 events and its detach; the claim keeps working and release closes the tab as usual. Test: tab-route-retirement (178
 routes on a tab the session created; fails on 0.7.45 at the overflow, passes on 0.7.46 including release closing the
 tab). Not yet checked live in Chrome: the Mac's Newton Desktop had no command link.
+
+## Agent receipts that hid a misclick, a mid-load capture and refused near-miss calls — 2026-12-15 (fixed in 0.7.47)
+
+Seen on Frank's Mac on Dec 8 2026 (Forms release QA, Claude Code with 0.7.x), filed as four Internal Newton Work items:
+
+- `browser.session.start` in mode existing refused `timeoutMs`, which the published schema listed for it. That schema
+  merges the root oneOf for clients that cannot show it, so every owned-only field (url, sourceId, viewport, locale,
+  timezone, collect, timeoutMs) read as allowed in either mode, and the refusal did not say why.
+- Page coordinates sent to `click_at` against clipped captures fell inside each clip and clicked another element; the
+  receipt said only `dispatch: acknowledged`, so a checkbox click read as opening its row (a false product bug, about 15
+  minutes lost).
+- A screenshot right after a `click_at` caught the Shopify admin's embedded app mid-load (half its navigation drawn) and
+  said nothing, so a missing nav item read as missing from the plan.
+- After a context summary the agent wrote `browser.command` with an action payload, and `browser.screenshot` with
+  `scale`, as other browser tools take them; both were refused.
+
+Fixed: existing mode takes `timeoutMs`; the merged schema marks each field's mode and a wrong-mode field is refused with
+a detail naming its mode. A `click_at`/`move` step names what is under the point (`hit`) and the clip of a clipped
+capture. `browser.screenshot` takes `scale` and `click_at` maps its image points back. A screenshot reports
+`loading: true` while the page has a pending navigation, an attaching frame or a frame whose document is not complete,
+and a click without `waitFor` that started loading a page or frame says `navigation.state: "started"` (it waits up to
+60 ms for Chrome to report one). `browser.command` with an action runs as `browser.act` in the stdio server and socket
+bridge; an embedding host reroutes itself with `normalizeToolArguments`, so its per-tool policy still applies.
+
+Tests: agent-call-shapes and engine-regressions/agent-receipts (Linux Chromium headless, owned mode). The packed
+0.7.47 tarball was also driven through its stdio MCP server: a 0.5 capture came back 640x450 and its `click_at` hit Save;
+a page point on a clipped capture named the page root instead; a link click reported its navigation and url; a
+`browser.command` navigate ran as act. Not run in this environment: socket-bridge tests (they need /tmp) and the
+existing-mode tab add-on on a real Chrome.

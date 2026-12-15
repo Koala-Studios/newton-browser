@@ -1,4 +1,4 @@
-import { type EngineControlQuery, ENGINE_LIMITS, EngineError, signInSiteName, boundedInteger, engineErrorCode, engineErrorDetail, parseEngineCommand, readObservationBudget, receiptObservationBudget, type EngineObservationBudget, type EngineCommand, type EngineCommandState,
+import { type EngineControlQuery, type EngineStepFacts, ENGINE_LIMITS, EngineError, signInSiteName, boundedInteger, engineErrorCode, engineErrorDetail, parseEngineCommand, readObservationBudget, receiptObservationBudget, type EngineObservationBudget, type EngineCommand, type EngineCommandState,
   type EngineInputAction, type EngineHostFill, type EngineSignInFieldResult, parseEngineTarget, boundedString, type EngineObservation, type EngineObservationRecord, type EnginePageStamp, type EnginePostcondition, type EngineReceipt, type EngineStepReceipt, type EngineTarget } from "@newton-browser/core";
 import { CommandContext, engineClock, type EngineClock } from "./command-context.ts";
 import { CommandStore, type CommandRecord } from "./command-store.ts";
@@ -18,6 +18,8 @@ export interface EngineExecutor {
   bindPage(pageId?: string): EnginePageStamp;
   /** `host` carries host-only values (a saved sign-in fill) beside the command; it is never part of the command. */
   act(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition>;
+  /** What the last act met (the element a click_at hit, a navigation it started), once; undefined when nothing. */
+  takeStepFacts?(): EngineStepFacts | undefined;
   observe(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, recordMode?: boolean, scope?: EngineTarget, query?: EngineControlQuery): Promise<EngineObservation>;
   observeAfterAction?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<EngineObservation>;
   readyPage?(context: CommandContext, page: EnginePageStamp): Promise<{ page: EnginePageStamp } | { observation: EngineObservation }>;
@@ -232,7 +234,7 @@ export class SessionEngine {
             const stepPage = index === 0 ? item.page : this.executor.bindPage(item.page.pageId);
             postcondition = await this.executor.act(context, stepPage, actions[index]!, item.host);
             context.checkpoint();
-            steps.push({ index, dispatch: context.since(mark), postcondition });
+            steps.push({ index, dispatch: context.since(mark), postcondition, ...this.executor.takeStepFacts?.() });
           if (postcondition.state !== "met" && postcondition.state !== "not_requested") { stoppedAt = index; break; }
         } catch (error) {
           failure = context.cancellation ?? engineErrorCode(error);
