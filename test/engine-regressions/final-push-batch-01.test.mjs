@@ -201,11 +201,13 @@ test('navigation waits for loading readiness, preserves metadata on AX failure, 
     const initialGeneration=page.documentGeneration;
     await withContext(async context=>{
       const originalSend=connection.wire.send.bind(connection.wire);
-      let fail=true;
+      let failures=1;
       connection.wire.send=async(method,params,route)=>{
-        if(fail&&method==='Accessibility.getFullAXTree'){fail=false;throw new Error('synthetic AX unavailable');}
+        if(failures>0&&method==='Accessibility.getFullAXTree'){failures--;throw new Error('synthetic AX unavailable');}
         return originalSend(method,params,route);
       };
+      assert.notEqual((await executor.observe(context,page,16384)).incompleteReason,'evidence_unavailable','one failed read of an unchanged document is read again');
+      failures=Infinity;
       const failed=await executor.observe(context,page,16384);
       connection.wire.send=originalSend;
       assert.equal(failed.incompleteReason,'evidence_unavailable');

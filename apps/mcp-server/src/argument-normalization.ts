@@ -10,7 +10,7 @@ const ACTION_KINDS = new Set(["fill", "type", "clear", "edit", "click", "check",
   "reload", "wait_for", "dialog_accept", "dialog_dismiss", "resize", "set_files", "sequence"]);
 const WAIT_STATES = new Set<string>(ENGINE_WAIT_STATES);
 const WAIT_FIELDS = ["target", "state", "url", "title", "text", "value", "timeoutMs"] as string[];
-const COMMAND_FIELDS = ["commandId", "pageId", "action", "timeoutMs", "observe", "maxBytes"] as const;
+const COMMAND_FIELDS = ["commandId", "pageId", "action", "timeoutMs", "observe", "maxBytes", "afterPrevious"] as const;
 const REF = /^e\d{1,9}$/u;
 /** Actions whose own `waitFor` waits after them; any other action followed by a wait becomes a sequence. */
 const WAITING_KINDS = new Set(["click", "hover", "drag", "click_at", "move"]);

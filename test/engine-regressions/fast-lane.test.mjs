@@ -29,6 +29,13 @@ const FORM = `<!doctype html><title>Form</title><h1>Form</h1><label><input type=
 const SHIFT = `<!doctype html><title>Shift</title><div id="late"></div><button id="b" onclick="window.hits=(window.hits||0)+1" onmouseover="document.getElementById('late').style.height='140px'">Buy</button>
 <div style="position:relative;margin-top:200px"><button>Under</button><div id="cover" style="position:absolute;inset:0;background:#fff">Notice</div></div>`;
 
+// A plain search box the page swaps for its scripted one, with the same name, another role and the text carried over: on
+// focus after `ms`, or (`gap`) on input, with the focus following only that much later.
+const SWAP = `<!doctype html><title>Swap</title><form onsubmit="event.preventDefault();document.title='Found '+document.querySelector('input').value"><input type="search" aria-label="Search shop"></form>
+<script>const at=new URLSearchParams(location.search),gap=at.get('gap'),old=document.querySelector('input');
+const swap=()=>{const next=document.createElement('input');next.type='search';next.setAttribute('role','combobox');next.setAttribute('aria-label','Search shop');next.setAttribute('aria-expanded','false');next.value=old.value;old.replaceWith(next);gap?setTimeout(()=>next.focus(),Number(gap)):next.focus();};
+old.addEventListener(gap?'input':'focus',()=>gap?swap():setTimeout(swap,Number(at.get('ms'))),{once:true});</script>`;
+
 async function withPage(run) {
   const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });
   if (!browser) { test.skip("Chrome is unavailable"); return; }
@@ -40,7 +47,7 @@ async function withPage(run) {
     response.setHeader("content-type", "text/html; charset=utf-8");
     if (url.pathname === "/file.csv") { response.setHeader("content-disposition", 'attachment; filename="prices.csv"'); response.end("a,b\n"); return; }
     const app = `<title>App</title><button onclick="window.hits=(window.hits||0)+1">Customize</button><a href="/file.csv">Download prices</a>${churn("[::1]", port, 60)}`;
-    response.end(url.pathname === "/long" ? LONG : url.pathname === "/form" ? FORM : url.pathname === "/shift" ? SHIFT : url.pathname === "/next" ? "<title>Next</title><h1>Next page</h1>" : url.pathname === "/tiny" ? "<button>tiny</button>" : url.pathname === "/app" ? app
+    response.end(url.pathname === "/long" ? LONG : url.pathname === "/form" ? FORM : url.pathname === "/shift" ? SHIFT : url.pathname === "/swap" ? SWAP : url.pathname === "/next" ? "<title>Next</title><h1>Next page</h1>" : url.pathname === "/tiny" ? "<button>tiny</button>" : url.pathname === "/app" ? app
       : `<title>Admin</title><button>Save</button>${churn("localhost", port, 50)}<iframe style="width:600px;height:300px" src="http://localhost:${port}/app"></iframe>`);
   });
   await new Promise(resolve => fixture.listen(0, "::", resolve));
@@ -87,6 +94,26 @@ test("a click follows a button the page moved under the pointer, and a covered o
     const covered = await act({ kind: "click", target: button("Under") });
     assert.equal(covered.errorCode, "target_covered", JSON.stringify(covered));
     assert.equal(covered.dispatch, "not_started");
+  });
+});
+
+test("a field the page swaps for its scripted one is filled, and Enter waits for the focus it hands over", { timeout: 60_000 }, async () => {
+  await withPage(async ({ origin, act, evaluate }) => {
+    const fill = { kind: "fill", target: { kind: "semantic", role: "searchbox", name: "Search shop" }, value: "tea" };
+    for (const ms of [0, 2, 5, 10, 20, 40]) {
+      const done = await act({ kind: "sequence", steps: [{ kind: "navigate", url: `${origin}/swap?ms=${ms}` }, fill, { kind: "wait_for", target: { kind: "semantic", role: "combobox", name: "Search shop" }, state: "visible", timeoutMs: 3000 }] });
+      assert.equal(done.postcondition.state, "met", `${ms} ms: ${JSON.stringify(done)}`);
+      assert.equal(await evaluate("document.querySelector('input').value"), "tea");
+    }
+    const entered = await act({ kind: "sequence", steps: [{ kind: "navigate", url: `${origin}/swap?gap=250` }, fill, { kind: "press", keys: ["Enter"] }, { kind: "wait_for", title: "Found tea", timeoutMs: 3000 }] }, { observe: "local" });
+    assert.equal(entered.postcondition.state, "met", JSON.stringify(entered));
+    assert.equal(entered.observation.title, "Found tea");
+    // A field that left for good, as in a dialog that closed, hands its focus to nobody: the key goes to the page.
+    assert.equal((await act({ kind: "fill", target: { kind: "semantic", role: "combobox", name: "Search shop" }, value: "mug" })).reason, "completed");
+    await evaluate("document.querySelector('input').remove();addEventListener('keydown',event=>{document.title='Key '+event.key})");
+    const closed = await act({ kind: "press", keys: ["Escape"] });
+    assert.equal(closed.reason, "completed", JSON.stringify(closed));
+    assert.equal(await evaluate("document.title"), "Key Escape");
   });
 });
 

@@ -119,3 +119,11 @@ test("an output budget below the minimum is raised to it", () => {
   const read = normalizeToolArguments("browser.document.read", { sessionId: "s1", maxBytes: "1000" });
   assert.equal((read.args as { maxBytes: number }).maxBytes, 2048);
 });
+
+// A worker read the schema as { sessionId, commandId, afterPrevious, command } and was refused (2026-12-22).
+test("every command option written beside command moves into it", () => {
+  const moved = normalizeToolArguments("browser.act", { sessionId: "s1", commandId: 2, afterPrevious: true, observe: "none", command: { action: { kind: "reload" } } });
+  assert.deepEqual(moved.args, { sessionId: "s1", command: { action: { kind: "reload" }, commandId: 2, observe: "none", afterPrevious: true } });
+  const flat = normalizeToolArguments("browser.act", { sessionId: "s1", commandId: 2, afterPrevious: true, action: { kind: "reload" } });
+  assert.deepEqual(flat.args, { sessionId: "s1", command: { commandId: 2, action: { kind: "reload" }, afterPrevious: true } });
+});

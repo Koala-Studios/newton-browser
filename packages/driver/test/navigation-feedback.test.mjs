@@ -29,17 +29,19 @@ test('action feedback refreshes once when navigation commits during the optional
 });
 
 test('feedback never retries unchanged documents, unrelated errors or repeated navigation',async()=>{
-  for(const scenario of ['unchanged','unrelated','repeated']){
+  for(const scenario of ['unchanged','unrelated','repeated','replaced field']){
     const {executor,page,context}=fixture();let reads=0;
+    // A field the page swapped in place is worth one read of the page; nothing else in an unchanged document is.
+    if(scenario==='replaced field')executor.localField=executor.directory.binding(page,1);
     executor.observeLocalFeedback=async()=>{
       reads++;
-      if(scenario!=='unchanged')executor.directory.navigate('page',{frameId:'frame',route:'route',loaderId:'second'});
+      if(scenario!=='unchanged'&&scenario!=='replaced field')executor.directory.navigate('page',{frameId:'frame',route:'route',loaderId:'second'});
       throw new EngineError(scenario==='unrelated'?'evidence_unavailable':'stale_target');
     };
     executor.observe=async()=>{reads++;throw new EngineError('stale_target');};
     try{
       await assert.rejects(executor.observeAfterAction(context,page,8192),{code:scenario==='unrelated'?'evidence_unavailable':'stale_target'});
-      assert.equal(reads,scenario==='repeated'?2:1);
+      assert.equal(reads,scenario==='repeated'||scenario==='replaced field'?2:1);
     }finally{context.dispose();}
   }
 });

@@ -251,6 +251,7 @@ const FILE_CHOOSER_MS = 2000;
 const PNG_BAND_BYTES = 3 * 1024 * 1024;
 /** How long an action waits for embedded frames to settle before it searches without the ones that will not. */
 const SETTLE_MS = 1_500;
+const TEXT_ROLES: readonly string[] = ["textbox", "searchbox", "combobox"];
 /** Base64 bytes of the picture a receipt carries; a larger one goes out as a JPEG. */
 const ACTION_SCREENSHOT_BYTES = 1_536 * 1024;
 const JPEG_QUALITIES = [80, 60, 40] as const;
@@ -287,6 +288,12 @@ export class PageExecutor implements EngineExecutor {
   private fault: unknown;
   private closed = false;
   private input: NativeInput | undefined;
+  /** Whether the running action has sent any key, text or pointer input. */
+  private entered = false;
+  /** The field last typed in, for keys sent while the page replaces it. */
+  private lastField: NodeBinding | undefined;
+  /** Whether the running action's element was replaced once already. */
+  private replacing = false;
   private localField: NodeBinding | undefined;
   private localFileNames: readonly string[] | undefined;
   private readonly resolver: TargetResolver;
@@ -548,7 +555,7 @@ export class PageExecutor implements EngineExecutor {
       },
     });
     this.input = input;
-    try { return await this.performAction(context, page, action, host); }
+    try { return await this.performSettled(context, page, action, host); }
     catch (error) {
       if (error instanceof EngineError && error.code === "dialog_opened") return { state: "unknown", kind: action.kind==='set_files'?'files':action.kind==='resize'?'viewport':'visible' };
       throw error;
@@ -571,7 +578,9 @@ export class PageExecutor implements EngineExecutor {
       const waited = performance.now() - started;
       try { return await this.resolver.resolve(context, page, target, undefined, waited >= SETTLE_MS); }
       catch (error) {
-        if (context.cancellation || target.kind === "ref" || !frameLeft(error)) throw error;
+        // A page still loading may not have drawn the element yet.
+        const early = error instanceof EngineError && error.code === "not_found" && target.kind !== "ref" && waited < SETTLE_MS && await this.loadingDocument(context, page);
+        if (context.cancellation || target.kind === "ref" || (!early && !frameLeft(error))) throw error;
         // A page that moved to another document is not the one this action was meant for.
         const same = this.directory.stamp(page.pageId).documentGeneration === page.documentGeneration;
         if (!same || waited >= SETTLE_MS * 2 || context.deadline - performance.now() < 100) {
@@ -581,6 +590,50 @@ export class PageExecutor implements EngineExecutor {
         await this.waitForCondition(context, context.deadline, 50);
       }
     }
+  }
+  private async lastFieldGone(context: CommandContext, page: EnginePageStamp): Promise<boolean> {
+    const field = this.lastField;
+    if (!field || field.pageId !== page.pageId) return false;
+    try { this.directory.route(field); await this.resolver.inspect(context, field, { actionable: false, editable: false, allowSensitive: true }); return false; }
+    catch { return !context.cancellation && this.directory.stamp(page.pageId).documentGeneration === page.documentGeneration; }
+    finally { this.lastField = undefined; }
+  }
+  private async loadingDocument(context: CommandContext, page: EnginePageStamp): Promise<boolean> {
+    const state = await context.read(() => this.send(this.directory.binding(page, 1), "Runtime.evaluate", { expression: "document.readyState", returnByValue: true, silent: true })).catch(() => undefined);
+    const value = object(state?.result).value;
+    return value === "loading" || value === "interactive";
+  }
+  /** Some pages swap a plain field for their scripted one when it gets focus, or as their script starts. A field named by
+   * role or selector is found again then, under the same name when its text role changed (searchbox to combobox); keys for
+   * the focused element go to the one that took the focus. Keys and `type` add to what is there, so they are repeated only
+   * before any input; a fill or clear sets the whole value, and the element that took the first one is gone. A ref names
+   * one element and is never repeated. */
+  private async performSettled(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
+    const whole = action.kind === "fill" || action.kind === "clear";
+    const named = whole || action.kind === "type" || action.kind === "press" ? action.target?.kind !== "ref" : false;
+    this.replacing = false;
+    for (let attempt = 1; ; attempt++) {
+      this.entered = false;
+      const target = attempt > 1 && "target" in action && action.target?.kind === "semantic" ? await this.replacementField(context, page, action.target) : undefined;
+      try { return await this.performAction(context, page, target ? { ...action, target } as EngineInputAction : action, host); }
+      catch (error) {
+        const replaced = !(error instanceof EngineError) || error.code === "stale_target" || (attempt > 1 && error.code === "not_found");
+        if (!named || !replaced || attempt >= 6 || context.cancellation || (this.entered && !whole)
+          || this.directory.stamp(page.pageId).documentGeneration !== page.documentGeneration) throw error;
+        // A field that left for good (its dialog closed) hands the focus to nobody: the keys then go to the page.
+        this.replacing = !(action.kind === "press" && !action.target && attempt >= 5);
+        await this.waitForCondition(context, context.deadline, 50 * attempt);
+      }
+    }
+  }
+  /** The field now holding a replaced field's name under another text role; undefined while the written role still has one. */
+  private async replacementField(context: CommandContext, page: EnginePageStamp, target: Extract<EngineTarget, { kind: "semantic" }>): Promise<EngineTarget | undefined> {
+    if (!TEXT_ROLES.includes(target.role)) return undefined;
+    for (const role of [target.role, ...TEXT_ROLES.filter(other => other !== target.role)]) {
+      try { await this.resolver.resolve(context, page, { ...target, role }); return role === target.role ? undefined : { ...target, role }; }
+      catch (error) { if (context.cancellation) throw error; }
+    }
+    return undefined;
   }
   private async performAction(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
     if (!this.dialogs.size) {
@@ -618,7 +671,7 @@ export class PageExecutor implements EngineExecutor {
     const points = action.kind === "click" || action.kind === "hover" || action.kind === "check" || action.kind === "uncheck";
     if (points) await this.preparePointerDocument(context, binding);
     const requiresEditable = action.kind === "fill" || action.kind === "type" || action.kind === "clear" || action.kind === "select" || action.kind === 'edit';
-    if (requiresEditable) this.localField = binding;
+    if (requiresEditable) this.localField = this.lastField = binding;
     const initial = await this.resolver.inspect(context, binding, { editable: requiresEditable, pointer: points }).catch(async (error: unknown) => {
       if (!(error instanceof EngineError) || error.code !== "target_not_editable" || (action.kind !== "fill" && action.kind !== "type" && action.kind !== "clear")) throw error;
       const field = await this.ownElement(context, binding, OWN_TEXT_FIELD_FUNCTION).catch((fieldError: unknown) => {
@@ -626,7 +679,7 @@ export class PageExecutor implements EngineExecutor {
         if (fieldError instanceof EngineError && fieldError.code === "target_not_editable") throw error;
         throw fieldError;
       });
-      binding = field; this.localField = field;
+      binding = field; this.localField = this.lastField = field;
       return this.resolver.inspect(context, field, { editable: true });
     });
     if(action.kind==='edit')return this.edit(context,binding,initial,action);
@@ -867,6 +920,8 @@ export class PageExecutor implements EngineExecutor {
     catch (error) {
       // Nothing has focus (after a click on empty space): keys go to the page, as from a keyboard,
       // so Tab reaches the first control. Text still needs a focused field.
+      // Keys after a field the page is replacing belong to the new field, which gets the focus a moment later.
+      if (error instanceof EngineError && error.code === "not_found" && (this.replacing || await this.lastFieldGone(context, page))) throw new EngineError("stale_target");
       if (!(error instanceof EngineError && error.code === "not_found") || text !== undefined || !keys?.length) throw error;
       await this.input!.chord(this.directory.binding(page, 1), keys, async () => undefined);
       return { state: "not_requested" };
@@ -1250,13 +1305,14 @@ export class PageExecutor implements EngineExecutor {
     if (navigated) { page = navigated; this.localField = undefined; this.localFileNames = undefined; }
     if (this.pendingNavigations.has(page.pageId)) { this.localField = undefined; this.localFileNames = undefined; return this.pendingNavigationView(page); }
     let observed:EngineObservation;
+    const field=this.localField;
     try{observed=await this.observeLocalFeedback(context,page,budget);}
     catch(error){
       // Navigation may commit while optional action feedback is being read. Refresh
       // the same page once; never replay input or wait for arbitrary page settling.
-      if(!(error instanceof EngineError)||error.code!=='stale_target')throw error;
-      const current=this.directory.stamp(page.pageId);
-      if(current.documentGeneration===page.documentGeneration)throw error;
+      // A field the page replaced after the action is answered with the page as it is now.
+      const current=this.directory.stamp(page.pageId),replaced=field!==undefined&&(!(error instanceof EngineError)||error.code==='stale_target');
+      if(context.cancellation||!(replaced||(error instanceof EngineError&&error.code==='stale_target'&&current.documentGeneration!==page.documentGeneration)))throw error;
       observed=await this.observe(context,current,budget);
     }
     const before=this.actionPages.get(context);
@@ -1620,6 +1676,17 @@ export class PageExecutor implements EngineExecutor {
     return { state: !limited && !incomplete ? "available" : "incomplete", trust: "untrusted_page_content", scope: "target", page, snapshotId: published.snapshotId,
       ...(limited?{incompleteReason:"output_limit" as const}:incomplete?{incompleteReason:"work_limit" as const}:{}),expiredSnapshots: published.expiredSnapshots, nodes: feedback.map((node,index)=>({...node,ref:published.refs[index]!})) };
   }
+  /** A read of the page's own document, again when the document rebuilt its nodes during it (Chromium: no node with that id). */
+  private async whileDocumentStays<T>(context: CommandContext, page: EnginePageStamp, read: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try { return await read(); }
+      catch (error) {
+        if (context.cancellation || attempt >= 4 || error instanceof EngineError) throw error;
+        await this.waitForCondition(context, context.deadline, 50 * attempt);
+        this.directory.binding(page, 1);
+      }
+    }
+  }
   async observe(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, recordMode = false, scope?: EngineTarget, query?: EngineControlQuery): Promise<EngineObservation> {
     const budget=asObservationBudget(budgetValue);
     context.checkpoint();
@@ -1672,7 +1739,8 @@ export class PageExecutor implements EngineExecutor {
       const scopeNode=scoped?.frameId===frame.frameId?scoped.backendNodeId:undefined;
       try {
         const binding = this.directory.binding(frame, 1);
-        let result = await readAXSnapshot((method, params) => context.read(() => this.send(binding, method, params)), frame.frameId, scopeNode, undefined, query?.text, frame.frameId !== page.frameId, () => this.readonlyWorlds.context(binding));
+        const read = () => readAXSnapshot((method, params) => context.read(() => this.send(binding, method, params)), frame.frameId, scopeNode, undefined, query?.text, frame.frameId !== page.frameId, () => this.readonlyWorlds.context(binding));
+        let result = await (frame.frameId === page.frameId ? this.whileDocumentStays(context, page, read) : read());
         // A committed document can precede an observable AX root. Refresh only
         // after a proven loading transition, using the existing deadline. Pages
         // with usable controls never acquire a global load/settle wait.
@@ -2314,6 +2382,7 @@ export class PageExecutor implements EngineExecutor {
       return this.connection.wire.send(method,{...params,executionContextId},this.directory.route(binding));
     });
     const operation = this.connection.wire.send(method, params, this.directory.route(binding));
+    if (method.startsWith("Input.")) this.entered = true;
     return method.startsWith("Input.") || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === 'DOM.setFileInputFiles' || ["Page.navigate", "Page.reload", "Page.navigateToHistoryEntry"].includes(method)
       ? this.dialogAware(operation, binding.pageId) : operation;
   }
