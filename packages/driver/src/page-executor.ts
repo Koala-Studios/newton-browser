@@ -1,3 +1,4 @@
+import { findExpression, keptExpression, keptShowsExpression, markExpression, type MarkedPoint } from "./capture-marks.ts";
 import { createHash } from "node:crypto";
 import { ENGINE_ERRORS, EngineError, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
 import { CommandContext } from "./command-context.ts";
@@ -126,6 +127,8 @@ type CaptureSpatialState = Readonly<{
   scale: number;
   deviceScaleFactor: number;
 }>;
+/** A control found again from a screenshot point: where that point on it is in the page's viewport. */
+type MarkedControl = Readonly<{ x: number; y: number; moved: boolean; inView: boolean; covered?: string; node: NodeBinding }>;
 type CaptureRecord = Readonly<{
   captureBeyondViewport?:boolean;
   // Taken under a screencast because the borrowed tab was hidden; its check must be too.
@@ -240,6 +243,8 @@ const WRITE_INDEXED_DB = `async function(data){
 }`;
 // CSS pixels around a click_at/move point that must look as captured.
 const CAPTURE_POINT_RADIUS = 24;
+/** How long a capture waits for its frames to list their controls. */
+const MARK_MS = 400;
 /** How long a click without waitFor waits for Chrome to report a navigation it started. */
 const NAVIGATION_GRACE_MS = 60;
 /** Roles a click_at receipt names as what it hit, innermost first, before falling back to the nearest named node. */
@@ -658,7 +663,7 @@ export class PageExecutor implements EngineExecutor {
     if (action.kind === "navigate") return this.navigate(context, page, action.url);
     if (action.kind === "click_at" || action.kind === "move") return this.clickAt(context, page, action);
     if (action.kind === "back" || action.kind === "forward" || action.kind === "reload") return this.history(context, page, action.kind);
-    if (action.kind === "scroll" && action.at) { const at = await this.capturePoint(context, page, action.at); if (at.clip) this.stepFacts = { clip: at.clip }; return this.wheelAt(context, page, await this.framePoint(context, this.directory.binding(page, 1), at.x, at.y), action.x, action.y); }
+    if (action.kind === "scroll" && action.at) { const at = await this.capturePoint(context, page, action.at, undefined, false); if (at.clip) this.stepFacts = { clip: at.clip }; return this.wheelAt(context, page, await this.framePoint(context, this.directory.binding(page, 1), at.x, at.y), action.x, action.y); }
     if (action.kind === "scroll") return this.scroll(context, page, action.x, action.y, action.target);
     // A wait_for is the whole command: without its own timeoutMs it may use the command's budget.
     if (action.kind === "wait_for") return this.waitFor(context, page, action.waitFor, true);
@@ -2251,6 +2256,9 @@ export class PageExecutor implements EngineExecutor {
     // Said, not waited for: a page that loads for long still gets its picture, marked as maybe unfinished.
     const loading = await this.pageLoading(context, page);
     const result = await shoot("png").catch((error: unknown) => { if (replyTooLarge(error)) return undefined; throw error; });
+    // Read while the picture is encoded, so its controls are the ones it shows; the checks below refuse a page that moved.
+    const marked = this.markControls(context, page, `c${this.nextCapture}`);
+    void marked.catch(() => undefined);
     const data = result ? string(result.data) : "";
     if (result && !data) throw new EngineError("evidence_unavailable");
     let masked: ReturnType<typeof maskCapturedPng> | undefined;
@@ -2291,6 +2299,7 @@ export class PageExecutor implements EngineExecutor {
     }
     if(this.pendingAttachments.size||this.pendingFrames.size||JSON.stringify(collected)!==JSON.stringify(await collectRegions()))throw new EngineError('stale_target','frame_churn');
     this.nextCapture++;
+    await marked;
     this.captures.set(captureId, {
       captureBeyondViewport:beyondViewport,
       ...(observed?{observedSurface:true}:{}),
@@ -2528,13 +2537,27 @@ export class PageExecutor implements EngineExecutor {
     return { state: "not_requested" };
   }
   private async clickAt(context: CommandContext, page: EnginePageStamp, action: EngineClickAt): Promise<EnginePostcondition> {
-    const at = await this.capturePoint(context, page, action);
-    const point = await this.framePoint(context, this.directory.binding(page, 1), at.x, at.y);
+    const marked = await this.markedPoint(context, page, action);
+    const at = marked && !("lost" in marked) ? { ...marked.point, clip: marked.clip } : await this.capturePoint(context, page, action, marked?.lost);
+    let point = await this.framePoint(context, this.directory.binding(page, 1), at.x, at.y);
     // Name what is under the point before input changes it, so a point in the wrong frame of reference shows.
     const hit = await this.pointHit(context, page, point);
-    this.stepFacts = { ...(hit ? { hit } : {}), ...(at.clip ? { clip: at.clip } : {}) };
+    this.stepFacts = { ...(hit ? { hit } : {}), ...(at.clip ? { clip: at.clip } : {}), ...(marked && !("lost" in marked) && marked.point.moved ? { followed: true as const } : {}) };
     const starts = this.navigationStarts;
-    await context.input(() => this.send(point.binding, "Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 }));
+    const move = () => context.input(() => this.send(point.binding, "Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 }));
+    await move();
+    if (marked && !("lost" in marked)) {
+      // The pointer arriving can move the control (a hover effect, late content); go after it before anything is pressed.
+      for (let place: { x: number; y: number } = at, tries = 0; ; tries++) {
+        const now = await this.findMarked(context, page, action.captureId, marked.from, true);
+        if (now && !("lost" in now) && now.inView && !now.covered && Math.abs(now.x - place.x) < 1 && Math.abs(now.y - place.y) < 1) break;
+        if (tries >= 3) throw new EngineError("target_moved", undefined, "The control at this point moved each time the pointer reached it.");
+        place = await marked.again();
+        point = await this.framePoint(context, this.directory.binding(page, 1), place.x, place.y);
+        this.stepFacts = { ...this.stepFacts, followed: true as const };
+        await move();
+      }
+    }
     if (action.kind === "click_at") await this.input!.click(point.binding, point.x, point.y, "left", action.clickCount ?? 1, async () => {
       // A repeat lands only in the document that took the first click.
       if (this.directory.stamp(page.pageId).documentGeneration !== page.documentGeneration) throw new EngineError("target_moved");
@@ -2620,8 +2643,95 @@ export class PageExecutor implements EngineExecutor {
     }
     try { return stackTileDigests(bands); } catch { throw new EngineError("evidence_unavailable"); }
   }
+  /** Records which controls a capture shows, in every frame, for points read from it later. Best effort: a frame that does
+   * not answer soon has no marks, and a point in it is checked by its pixels. */
+  private async markControls(context: CommandContext, page: EnginePageStamp, captureId: string): Promise<void> {
+    const expression = markExpression(captureId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const marking = Promise.allSettled(this.directory.frames(page.pageId).slice(0, 32).map(async frame => {
+      const binding = this.directory.binding(frame, 1);
+      await this.send(binding, "Runtime.evaluate", { expression, contextId: await this.readonlyWorlds.context(binding), returnByValue: true, silent: true });
+    }));
+    try { await context.read(() => Promise.race([marking, new Promise<void>(resolve => { timer = setTimeout(resolve, MARK_MS); })])); }
+    finally { clearTimeout(timer); }
+  }
+  /** Where the control a capture showed at a point is now, as a viewport point. `lost` says why there is none; undefined
+   * means the capture cannot vouch for a control there, and the caller compares pixels instead. */
+  private async findMarked(context: CommandContext, page: EnginePageStamp, captureId: string, from: { x: number; y: number }, keep: boolean): Promise<MarkedControl | { lost: string } | undefined> {
+    const frames: { binding: NodeBinding; contextId: number; origin: { x: number; y: number } }[] = [];
+    let frame: EnginePageStamp = page, was = from, origin = { x: 0, y: 0 }, moved = false;
+    for (let depth = 0; depth < 8; depth++) {
+      const binding = this.directory.binding(frame, 1), contextId = await context.read(() => this.readonlyWorlds.context(binding));
+      const evaluate = async (expression: string, returnByValue: boolean): Promise<RecordValue> => object((await context.read(() => this.send(binding, "Runtime.evaluate", { expression, contextId, returnByValue, silent: true }))).result);
+      const found = object((await evaluate(findExpression(captureId, was.x, was.y, keep), true)).value) as Partial<MarkedPoint>;
+      if (found.state === "gone") return { lost: "the control at this point changed or left the page since the screenshot" };
+      if (found.state === "unsure") return { lost: "the page changed since the screenshot and now has several controls like the one at this point" };
+      if (found.state !== "found" || !finiteNumber(found.x) || !finiteNumber(found.y)) return undefined;
+      moved ||= found.moved === true;
+      const handle = string((await evaluate(keptExpression(captureId), false)).objectId);
+      if (!handle) return undefined;
+      const node = object((await context.read(() => this.send(binding, "DOM.describeNode", { objectId: handle }))).node);
+      void this.send(binding, "Runtime.releaseObject", { objectId: handle }).catch(() => undefined);
+      if (found.frame) {
+        const child = this.directory.frames(page.pageId).find(item => item.frameId === node.frameId);
+        if (!child) return undefined;
+        frames.push({ binding, contextId, origin });
+        was = { x: was.x - found.frame.was[0], y: was.y - found.frame.was[1] };
+        origin = { x: origin.x + found.frame.now[0], y: origin.y + found.frame.now[1] };
+        frame = child;
+        continue;
+      }
+      if (!Number.isSafeInteger(node.backendNodeId)) return undefined;
+      const at = { x: origin.x + found.x, y: origin.y + found.y };
+      let covered = found.covered;
+      if (found.inView && !covered) for (const outer of frames) {
+        const shows = object((await context.read(() => this.send(outer.binding, "Runtime.evaluate", { expression: keptShowsExpression(captureId, at.x - outer.origin.x, at.y - outer.origin.y), contextId: outer.contextId, returnByValue: true, silent: true }))).result).value;
+        if (shows !== true) covered = "something outside its frame";
+      }
+      return { ...at, moved, inView: found.inView === true, ...(covered ? { covered } : {}), node: this.directory.binding(frame, Number(node.backendNodeId)) };
+    }
+    return undefined;
+  }
+  /** The point on the control a screenshot showed there, followed to where the page has it now: scrolled into view when it
+   * left it, and still between two looks when it is on the move. */
+  private async markedPoint(context: CommandContext, page: EnginePageStamp, action: { captureId: string; x: number; y: number }): Promise<{ point: MarkedControl; from: { x: number; y: number }; clip?: CaptureRecord["clip"]; again: () => Promise<MarkedControl> } | { lost: string } | undefined> {
+    const capture = this.captures.get(action.captureId);
+    if (!capture || capture.pageId !== page.pageId || capture.documentGeneration !== page.documentGeneration) return undefined;
+    if (action.x < 0 || action.y < 0 || action.x > Math.round(capture.clip.width * capture.scale) || action.y > Math.round(capture.clip.height * capture.scale)) return undefined;
+    // Pinch zoom draws controls at another size than the page measures them.
+    if (capture.spatial.scale !== 1) return undefined;
+    const from = { x: capture.clip.x + action.x / capture.scale - capture.spatial.pageX + capture.spatial.offsetX, y: capture.clip.y + action.y / capture.scale - capture.spatial.pageY + capture.spatial.offsetY };
+    const find = async (keep: boolean) => {
+      try { return await this.findMarked(context, page, action.captureId, from, keep); }
+      catch (error) { if (context.cancellation) throw error; return undefined; }
+    };
+    const again = async (): Promise<MarkedControl> => {
+      let last = await find(true);
+      for (let look = 0; look < 20; look++) {
+        if (!last || "lost" in last) throw new EngineError("stale_target", undefined, last?.lost ?? "the control at this point left the page; take a new screenshot");
+        if (!last.inView) {
+          if (look > 3) throw new EngineError("target_not_editable", undefined, OUT_OF_VIEW);
+          const { node } = last;
+          await context.input(() => this.send(node, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node.backendNodeId }));
+        } else if (look > 0) {
+          const { covered } = last;
+          if (covered) throw new EngineError("target_covered", undefined, covered);
+        }
+        await this.waitForCondition(context, context.deadline, 16);
+        const next = await find(true);
+        if (next && !("lost" in next) && next.inView && !next.covered && last.inView && Math.abs(next.x - last.x) < 0.5 && Math.abs(next.y - last.y) < 0.5) return next;
+        last = next;
+      }
+      throw new EngineError("target_moved", undefined, "The control at this point kept moving; retry once it settles.");
+    };
+    const first = await find(false);
+    if (!first || "lost" in first) return first;
+    // In place and uncovered, it is what the screenshot showed: no second look.
+    const point = !first.moved && first.inView && !first.covered ? first : await again();
+    return { point, from, again, ...(capture.clipped ? { clip: { ...capture.clip } } : {}) };
+  }
   /** A screenshot point as a viewport point, once what was captured around it is still there. */
-  private async capturePoint(context: CommandContext, page: EnginePageStamp, action: { captureId: string; x: number; y: number }): Promise<{ x: number; y: number; clip?: CaptureRecord["clip"] }> {
+  private async capturePoint(context: CommandContext, page: EnginePageStamp, action: { captureId: string; x: number; y: number }, lost?: string, pixels = true): Promise<{ x: number; y: number; clip?: CaptureRecord["clip"] }> {
     const capture = this.captures.get(action.captureId);
     if (!capture || capture.pageId !== page.pageId) throw new EngineError("stale_target", undefined, "unknown captureId for this page; take a screenshot first");
     if (capture.documentGeneration !== page.documentGeneration) throw new EngineError("stale_target", undefined, "the page loaded a new document since this screenshot; take a new one");
@@ -2629,7 +2739,12 @@ export class PageExecutor implements EngineExecutor {
     if (action.x < 0 || action.y < 0 || action.x > imageWidth || action.y > imageHeight) throw new EngineError("stale_target", undefined, `the point is outside the ${imageWidth}x${imageHeight} screenshot`);
     const root = this.directory.binding(page, 1);
     const currentSpatial = await this.captureSpatialState(context, root);
-    if (!sameCaptureSpatial(capture.spatial, currentSpatial)) throw new EngineError("stale_target", undefined, "the page scrolled, zoomed or resized since this screenshot; take a new one");
+    if (!sameCaptureSpatial(capture.spatial, currentSpatial)) {
+      // A wheel turn presses nothing: it goes where the point is on the screen now.
+      if (!pixels) return this.screenPoint(capture, action, currentSpatial);
+      throw new EngineError("stale_target", undefined, lost ?? "the page scrolled, zoomed or resized since this screenshot; take a new one");
+    }
+    if (!pixels) return this.screenPoint(capture, action, currentSpatial);
     const recapture = async (): Promise<TileDigests> => {
       const shot = await context.read(() => this.send(root, "Page.captureScreenshot", {
         format: "png", fromSurface: true, captureBeyondViewport: capture.captureBeyondViewport===true,
@@ -2647,10 +2762,17 @@ export class PageExecutor implements EngineExecutor {
     // The point is in image pixels; the page takes CSS pixels.
     const cssX = action.x / capture.scale, cssY = action.y / capture.scale;
     const capturedTiles = capture.tiles(), scale = capturedTiles.width / capture.clip.width;
-    if (!sameTilesNear(capturedTiles, currentTiles, cssX * scale, cssY * scale, CAPTURE_POINT_RADIUS * scale)) throw new EngineError("stale_target", undefined, "the page around this point changed since the screenshot; take a new one");
+    if (!sameTilesNear(capturedTiles, currentTiles, cssX * scale, cssY * scale, CAPTURE_POINT_RADIUS * scale)) throw new EngineError("stale_target", undefined, lost ?? "the page around this point changed since the screenshot; take a new one");
     const x = capture.clip.x + cssX-currentSpatial.pageX+currentSpatial.offsetX;
     const y = capture.clip.y + cssY-currentSpatial.pageY+currentSpatial.offsetY;
     if(x<0||y<0||x>=currentSpatial.width||y>=currentSpatial.height)throw new EngineError('target_moved');
+    return { x, y, ...(capture.clipped ? { clip: { ...capture.clip } } : {}) };
+  }
+  /** The point as it lay on the screen when the screenshot was taken. */
+  private screenPoint(capture: CaptureRecord, action: { x: number; y: number }, now: CaptureSpatialState): { x: number; y: number; clip?: CaptureRecord["clip"] } {
+    const x = capture.clip.x + action.x / capture.scale - capture.spatial.pageX + capture.spatial.offsetX;
+    const y = capture.clip.y + action.y / capture.scale - capture.spatial.pageY + capture.spatial.offsetY;
+    if (x < 0 || y < 0 || x >= now.width || y >= now.height) throw new EngineError("target_moved", undefined, "The point is outside the window now; take a new screenshot.");
     return { x, y, ...(capture.clipped ? { clip: { ...capture.clip } } : {}) };
   }
   /** The frame under a viewport point, with the point in its own viewport. Chrome routes root-level input into an

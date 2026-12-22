@@ -85,7 +85,8 @@ test("commands the way agents write them run", { timeout: 60_000 }, async t => {
     await done({ kind: "scroll_into_view", target: { text: "Far away" } });
     assert.equal(await evaluate("(()=>{const r=document.querySelector('#far').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()"), true);
     const moved = await send({ kind: "click", at: { captureId, x: 50, y: 50 } });
-    assert.equal(moved.errorCode, "stale_target", "the page scrolled since that screenshot");
+    assert.equal(moved.reason, "completed", JSON.stringify(moved).slice(0, 400));
+    assert.equal(await evaluate("window.single"), 3, "the page scrolled since that screenshot, and the point went with its control");
 
     // Every kind of control is found by part of its text, whatever the page builds it from.
     await done({ kind: "navigate", url: `http://127.0.0.1:${fixture.address().port}/kinds` });

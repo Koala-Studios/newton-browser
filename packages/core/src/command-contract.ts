@@ -145,6 +145,8 @@ export type EngineStepFacts = Readonly<{
   /** click_at and move: the element under the point, as an observation names it (untrusted page content). `ref` when
    * the element already has one; `frame`, the embedded frame's origin, when the point is inside one. */
   hit?: Readonly<{ role: string; name: string; ref?: string; frame?: string }>;
+  /** click_at and move: the control at the point had moved, resized or been rebuilt since the screenshot, and the point went with it. */
+  followed?: true;
   /** A point on a clipped screenshot: the clip, in page CSS pixels. The point was in pixels of that clip's image. */
   clip?: Readonly<{ x: number; y: number; width: number; height: number }>;
   /** click or click_at without waitFor started loading a document: the page's (with its url) or an embedded frame's

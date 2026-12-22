@@ -120,9 +120,11 @@ test("the session engine refuses unverifiable effects and preserves exact input 
     assert.equal(freshClick.state,'not_requested');
     assert.equal(await evalPage("document.querySelector('#scrolled-action').dataset.clicked"),'yes');
     await evalPage("document.querySelector('#scrolled-action').style.transform='translateX(20px)'");
-    // Only the captured surroundings of the point must still match: click where the action was.
+    // The point goes with the action the picture showed there.
+    await evalPage("document.querySelector('#scrolled-action').dataset.clicked=''");
     evidence.layoutShiftClick = await run({ kind: "click_at", captureId: layoutCapture.provenance.captureId, ...scrolledBox });
-    assert.equal(evidence.layoutShiftClick.errorCode, "stale_target");
+    assert.equal(evidence.layoutShiftClick.state, "not_requested", JSON.stringify(evidence.layoutShiftClick));
+    assert.equal(await evalPage("document.querySelector('#scrolled-action').dataset.clicked"), "yes");
     const fullContext=new CommandContext(5000);
     const spatialRead=executor.captureSpatialState.bind(executor),fullSpatial=[];
     const originalSend=executor.send.bind(executor),fullCaptureRequests=[];

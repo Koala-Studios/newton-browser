@@ -257,13 +257,16 @@ export class SessionEngine {
         }
       }
       actionPhaseFinished = !context.cancellation;
-      if (!context.cancellation && item.command.observe === "screenshot" && failure !== "previous_failed") {
+      // A point the page no longer has needs a new picture before anything else can be done, so the refusal brings one.
+      const failed = failure === "stale_target" ? actions[steps.length - 1] : undefined;
+      const pointLost = failed?.kind === "click_at" || failed?.kind === "move";
+      if (!context.cancellation && (item.command.observe === "screenshot" || pointLost && this.executor.screenshotAfterAction) && failure !== "previous_failed") {
         try {
           if (!this.executor.screenshotAfterAction) throw new EngineError("unsupported_capability");
           observation = await this.executor.screenshotAfterAction(context, this.executor.bindPage(item.page.pageId));
         } catch (error) { observation = { state: "unavailable", errorCode: engineErrorCode(error), ...(error instanceof EngineError && error.detail ? { detail: error.detail } : {}) }; }
       }
-      if (!context.cancellation && item.command.observe === "local" && failure !== "previous_failed") {
+      else if (!context.cancellation && item.command.observe === "local" && failure !== "previous_failed") {
         try {
           const page = this.executor.bindPage(item.page.pageId);
           // Bound the final receipt envelope, not an unrelated fixed node allowance.
