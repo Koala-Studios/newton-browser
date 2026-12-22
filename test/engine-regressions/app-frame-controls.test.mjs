@@ -52,6 +52,12 @@ async function withApp(top, run) {
     const page = executor.bindPage();
     for (const deadline = Date.now() + 5000; Date.now() < deadline && executor.directory.frames(page.pageId).length < 3;) await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(executor.directory.frames(page.pageId).length, 3, "the app frame and its chat frame attached");
+    // Attached is not loaded: a frame still on its first empty document leaves a read truthfully incomplete.
+    const loaded = async () => (await Promise.all(executor.directory.frames(page.pageId).map(frame => executor.send(executor.directory.binding(frame, 1), "Runtime.evaluate",
+      { expression: "document.readyState==='complete'&&location.href!=='about:blank'", returnByValue: true }).then(reply => reply.result.value === true, () => false)))).every(Boolean);
+    let ready = false;
+    for (const deadline = Date.now() + 5000; !(ready = await loaded()) && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.ok(ready, "every frame loaded");
     await run(new SessionEngine("app-frame-controls", executor), executor);
   } finally {
     await executor.close().catch(() => undefined);
