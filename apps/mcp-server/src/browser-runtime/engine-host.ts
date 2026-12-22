@@ -34,14 +34,33 @@ const OWNED_ONLY: Readonly<Record<string, string>> = Object.freeze({
   collect: "call browser.console or browser.network once the session starts.",
 });
 
+/** own: only the session's own tab. any: a new tab too, waiting a few seconds for the browser. any_now: without that wait. */
+type TabSearch = "own" | "any" | "any_now";
+type OpenedSession = { connection: EngineConnection; mode: unknown; connect: () => Promise<EngineConnection>; usedAt: number; timeoutMs: number;
+  viewport?: { width: number; height: number }; timezone?: string; onEvent?: (event: EngineSessionEvent) => void; timer?: ReturnType<typeof setTimeout>;
+  /** Its browser or tab was closed while idle, at this page. */
+  closed?: { pageId: string; url?: string };
+  /** An owned browser's sign-in, kept in this process only while the browser is closed. */
+  signIn?: SignInState;
+  reopened?: { reason: "idle" | "connection_lost"; url?: string; fresh: boolean } };
+
 /** Injectable replacement host until the full catalog cutover. No legacy result translation. */
 export class EngineHost {
   readonly kind = "session_engine";
   static START_STOP_BOUND_MS = 15_000;
+  /** A client keeps its server running for days after its work ended. In one month's use 35 of 543 sessions were never
+   * stopped, and 40 of 30,298 calls came more than half an hour after the one before; those find their page opened again. */
+  static readonly SESSION_IDLE_MS = 30 * 60_000;
   private readonly connect: (sourceId?: string, display?: BrowserDisplay) => Promise<EngineConnection>;
   private readonly connectExisting: ((input: ExistingPageRequest) => Promise<EngineConnection>) | undefined;
   private readonly sessions = new Map<string, SessionEngine>();
   private readonly executors = new Map<string, PageExecutor>();
+  private readonly opened = new Map<string, OpenedSession>();
+  private readonly reopening = new Map<string, Promise<void>>();
+  /** After this long without a call a session's browser or tab is closed; its next call opens it again. Set by a host
+   * whose client may simply never come back (the stdio server and the bridge), which then also calls `ready`; an
+   * embedding host ends and restores its sessions itself. */
+  idleMs: number | undefined;
   private closing = false;
   private readonly starts = new Set<Promise<unknown>>();
   private readonly discoverExisting:(()=>Promise<ExistingDiscovery>)|undefined;
@@ -112,6 +131,11 @@ export class EngineHost {
         const engine = new SessionEngine(sessionId, executor);
         this.sessions.set(sessionId, engine);
         this.executors.set(sessionId, executor);
+        // A sign-in session ends with its sign-in; it is never opened again.
+        if (!finish) {
+          this.opened.set(sessionId, { connection, mode, connect, usedAt: performance.now(), timeoutMs, ...(display ? { viewport: { width: display.width, height: display.height } } : {}), ...(timezone ? { timezone } : {}), ...(host.onEvent ? { onEvent: host.onEvent } : {}) });
+          this.watchIdle(sessionId);
+        }
         if (finish) this.maintenanceFinish.set(sessionId, finish);
         return { sessionId, mode, capabilities: ["fill", "type", "clear", "edit", "click", "hover", "drag", "move", "click_at", "select", "press", "scroll", "navigate", "back", "forward", "reload", "wait_for", "dialog_accept", "dialog_dismiss", "set_files", "resize", "sequence", "records", "document", "screenshot"], ...(connection.loginSites ? { loginSites: connection.loginSites } : {}), nextCommandId: 1, page: executor.bindPage(), observation };
       } catch (error) { unsubscribe?.(); await executor.close(); await finish?.(false).catch(() => undefined); throw error; }
@@ -137,6 +161,105 @@ export class EngineHost {
   }
   list() {
     return [...this.sessions.keys()].map(sessionId => ({ sessionId, state: this.sessions.get(sessionId)!.state, nextCommandId: this.sessions.get(sessionId)!.nextCommandId }));
+  }
+  /** Called before each use of a session. One whose browser or tab was closed while idle, or whose connection broke, is
+   * opened again at its last address (in its own tab when that is still there). `fresh` says the page was loaded anew,
+   * so what it held is gone. */
+  async ready(id: unknown): Promise<{ reason: "idle" | "connection_lost"; url?: string; fresh: boolean } | undefined> {
+    const sessionId = boundedString(id, 120), opened = this.opened.get(sessionId);
+    if (!opened || !this.sessions.has(sessionId)) return undefined;
+    opened.usedAt = performance.now();
+    if (!opened.closed && !opened.connection.signal.aborted) return undefined;
+    // One under way at once after the link broke looks only for the session's own tab; this call looks further.
+    const early = this.reopening.get(sessionId);
+    await early?.catch(() => undefined);
+    if (opened.closed || opened.connection.signal.aborted) await (this.reopening.get(sessionId) ?? this.reopen(sessionId, opened, early ? "any_now" : "any"));
+    const { reopened } = opened;
+    delete opened.reopened;
+    return reopened;
+  }
+  private reopen(sessionId: string, opened: OpenedSession, look: TabSearch): Promise<void> {
+    const running = this.openAgain(sessionId, opened, look).finally(() => { this.reopening.delete(sessionId); });
+    this.reopening.set(sessionId, running);
+    return running;
+  }
+  private async openAgain(sessionId: string, opened: OpenedSession, look: TabSearch): Promise<void> {
+    if (this.closing) throw new EngineError("session_closed");
+    const reason = opened.closed ? "idle" as const : "connection_lost" as const;
+    const at = opened.closed ?? this.executors.get(sessionId)?.whereabouts();
+    if (!at?.url || !/^https?:/u.test(at.url)) throw new EngineError("connection_lost", undefined, "The browser went away and the page's address is not known; start a new session.");
+    const engine = this.sessions.get(sessionId)!;
+    if (!opened.closed) await engine.stop().catch(() => undefined);
+    const tab = opened.mode === "existing" ? await this.existingTab(at, look) : undefined;
+    const connection = await (tab?.connect ?? opened.connect)().catch(launchFailure);
+    const executor = new PageExecutor(connection);
+    if (opened.onEvent) executor.subscribeEvents(opened.onEvent);
+    try {
+      await executor.start(tab?.kept ? undefined : at.url, { timeoutMs: opened.timeoutMs, ...(opened.viewport ? { viewport: opened.viewport } : {}), ...(opened.timezone ? { timezone: opened.timezone } : {}) });
+      if (opened.signIn) await executor.adoptSignIn(opened.signIn);
+      if (this.closing || !this.sessions.has(sessionId)) throw new EngineError("session_closed");
+    } catch (error) { await executor.close().catch(() => undefined); throw error; }
+    delete opened.signIn;
+    this.sessions.set(sessionId, new SessionEngine(sessionId, executor, { nextCommandId: engine.nextCommandId }));
+    this.executors.set(sessionId, executor);
+    opened.connection = connection; delete opened.closed; opened.usedAt = performance.now();
+    opened.reopened = { reason, url: at.url, fresh: tab?.kept !== true };
+    this.watchIdle(sessionId);
+  }
+  /** Where to go on in the operator's browser: the session's own tab while it is still open at the same address, else a
+   * new one. The adapter may still be starting again, so a browser that is not there yet is asked for a few seconds. */
+  private async existingTab(at: { pageId: string; url?: string }, look: TabSearch): Promise<{ connect: () => Promise<EngineConnection>; kept: boolean }> {
+    const tabId = Number(/^tab_(\d+)$/u.exec(at.pageId)?.[1]);
+    let last: string | undefined;
+    for (const pause of look === "any_now" ? [0] : [0, 1_000, 2_000, 4_000]) {
+      if (pause) await new Promise<void>(resolve => { setTimeout(resolve, pause); });
+      const status = await this.existingStatus(), browsers = (status.connections ?? [status]).filter(item => item.available && item.instanceId);
+      last = status.errorCode;
+      const own = browsers.find(item => item.tabs.some(tab => tab.tabId === tabId && !tab.claimed && samePage(tab.url, at.url!)));
+      if (look === "own" && !own) continue;
+      const browser = own ?? (browsers.length === 1 ? browsers[0] : undefined);
+      if (browser) return { kept: own !== undefined, connect: () => this.connectExisting!({ instanceId: browser.instanceId!, ...(browser.connectionId ? { connectionId: browser.connectionId } : {}), ...(own ? { tabId } : {}) }) };
+      if (browsers.length > 1) throw new EngineError("connection_lost", undefined, "The tab is gone and more than one browser is connected; call browser.existing.discover and start a new session.");
+    }
+    throw new EngineError("connection_lost", undefined, `The person's browser is not reachable${last ? ` (${last})` : ""}; the session is kept, so try again once it is.`);
+  }
+  /** The add-on closes a tab whose session does not come back for it, so a session whose link broke (Chrome's native
+   * host restarted) goes back for its tab at once rather than at its next call. */
+  private watchLink(sessionId: string, opened: OpenedSession): void {
+    if (opened.mode !== "existing" || this.idleMs === undefined) return;
+    const { signal } = opened.connection;
+    signal.addEventListener("abort", () => {
+      if (this.closing || opened.closed || opened.connection.signal !== signal || this.opened.get(sessionId) !== opened || this.reopening.has(sessionId)) return;
+      if ((signal.reason as Error | undefined)?.message === "connection_retired") return;
+      this.reopen(sessionId, opened, "own").catch(() => undefined);
+    }, { once: true });
+  }
+  private watchIdle(sessionId: string): void {
+    const opened = this.opened.get(sessionId), { idleMs } = this;
+    if (!opened || idleMs === undefined) return;
+    this.watchLink(sessionId, opened);
+    clearTimeout(opened.timer);
+    const again = (ms: number) => { opened.timer = setTimeout(() => { void check().catch(() => undefined); }, ms); opened.timer.unref(); };
+    const check = async () => {
+      const engine = this.sessions.get(sessionId), executor = this.executors.get(sessionId);
+      if (!engine || !executor || this.closing || opened.closed) return;
+      const unused = performance.now() - opened.usedAt;
+      if (unused < idleMs) { again(idleMs - unused); return; }
+      if (!engine.idle || opened.connection.signal.aborted) { again(idleMs); return; }
+      // Something typed and not saved is kept much longer.
+      if (unused < idleMs * 8 && await executor.unsaved().catch(() => false)) { again(idleMs); return; }
+      if (performance.now() - opened.usedAt < unused || !engine.idle) { again(idleMs); return; }
+      const at = executor.whereabouts();
+      if (!at?.url || !/^https?:/u.test(at.url)) return;
+      // A private browser's sign-in goes with it; without it the page would come back signed out.
+      const signIn = opened.mode === "existing" ? undefined : await executor.signInState().catch(() => null);
+      if (signIn === null || performance.now() - opened.usedAt < unused || !engine.idle) { again(idleMs); return; }
+      if (signIn) opened.signIn = signIn;
+      opened.closed = at;
+      opened.connection.leaveShownTabs?.();
+      await engine.stop();
+    };
+    again(idleMs);
   }
   private executor(id: unknown): PageExecutor {
     const executor = this.executors.get(boundedString(id, 120));
@@ -215,13 +338,17 @@ export class EngineHost {
     return finish(publish);
   }
   async stop(id: unknown): Promise<void> {
-    const session = this.session(id); await session.stop(); this.sessions.delete(session.sessionId); this.executors.delete(session.sessionId);
+    const session = this.session(id);
+    await this.reopening.get(session.sessionId)?.catch(() => undefined);
+    clearTimeout(this.opened.get(session.sessionId)?.timer); this.opened.delete(session.sessionId);
+    await this.sessions.get(session.sessionId)!.stop(); this.sessions.delete(session.sessionId); this.executors.delete(session.sessionId);
     // Stopping a sign-in session any other way abandons that sign-in.
     const finish = this.maintenanceFinish.get(session.sessionId);
     if (finish) { this.maintenanceFinish.delete(session.sessionId); await finish(false); }
   }
   async stopAll(): Promise<void> {
     this.closing = true;
+    for (const opened of this.opened.values()) clearTimeout(opened.timer);
     const results: PromiseSettledResult<unknown>[] = await Promise.allSettled([...this.sessions.values()].map(session => session.stop()));
     const abandoned = [...this.maintenanceFinish.values()]; this.maintenanceFinish.clear();
     results.push(...await Promise.allSettled(abandoned.map(finish => finish(false))));
@@ -234,6 +361,10 @@ export class EngineHost {
     this.sessions.clear(); this.executors.clear();
   }
   close(): Promise<void> { return this.stopAll(); }
+}
+
+function samePage(a: string, b: string): boolean {
+  try { const [one, other] = [new URL(a), new URL(b)]; return one.origin === other.origin && one.pathname === other.pathname; } catch { return false; }
 }
 
 /** A kept sign-in's shape, checked before any of it is written: the host stored it, but it is still outside data. */

@@ -9,7 +9,7 @@ import {
   type ModernMcpRequestContext,
   type ModernMcpResponse,
 } from "./modern-mcp-stdio.ts";
-import type { EngineHost } from "./browser-runtime/engine-host.ts";
+import { EngineHost } from "./browser-runtime/engine-host.ts";
 import { ENGINE_INSTRUCTIONS, handleEngineMcp } from "./engine-mcp.ts";
 import { NEWTON_BROWSER_VERSION } from "./package-metadata.ts";
 import { createDefaultEngineHost } from "./browser-runtime/default-engine-host.ts";
@@ -18,6 +18,7 @@ import { configDirectory } from "./config.ts";
 export async function startNewtonBrowserMcpServer(input: { host?: EngineHost } = {}): Promise<void> {
   const host = input.host ?? createDefaultEngineHost();
   host.watchDirectory ??= path.join(configDirectory(), "watches");
+  host.idleMs ??= EngineHost.SESSION_IDLE_MS;
   try {
     await serveNewtonBrowserMcpConnection({ host, readable: process.stdin, writable: process.stdout });
   } finally {

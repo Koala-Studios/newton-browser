@@ -24,6 +24,7 @@ import {
 import { INSTALL_CLIENTS, type InstallClient, runInstall } from "./install.ts";
 import { NEWTON_BROWSER_VERSION, PACKAGE_METADATA } from "./package-metadata.ts";
 import { MAX_MCP_IN_FLIGHT_REQUESTS, MAX_MCP_LINE_BYTES, MODERN_MCP_PROTOCOL_VERSION } from "./modern-mcp-stdio.ts";
+import { EngineHost } from "./browser-runtime/engine-host.ts";
 import { createDefaultEngineHost } from "./browser-runtime/default-engine-host.ts";
 import { callBridge, startSocketBridge } from "./socket-bridge.ts";
 
@@ -85,6 +86,7 @@ export async function handleUtilityCommand(args: string[]): Promise<boolean> {
     if (args.length !== 1) throw utilityError("bridge_invalid_arguments");
     const directory = ensureConfigDirectory(configDirectory());
     const host = createDefaultEngineHost();
+    host.idleMs = EngineHost.SESSION_IDLE_MS;
     host.watchDirectory = path.join(directory, "watches");
     const bridge = await startSocketBridge({ host, directory });
     process.stdout.write(`${JSON.stringify({ state: "listening", socket: bridge.socket, tokenFile: bridge.tokenFile, version: NEWTON_BROWSER_VERSION })}\n`);

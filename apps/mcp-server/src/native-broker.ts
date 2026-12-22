@@ -87,7 +87,7 @@ export async function startNativeBroker(directory: string, input: Readable, outp
       inFlight.add(Number(message.id));peer.usedAt=performance.now();
       void native.send({ type: "request", connectionId, request: message }).catch(() => client.close());
     }, releaseOwner);
-    const peer:Peer={channel:client,inFlight,retire:()=>{releaseOwner();client.close();}};
+    const peer:Peer={channel:client,inFlight,retire:()=>{releaseOwner();void client.send({type:'retired'}).catch(()=>{}).finally(()=>client.close());}};
     connections.set(connectionId, peer);
     socket.on("close",releaseOwner);
   });

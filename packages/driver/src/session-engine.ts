@@ -60,10 +60,10 @@ export class SessionEngine {
   /** browser.watch: parts of pages this session watches for changes. */
   readonly watches: SessionWatches;
 
-  constructor(sessionId: string, executor: EngineExecutor, options: { clock?: EngineClock; reconciliationMs?: number } = {}) {
+  constructor(sessionId: string, executor: EngineExecutor, options: { clock?: EngineClock; reconciliationMs?: number; nextCommandId?: number } = {}) {
     if (!/^[a-zA-Z0-9_-]{1,120}$/.test(sessionId)) throw new EngineError("invalid_arguments");
     this.sessionId = sessionId; this.executor = executor;
-    this.clock = options.clock ?? engineClock; this.store = new CommandStore(this.clock);
+    this.clock = options.clock ?? engineClock; this.store = new CommandStore(this.clock, (options.nextCommandId ?? 1) - 1);
     this.reconciliationMs = options.reconciliationMs ?? 250;
     this.watches = new SessionWatches({
       read: (pageId, scope) => this.readText(pageId, scope),
@@ -73,6 +73,8 @@ export class SessionEngine {
   }
   get nextCommandId(): number { return this.store.nextId; }
   get state(): string { return this.admission; }
+  /** Nothing running or queued, no watch open and no person at the controls. */
+  get idle(): boolean { return this.active === undefined && !this.queue.length && this.operator === undefined && !this.watches.open; }
   command(id: number, cancel = false): EngineCommandState {
     const state = this.store.get(id);
     if (cancel && state.state !== "finished") {

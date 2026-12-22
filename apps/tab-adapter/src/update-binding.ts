@@ -1,7 +1,7 @@
 export interface UpdateTabs {
   query(query: Record<string,unknown>):Promise<{id?:number;url?:string;title?:string}[]>;
   create(properties:{url:string;active:false}):Promise<{id?:number;url?:string}>;
-  get(tabId:number):Promise<{id?:number;url?:string}>;
+  get(tabId:number):Promise<{id?:number;url?:string;active?:boolean}>;
   remove(tabId:number):Promise<void>;
   onUpdated:{addListener(listener:(id:number,change:unknown,tab:{url?:string})=>void):void;removeListener(listener:(id:number,change:unknown,tab:{url?:string})=>void):void};
   onRemoved:{addListener(listener:(id:number)=>void):void;removeListener(listener:(id:number)=>void):void};

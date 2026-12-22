@@ -9,12 +9,16 @@ type Claim = { owner: Owner; tabId: number; generation: number; state: "reserved
   attachment: Promise<void>; active: Set<Promise<unknown>>; cancellations:Map<(error:Error)=>void,string|undefined>; routes: Map<string,object>; heldInputs: Map<string, HeldInput>;
   /** Opened for the session (a new tab, or a popup of one of its tabs) rather than an operator tab it took over. */
   created?: boolean;
+  /** Its session's connection ended without closing it: it closes at this timer unless a session claims it back. */
+  leaving?: ReturnType<typeof setTimeout>;
   /** The page shows a "Leave site?" (beforeunload) dialog. */
   leaveDialog?: boolean;
   /** The browser reported the debugger gone (tab closed, DevTools opened): detach is proven. */
   browserDetached?: boolean;
   /** Screenshots in flight, and the turn the next input waits for. */
   captures: Set<Promise<unknown>>; inputTurn: Promise<void>; heldTurns: number };
+/** What closing a session's own tab takes: `get` says whether a person has it in front. */
+export type ClosableTabs = { remove(tabId: number): Promise<void>; get?(tabId: number): Promise<{ active?: boolean }> };
 export type ClaimToken = Readonly<{ tabId: number; epoch: string; generation: number }>;
 const methods = new Set([
   "Page.enable", "Page.setLifecycleEventsEnabled", "Page.getFrameTree", "Page.navigate", "Page.captureScreenshot",
@@ -44,11 +48,15 @@ export class TabClaims {
   private readonly creationJobs=new Map<Promise<ClaimToken>,Owner>();
   private readonly closeLimitMs: number;
   private readonly inputHoldMs: number;
-  constructor(api: DebuggerApi, epoch: string, options: { closeLimitMs?: number; inputHoldMs?: number } = {}) {
+  private readonly tabs: ClosableTabs | undefined;
+  private readonly leaveAfterMs: number;
+  /** With `tabs`, a tab opened for a session whose connection ended is closed after `leaveAfterMs`. */
+  constructor(api: DebuggerApi, epoch: string, options: { closeLimitMs?: number; inputHoldMs?: number; tabs?: ClosableTabs; leaveAfterMs?: number } = {}) {
+    this.tabs = options.tabs; this.leaveAfterMs = options.leaveAfterMs ?? LEAVE_AFTER_MS;
     this.api = api; this.epoch = epoch; this.closeLimitMs = options.closeLimitMs ?? CLOSE_LIMIT_MS; this.inputHoldMs = options.inputHoldMs ?? INPUT_HOLD_MS;
   }
   bindPort(): Owner { const owner = Object.freeze({}); this.owners.add(owner); return owner; }
-  isClaimed(tabId:number):boolean{return this.claims.has(tabId)||this.closingCreatedTabs.has(tabId);}
+  isClaimed(tabId:number):boolean{const claim=this.claims.get(tabId);return claim!==undefined&&claim.leaving===undefined||this.closingCreatedTabs.has(tabId);}
   createTab(owner:Owner,tabs:{create(properties:{url:string;active:false}):Promise<{id?:number}>;remove(tabId:number):Promise<void>}):Promise<ClaimToken>{
     const operation=this.createOwnedTab(owner,tabs);this.creationJobs.set(operation,owner);
     void operation.finally(()=>this.creationJobs.delete(operation)).catch(()=>undefined);
@@ -95,6 +103,16 @@ export class TabClaims {
   async claim(owner: Owner, tabId: number): Promise<ClaimToken> {
     if (!this.accepting || !this.owners.has(owner)) throw new Error("connection_closed");
     if (!Number.isSafeInteger(tabId) || tabId <= 0) throw new Error("invalid_tab");
+    // A tab whose session lost its connection goes to the one that asks for it, still as a tab opened for a session.
+    const left = this.claims.get(tabId);
+    if (left?.leaving !== undefined) {
+      clearTimeout(left.leaving); delete left.leaving;
+      await this.revoke(left);
+      if (!this.accepting || !this.owners.has(owner)) throw new Error("connection_closed");
+      const token = await this.claim(owner, tabId);
+      const claim = this.claims.get(tabId); if (claim?.generation === token.generation) claim.created = true;
+      return token;
+    }
     if (this.claims.has(tabId)||this.closingCreatedTabs.has(tabId)) throw new Error("tab_owned");
     if (this.claims.size+this.creating+this.closingCreatedTabs.size >= 32) throw new Error("claim_capacity");
     const claim: Claim = { owner, tabId, generation: this.nextGeneration++, state: "reserved", attachment: Promise.resolve(), active: new Set(), cancellations:new Map(), routes: new Map(), heldInputs: new Map(), captures: new Set(), inputTurn: Promise.resolve(), heldTurns: 0 };
@@ -184,6 +202,8 @@ export class TabClaims {
     const claim = this.claims.get(tabId);
     if (!claim) return;
     claim.browserDetached = true;
+    // DevTools or the person took the tab: it is theirs now.
+    if (claim.leaving !== undefined) { clearTimeout(claim.leaving); this.claims.delete(tabId); return; }
     if (claim.created && this.detachedCreated.size < 32) this.detachedCreated.set(tabId, { owner: claim.owner, generation: claim.generation });
     // A pending revoke sees the proof and ends the claim itself.
     if (claim.state === "revoking") return;
@@ -194,7 +214,9 @@ export class TabClaims {
     claim.heldInputs.clear();this.claims.delete(tabId);
   }
   /** Releases a claim. With close, a tab opened for the session is also closed; an operator tab is only released. */
-  async release(owner: Owner, token: ClaimToken, close?: { remove(tabId: number): Promise<void> }): Promise<void> {
+  async release(owner: Owner, token: ClaimToken, close?: ClosableTabs, keepShown = false): Promise<void> {
+    // A person looking at the tab keeps it.
+    if (close && keepShown && await this.shown(token.tabId, close)) close = undefined;
     const detached = this.detachedCreated.get(token.tabId);
     if (detached && detached.owner === owner && detached.generation === token.generation && token.epoch === this.epoch
       && !this.claims.has(token.tabId)) {
@@ -210,7 +232,7 @@ export class TabClaims {
   /** Closes a tab opened for the session while still attached, so its "Leave site?" dialog is answered
    * (leave) instead of holding the tab open, and claimed, until a person answers it. A tab that does not
    * close in time is released open. */
-  private async closeAttached(claim: Claim, tabs: { remove(tabId: number): Promise<void> }): Promise<boolean> {
+  private async closeAttached(claim: Claim, tabs: ClosableTabs): Promise<boolean> {
     claim.state = "closing";
     this.endCommands(claim, "connection_lost");
     this.releaseHeldInputs(claim);
@@ -236,8 +258,29 @@ export class TabClaims {
   removed(tabId: number): void { this.detachedCreated.delete(tabId); }
   async disconnect(owner: Owner): Promise<void> {
     this.owners.delete(owner);
-    for (const [tabId, detached] of this.detachedCreated) if (detached.owner === owner) this.detachedCreated.delete(tabId);
+    const { tabs } = this;
+    for (const [tabId, detached] of this.detachedCreated) if (detached.owner === owner) {
+      this.detachedCreated.delete(tabId);
+      if (tabs && !this.claims.has(tabId)) void this.shown(tabId, tabs).then(shown => { if (!shown) return within(tabs.remove(tabId), this.closeLimitMs); }).catch(() => undefined);
+    }
+    // The session's process ended, or its connection broke and it may come back for its tab.
+    if (tabs && this.accepting) for (const claim of this.claims.values()) {
+      if (claim.owner !== owner || !claim.created || claim.state !== "attached") continue;
+      claim.owner = LEAVING;
+      this.endCommands(claim, "connection_lost"); this.releaseHeldInputs(claim);
+      claim.leaving = setTimeout(() => { void this.leave(claim, tabs).catch(() => undefined); }, this.leaveAfterMs);
+    }
     await this.releaseAll(owner);
+  }
+  private async leave(claim: Claim, tabs: ClosableTabs): Promise<void> {
+    if (this.claims.get(claim.tabId) !== claim || claim.leaving === undefined) return;
+    delete claim.leaving;
+    if (!await this.shown(claim.tabId, tabs) && await this.closeAttached(claim, tabs)) return;
+    await this.revoke(claim);
+  }
+  /** Whether the tab is the one shown in its window. Tabs opened for a session open behind, so a person went to it. */
+  private async shown(tabId: number, tabs: ClosableTabs): Promise<boolean> {
+    try { return (await within(Promise.resolve(tabs.get?.(tabId)), 1000))?.active === true; } catch { return false; }
   }
   /** Releases one connection's tabs and pending creations; other connections keep theirs. */
   async releaseAll(owner: Owner): Promise<void> {
@@ -247,6 +290,7 @@ export class TabClaims {
   }
   async quiesce(): Promise<void> {
     this.accepting = false;
+    for (const claim of this.claims.values()) if (claim.leaving !== undefined) { clearTimeout(claim.leaving); delete claim.leaving; }
     const results = await Promise.allSettled([
       ...[...this.creationJobs.keys()].map(job=>bounded(job.catch(()=>undefined))),
       ...[...this.claims.values()].map(claim=>this.revoke(claim)),
@@ -316,6 +360,9 @@ export class TabClaims {
 }
 // Inside the client's 10 s command limit, with room for the release that follows a tab that will not close.
 const CLOSE_LIMIT_MS = 4000;
+// Long enough for a session that lost its connection to come back, short of the 30 s after which Chrome may stop an idle worker.
+const LEAVE_AFTER_MS = 20_000;
+const LEAVING: Owner = Object.freeze({});
 const INPUT_HOLD_MS = 2000;
 const gatedInput = new Set(["Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText", "Input.dispatchDragEvent"]);
 async function within<T>(promise: Promise<T>, ms: number): Promise<T> {

@@ -95,6 +95,7 @@ export class SessionWatches {
     return { watchId, state: "ended", reason: watch.ended! };
   }
 
+  get open(): boolean { return [...this.watches.values()].some(watch => !watch.ended); }
   endAll(reason: EngineWatchEnd): void { for (const watch of this.watches.values()) this.end(watch, reason); }
 
   private watch(watchId: string): Watch {

@@ -1225,9 +1225,9 @@ export class PageExecutor implements EngineExecutor {
         incomplete = error;
         if (error instanceof EngineError && error.code === "timed_out") { probeMs *= 2; incomplete = undefined; }
       }
-      // Look again when the page changed, never more than half the time, and once a second for what it does not announce.
+      // A check that could not finish is asked again soon. One that did: look again when the page changed, never more than half the time, and once a second for what it does not announce.
       const gap = Math.min(500, Math.max(50, 2 * (performance.now() - checked)));
-      if (performance.now() < deadline) await this.pageChange(context, current, pulses, Math.min(deadline, checked + gap), deadline);
+      if (performance.now() < deadline) await this.pageChange(context, current, pulses, Math.min(deadline, checked + gap), incomplete ? Math.min(deadline, checked + Math.max(gap, 250)) : deadline);
       if (performance.now() >= deadline) {
         if (incomplete) throw incomplete;
         throw await this.unmet(context, page, waitFor, `Not there after ${((performance.now() - from) / 1000).toFixed(1)} s.`);
@@ -2395,6 +2395,22 @@ export class PageExecutor implements EngineExecutor {
     });
     while (this.captures.size > 32) this.captures.delete(this.captures.keys().next().value!);
     return observation;
+  }
+  /** The page the session is on, for opening it again. */
+  whereabouts(): { pageId: string; url?: string } | undefined {
+    try { const { pageId } = this.directory.stamp(), url = this.directory.inventory().find(item => item.pageId === pageId)?.url; return { pageId, ...(url ? { url } : {}) }; }
+    catch { return undefined; }
+  }
+  /** Whether a field on the page holds something typed that closing it would lose. False when the page cannot say. */
+  async unsaved(): Promise<boolean> {
+    const page = this.bindPage();
+    const answers = await Promise.all(this.directory.frames(page.pageId).slice(0, 16).map(async frame => {
+      const binding = this.directory.binding(frame, 1);
+      const reply = await this.connection.wire.send("Runtime.evaluate", { contextId: await this.readonlyWorlds.context(binding), returnByValue: true, silent: true,
+        expression: "[...document.querySelectorAll('input,textarea')].some(field=>!['hidden','submit','button','reset','image','checkbox','radio','search'].includes(field.type)&&field.value!==field.defaultValue&&field.value!=='')" }, this.directory.route(binding));
+      return object(reply.result).value === true;
+    }).map(answer => Promise.race([answer, new Promise<false>(resolve => { setTimeout(() => resolve(false), 2_000).unref?.(); })]).catch(() => false)));
+    return answers.includes(true);
   }
   async close(): Promise<void> {
     this.closed = true; this.unsubscribe?.(); this.live.close(); this.diagnostics.close(); this.requests.clear();

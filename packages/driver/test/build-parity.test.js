@@ -18,7 +18,7 @@ import { buildDriver } from "../../../scripts/build-driver.mjs";
 const TEMP_PREFIX = "newton-driver-build-parity-";
 const EXPECTED_FILES = [
   "ax-snapshot.d.ts", "ax-snapshot.js",
-  "command-context.d.ts", "command-context.js",
+  "capture-marks.d.ts", "capture-marks.js", "command-context.d.ts", "command-context.js",
   "command-store.d.ts", "command-store.js",
   "connection.d.ts", "connection.js",
   "control-reader.d.ts", "control-reader.js",
@@ -30,7 +30,7 @@ const EXPECTED_FILES = [
   "native-input.d.ts", "native-input.js",
   "native-sensitive-regions.d.ts", "native-sensitive-regions.js",
   "page-directory.d.ts", "page-directory.js",
-  "page-executor.d.ts", "page-executor.js",
+  "page-executor.d.ts", "page-executor.js", "page-pulse.d.ts", "page-pulse.js",
   "raster-mask.d.ts",
   "raster-mask.js",
   "readonly-world.d.ts", "readonly-world.js",

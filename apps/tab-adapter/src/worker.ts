@@ -19,7 +19,7 @@ declare const chrome: {
 };
 
 const epoch = crypto.randomUUID();
-const authority = new TabClaims(chrome.debugger, epoch);
+const authority = new TabClaims(chrome.debugger, epoch, { tabs: chrome.tabs });
 const updateBinding=new UpdateBinding(chrome.tabs,chrome.runtime.getURL('update.html'));
 const owners = new Map<string, object>();
 const ids = new Map<object, string>();
@@ -79,7 +79,7 @@ const receiveNative = (raw: unknown) => {
     void (async () => {
       if (request.method === "claim") return authority.claim(owner, Number(args.tabId));
       if (request.method === 'create_tab') return authority.createTab(owner,chrome.tabs);
-      if (request.method === "release") { await authority.release(owner, args.token as ClaimToken, args.close === true ? chrome.tabs : undefined); return {}; }
+      if (request.method === "release") { await authority.release(owner, args.token as ClaimToken, args.close === true ? chrome.tabs : undefined, args.keepShown === true); return {}; }
       if (request.method === "command") return authority.command(owner, args.token as ClaimToken, String(args.method), args.params as Record<string, unknown>, args.sessionId as string | undefined);
       // A connection quiesces only its own tabs; only a connection inside a proven update may quiesce or reload the adapter.
       if (request.method === "quiesce") { if (updaters.has(owner)) await authority.quiesce(); else await authority.releaseAll(owner); return { state: "quiescent" }; }

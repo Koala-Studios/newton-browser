@@ -17,6 +17,8 @@ export interface EngineConnection {
   readonly loginSites?: readonly string[];
   /** Private owned process only: the session's own folder where downloads are saved, removed with the session. */
   readonly downloadDirectory?: string;
+  /** Borrowed tab only: from now on, closing the connection leaves a tab open that a person has in front. */
+  leaveShownTabs?(): void;
   readonly wire: EngineWire;
   readonly rootTargetId: string;
   readonly epoch: string;

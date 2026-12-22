@@ -18,7 +18,7 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
   // Tabs Chrome detached the debugger from while they stayed open: closing the session still closes the ones it opened.
   const detachedClaims=new Map<number,Token>();
   const listeners=new Set<(event:Event)=>void|Promise<void>>(),queued:Event[]=[];
-  let closed=false;
+  let closed=false,keepShown=false;
   const emit=(event:Event)=>{
     if(listeners.size){for(const listener of listeners)void listener(event);}
     else if(queued.length<64)queued.push(event);else client.close();
@@ -88,13 +88,14 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
         return()=>{listeners.delete(listener);};
       },
     },
+    leaveShownTabs(){keepShown=true;},
     async close(){
       if(closed)return;closed=true;unsubscribe();listeners.clear();queued.length=0;
       try{
         if(client.signal.aborted)return;
         // An adapter before 0.7.36 refuses these, and the tab may have closed since: neither fails the stop.
-        const detached=Promise.allSettled([...detachedClaims.values()].map(token=>client.call('release',{token,close:true})));
-        const results=await Promise.allSettled([...claims.values()].map(token=>client.call('release',{token,close:true})));
+        const detached=Promise.allSettled([...detachedClaims.values()].map(token=>client.call('release',{token,close:true,keepShown})));
+        const results=await Promise.allSettled([...claims.values()].map(token=>client.call('release',{token,close:true,keepShown})));
         await detached;
         const failed=results.find(result=>result.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
       }finally{claims.clear();detachedClaims.clear();routes.clear();client.close();}

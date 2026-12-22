@@ -5,7 +5,7 @@ import { PageExecutor } from '../src/page-executor.ts';
 import { CommandContext } from '../src/command-context.ts';
 
 function setup(){
-  const executor=new PageExecutor({epoch:'test',claimGeneration:1,signal:new AbortController().signal});
+  const executor=new PageExecutor({epoch:'test',claimGeneration:1,signal:new AbortController().signal,wire:{send:async()=>({}),onEvent:()=>()=>{}}});
   executor.directory.registerRoute('route');executor.directory.addPage('page');
   executor.directory.navigate('page',{frameId:'frame',route:'route',loaderId:'old'});
   return executor;

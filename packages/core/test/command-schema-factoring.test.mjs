@@ -21,7 +21,7 @@ test('factored command schema keeps enclosing target and waitFor constraints wit
     if (Object.hasOwn(branch.properties, 'waitFor')) assert.deepEqual(branch.properties.waitFor, {});
   }
   assert.equal(action.properties.target.oneOf.length, 3);
-  assert.equal(action.properties.waitFor.allOf.length, 5);
+  assert.equal(action.properties.waitFor.allOf.length, 6);
   assert.equal(action.properties.waitFor.properties.target, action.properties.target, 'a wait names its element with the action target schema');
 });
 
@@ -58,6 +58,8 @@ test('valid and adversarial command corpus agrees with the strict runtime contra
     {commandId: 14, action: {kind: 'wait_for', target: refTarget, state: 'enabled'}},
     {commandId: 17, action: {kind: 'click', target: refTarget, waitFor: {target: refTarget, state: 'hidden'}}},
     {commandId: 21, action: {kind: 'wait_for', ms: 500}},
+    {commandId: 22, action: {kind: 'wait_for', state: 'settled', timeoutMs: 3000}},
+    {commandId: 23, action: {kind: 'wait_for', text: 'Import done', timeoutMs: 60000, keepWaiting: true}},
     {commandId: 22, action: {kind: 'click', target: refTarget, waitFor: {ms: 500}}},
     {commandId: 23, action: {kind: 'click_at', captureId: 'c1', x: 1, y: 2, clickCount: 2}},
     {commandId: 24, action: {kind: 'scroll', target: refTarget}},

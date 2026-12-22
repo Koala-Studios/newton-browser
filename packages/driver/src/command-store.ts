@@ -19,7 +19,8 @@ export class CommandStore {
   private highWater = 0;
   private readonly records = new Map<number, CommandRecord>();
   private readonly clock: EngineClock;
-  constructor(clock: EngineClock = engineClock) { this.clock = clock; }
+  /** `after` continues the numbering of a session whose browser was opened again. */
+  constructor(clock: EngineClock = engineClock, after = 0) { this.clock = clock; this.highWater = after; }
   get nextId(): number { return this.highWater + 1; }
   lookup(command: EngineCommand): CommandRecord | undefined {
     this.expire();

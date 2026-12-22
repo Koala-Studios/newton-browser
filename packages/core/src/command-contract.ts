@@ -1,6 +1,6 @@
 export const ENGINE_ERRORS = [
   "invalid_arguments", "command_id_conflict", "command_expired", "command_sequence_gap",
-  "queue_full", "session_closed", "session_quarantined", "cancelled", "timed_out",
+  "queue_full", "session_closed", "session_quarantined", "cancelled", "timed_out", "page_reopened",
   "not_found", "ambiguous", "search_incomplete", "stale_target", "target_moved", "target_covered", "target_not_editable",
   "sensitive_target", "evidence_unavailable", "input_failed", "read_failed",
   "navigation_failed", "connection_lost", "cleanup_uncertain", "unsupported_capability",
@@ -32,6 +32,7 @@ const ENGINE_ERROR_DETAILS: Readonly<Record<EngineErrorCode, string>> = Object.f
   session_quarantined: "The session could not confirm its cleanup and takes no more commands; start a new one.",
   cancelled: "The command was cancelled.",
   timed_out: "The command did not finish within its timeoutMs.",
+  page_reopened: "The page was opened again and is not as it was; observe it before acting.",
   not_found: "Nothing on the page matches the target; observe for current refs.",
   ambiguous: "The target matches more than one element; use a ref from observe or a narrower selector.",
   search_incomplete: "The page could not be searched completely: frames were still loading or did not answer. Retry once it settles.",

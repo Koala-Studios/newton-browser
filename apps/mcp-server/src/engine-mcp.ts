@@ -177,6 +177,10 @@ export async function handleEngineMcp(host: EngineHost, message: ModernMcpReques
     if (name === "browser.existing.setup") { exactObject(toolArguments, []); return response(wrap(await host.existingSetup())); }
     if (name === "browser.sessions.list") { exactObject(toolArguments, []); return response(wrap({ sessions: host.list() })); }
     const args = exactObject(toolArguments, name === "browser.act" ? ["sessionId", "command"] : name === "browser.command" ? ["sessionId", "commandId", "cancel"] : name === "browser.observe" ? ["sessionId", "pageId", "mode", "recordShape", "scope", "previousSnapshotId", "query", "maxBytes", "timeoutMs"] : name === "browser.document.read" ? ["sessionId", "pageId", "scope", "maxBytes", "timeoutMs"] : name === "browser.document.continue" ? ["sessionId", "pageId", "cursor", "maxBytes", "timeoutMs"] : name === "browser.screenshot" ? ["sessionId", "pageId", "maxBytes", "timeoutMs", "fullPage", "clip", "scale", "sensitiveZones"] : name === "browser.page.select" ? ["sessionId", "pageId"] : name === "browser.console" ? ["sessionId", "pageId", "level", "pattern", "limit", "clear"] : name === "browser.network" ? ["sessionId", "pageId", "urlPattern", "failedOnly", "requestId", "limit", "maxBytes"] : name === "browser.downloads" ? ["sessionId", "limit"] : name === "browser.watch" ? ["sessionId", "action", "watchId", "pageId", "scope", "until", "endAfterMs", "timeoutMs", "notify"] : ["sessionId"]);
+    const reopened = host.idleMs === undefined || name === "browser.session.stop" ? undefined : await host.ready(args.sessionId);
+    // Input meant for the page as it was must not land on one loaded anew: look first. Going somewhere needs no look.
+    if (reopened?.fresh && name === "browser.act" && !startsAnew(args.command)) throw new EngineError("page_reopened", undefined,
+      `${reopened.reason === "idle" ? "The page was closed after a long time without a call" : "The connection to the browser broke"} and was opened again at ${reopened.url?.slice(0, 256)}; what was typed there and earlier refs are gone. Nothing was pressed: observe, then act.`);
     const session = host.session(args.sessionId);
     if (name === "browser.act") {
       const command = parseEngineCommand(args.command);
@@ -251,6 +255,12 @@ export async function handleEngineMcp(host: EngineHost, message: ModernMcpReques
       : toolName === "browser.session.start" && error instanceof EngineError ? error.detail : undefined;
     return response({ ...wrap({ errorCode, ...(phase ? { phase } : {}), ...(issue ? { field: issue.field, expected: issue.expected } : {}), ...(detail ? { detail } : {}), ...(nextCommandId === undefined ? {} : { nextCommandId }) }), isError: true });
   }
+}
+
+/** Whether a command begins by going to an address, so it does not depend on the page it finds. */
+function startsAnew(command: unknown): boolean {
+  const action = (command as { action?: { kind?: unknown; steps?: { kind?: unknown }[] } } | undefined)?.action;
+  return (action?.kind === "sequence" ? action.steps?.[0]?.kind : action?.kind) === "navigate";
 }
 
 /** Adds the list of rewritten arguments to a tool result's JSON text, so the agent sees the exact form next time. */

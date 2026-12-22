@@ -49,6 +49,8 @@ export async function connectNative(advertisement:string,expectedInstanceId?:str
       if(expectedInstanceId!==undefined&&message.epoch!==expectedInstanceId){close(new Error('browser_instance_changed'));return;}
       greetingReceived=true;greeted(Object.freeze({epoch:message.epoch,digest:message.digest,protocolMajor:1,capabilities:Object.freeze([...message.capabilities])}));return;
     }
+    // Another caller needed this connection's place: coming straight back would only push out the next one.
+    if(message.type==='retired'){close(new Error('connection_retired'));return;}
     if(message.type==='event'){for(const listener of listeners)listener(message);return;}
     if(message.type!=='response'||!Number.isSafeInteger(message.id)||Number(message.id)<1){close(new Error('native_protocol_mismatch'));return;}
     const hasError=Object.hasOwn(message,'error'),hasResult=Object.hasOwn(message,'result');
