@@ -115,6 +115,9 @@ const DOCUMENT_WORK_CHARS = 262_144;
 const DOCUMENT_WORK_NODES = 50_000;
 const DOCUMENT_CACHE_BYTES = 512 * 1024;
 const DOCUMENT_TTL_MS = 300_000;
+/** An address as its page knows it: history keeps a highlight link's `:~:text=` part, the document drops it. */
+const pageAddress = (value: string): string => value.replace(/:~:.*$/u, "").replace(/#$/u, "");
+
 function object(value: unknown): RecordValue { return value && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : {}; }
 function string(value: unknown): string { return typeof value === "string" ? value : ""; }
 function array(value: unknown): RecordValue[] { return Array.isArray(value) ? value.map(object) : []; }
@@ -324,6 +327,8 @@ export class PageExecutor implements EngineExecutor {
   private readonly viewportFrames = new Map<string, Promise<void>>();
   private timezone: string | undefined;
   // Main-frame document navigations requested but not yet committed or stopped, per page.
+  /** The back or forward under way, and whether the page moved within its document to that entry. */
+  private historyMove: { pageId: string; url: string; arrived: boolean } | undefined;
   private readonly pendingNavigations = new Map<string, string>();
   /** Document loads started in any frame, and the last one, so a click can say it started one. */
   private navigationStarts = 0;
@@ -474,7 +479,7 @@ export class PageExecutor implements EngineExecutor {
           this.wakeConditions();
         } else if (event.method === 'Page.navigatedWithinDocument') {
           const pageId=this.routes.get(event.sessionId??'');
-          if(pageId){const page=this.directory.stamp(pageId);if(page.frameId===event.params.frameId)this.directory.describe(page,{url:string(event.params.url)});}
+          if(pageId){const page=this.directory.stamp(pageId);if(page.frameId===event.params.frameId){this.directory.describe(page,{url:string(event.params.url)});if(this.historyMove?.pageId===pageId&&this.historyMove.url===pageAddress(string(event.params.url)))this.historyMove.arrived=true;}}
           this.wakeConditions();
         } else if (event.method === "Target.targetDestroyed") {
           const pageId=string(event.params.targetId),reason=string(event.params.reason);
@@ -1044,15 +1049,14 @@ export class PageExecutor implements EngineExecutor {
     // after the required initial URL is loaded. It is not an operator page and
     // cannot be navigated to reliably through the attached page session.
     if (targetIndex === 0 && string(targetEntry.url) === "about:blank") return { state: "not_met", kind: "navigation" };
-    const beforeEntry = object(entries[current]);
-    const beforeGeneration = page.documentGeneration;
-    const crossDocument = documentUrl(string(beforeEntry.url)) !== documentUrl(string(targetEntry.url));
     const entryId = Number(targetEntry.id);
     if (!Number.isSafeInteger(entryId)) throw new EngineError("evidence_unavailable");
-    const result = await context.input(() => this.send(root, "Page.navigateToHistoryEntry", { entryId }));
-    if (result.errorText) throw new EngineError("navigation_failed");
-    await this.waitForHistoryIndex(context, page.pageId, targetIndex);
-    if (crossDocument) await this.waitForGeneration(context, page.pageId, beforeGeneration);
+    const move = this.historyMove = { pageId: page.pageId, url: pageAddress(string(targetEntry.url)), arrived: false };
+    try {
+      const result = await context.input(() => this.send(root, "Page.navigateToHistoryEntry", { entryId }));
+      if (result.errorText) throw new EngineError("navigation_failed");
+      await this.waitForHistoryIndex(context, page.pageId, targetIndex, () => move.arrived || this.directory.stamp(page.pageId).documentGeneration > before);
+    } finally { if (this.historyMove === move) this.historyMove = undefined; }
     return { state: "met", kind: "navigation" };
   }
 
@@ -1109,14 +1113,7 @@ export class PageExecutor implements EngineExecutor {
       await wheel;
       // Wheel acknowledgement precedes compositor scroll application. Observe the
       // actual offset transition; do not label an immediate unchanged sample a failure.
-      const deadline = Math.min(context.deadline, performance.now() + 250);
-      for (;;) {
-        const after = await offset();
-        if (before.x !== after.x || before.y !== after.y) return { state: "met", kind: "visible" };
-        if (performance.now() >= deadline) return { state: "unknown", kind: "visible" };
-        try { await this.waitForCondition(context, deadline, 16); }
-        catch (error) { if (!context.cancellation && error instanceof EngineError && error.code === "timed_out") return { state: "unknown", kind: "visible" }; throw error; }
-      }
+      return await this.scrolled(context, binding, before.visibility === "visible", async () => { const after = await offset(); return before.x !== after.x || before.y !== after.y; });
     } finally { if (objectId) void this.send(binding, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
   }
 
@@ -1146,14 +1143,23 @@ export class PageExecutor implements EngineExecutor {
       const frameShown = before.startsWith("hidden") ? this.observeViewportFrame(context, page.pageId) : Promise.resolve();
       void frameShown.catch(() => undefined);
       await wheel;
-      const deadline = Math.min(context.deadline, performance.now() + 250);
-      for (;;) {
-        if (await offsets() !== before) return { state: "met", kind: "visible" };
-        if (performance.now() >= deadline) return { state: "unknown", kind: "visible" };
-        try { await this.waitForCondition(context, deadline, 16); }
-        catch (error) { if (!context.cancellation && error instanceof EngineError && error.code === "timed_out") return { state: "unknown", kind: "visible" }; throw error; }
-      }
+      return await this.scrolled(context, binding, before.startsWith("visible"), async () => await offsets() !== before);
     } finally { void this.send(node, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
+  }
+  /** Whether a wheel moved anything. A busy page applies it with its next frame, so a page in view has not stayed put
+   * until it drew two frames after the wheel; a hidden one draws none and gets the short look only. */
+  private async scrolled(context: CommandContext, binding: NodeBinding, inView: boolean, moved: () => Promise<boolean>): Promise<EnginePostcondition> {
+    const started = performance.now(), last = Math.min(context.deadline, started + (inView ? SCROLL_DRAWN_MS : SCROLL_LOOK_MS));
+    let drawn = !inView;
+    if (inView) void context.read(() => this.send(binding, "Runtime.evaluate", { expression: "new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(1))))", awaitPromise: true, returnByValue: true, silent: true }))
+      .then(() => { drawn = true; this.wakeConditions(); }, () => undefined);
+    for (;;) {
+      const final = drawn && performance.now() - started >= SCROLL_LOOK_MS;
+      if (await moved()) return { state: "met", kind: "visible" };
+      if (final || performance.now() >= last) return { state: "unknown", kind: "visible" };
+      try { await this.waitForCondition(context, last, 16); }
+      catch (error) { if (context.cancellation || !(error instanceof EngineError) || error.code !== "timed_out") throw error; }
+    }
   }
   private async observeViewportFrame(context: CommandContext, pageId: string): Promise<void> {
     const pending = this.viewportFrames.get(pageId);
@@ -1639,7 +1645,8 @@ export class PageExecutor implements EngineExecutor {
     for (const origin of absent) { originsLeftOut.push(origin.origin); if (array(object(origin.indexedDb).dbs).length) partial = true; }
     await this.front(page);
     // Open where the person ended (an app's sign-in route shows its form even when signed in), else reload.
-    if (state.url) await this.connection.wire.send("Page.navigate", { url: state.url }, rootRoute());
+    // Waited for: a read sent meanwhile would land between the two documents and come back empty.
+    if (state.url) await open(state.url);
     else await this.connection.wire.send("Page.reload", {}, rootRoute());
     const indexedDb: SignInAdoption["indexedDb"] = unsupported === state.origins.length && state.origins.length > 0 ? "unsupported"
       : partial || unsupported || copied < databases ? "partial" : "copied";
@@ -3070,9 +3077,12 @@ export class PageExecutor implements EngineExecutor {
       await this.waitForCondition(context, context.deadline);
     }
   }
-  private async waitForHistoryIndex(context: CommandContext, pageId: string, targetIndex: number): Promise<void> {
+  /** The history index alone is no proof: Chromium already names an entry there while its page is still on the way, and
+   * another move sent then is lost. `arrived` is the page's own word: it moved within its document or got a new one. */
+  private async waitForHistoryIndex(context: CommandContext, pageId: string, targetIndex: number, arrived: () => boolean): Promise<void> {
     for (;;) {
       context.checkpoint();
+      if (!arrived()) { await this.waitForCondition(context, context.deadline); continue; }
       const current = this.directory.stamp(pageId);
       const root = this.directory.binding(current, 1);
       const route = this.directory.route(root);
@@ -3156,6 +3166,8 @@ function urlMatches(url: string, pattern: string): boolean {
 const WAIT_PROBE_MS = 2_000;
 /** How long a page stands still, loaded and with nothing in progress, before a wait for something on it ends. */
 const STILL_MS = 5_000;
+/** How long a wheel that moved nothing is watched, and how long at most for a page that has yet to draw. */
+const SCROLL_LOOK_MS = 250, SCROLL_DRAWN_MS = 2_000;
 /** How long nothing changes on a settled page, and how long a wait for that lasts by default. */
 const SETTLED_MS = 500, SETTLE_WAIT_MS = 8_000;
 /** A wait looks at the page this often when the page announces nothing (a closed shadow root, a style rule). */
@@ -3188,15 +3200,6 @@ function sameCaptureSpatial(left: CaptureSpatialState, right: CaptureSpatialStat
     && left.pageX === right.pageX && left.pageY === right.pageY && left.scale === right.scale && left.deviceScaleFactor === right.deviceScaleFactor;
 }
 
-function documentUrl(value: string): string {
-  try {
-    const url = new URL(value);
-    url.hash = "";
-    return url.toString();
-  } catch {
-    return value.split("#", 1)[0] ?? value;
-  }
-}
 
 /** Read-only and bounded: scans at most 4000 elements and returns element/label pairs, never page data beyond labels. */
 const PAGE_EXTRAS_SCRIPT = `(() => {

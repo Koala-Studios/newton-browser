@@ -7,6 +7,25 @@ a receiver with more than 16 half-arrived messages closes the link. Messages are
 receiver takes 96, so a new client also works with an older host. In one month of one operator's sessions 105 of 543 ended
 by themselves (this and other causes). Test: native-parallel-messages.
 
+## Back said it was done before the page moved — 2026-12-22 (fixed in 0.8.0)
+
+A release round on a loaded machine failed frame-selector-scope: `forward` ran out its second. It was no slow test.
+Chromium's history index names the entry it is heading for, so `back` within a document reported success while the page
+was still at the old address, and a `forward` sent then was lost: 19 of 240 on 0.7.50 and on 0.8.0 alike. Both now wait
+for the page's own word, a move within its document or a new document. Test: history-commits.
+
+## A scroll that happened was reported as unknown — 2026-12-22 (fixed in 0.8.0)
+
+Found by repeating the same test: 2 to 7 in 100 on a loaded machine. The check looked for 250 ms, whether or not the page
+had drawn since the wheel. A page in view now counts as not moved only once it drew two frames after it. Test:
+history-commits.
+
+## A read right after a session came back was empty — 2026-12-22 (fixed in 0.8.0, never released)
+
+A session that opens its page again puts its sign-in back and loads the page once more. The answer did not wait for that
+second load, so a read could land between the documents: `stale_target`, 1 in 30 on a loaded machine. Test:
+session-comes-back.
+
 ## Waits on a busy admin always ran out — 2026-12-22 (found and fixed while building 0.8.0)
 
 The first event-driven waits counted a request as loading until Chromium said it finished. Three kinds never did: an

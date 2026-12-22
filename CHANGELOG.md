@@ -39,6 +39,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Reading a heavy page could close the link to the operator's browser and end the session: many large answers at once
   mixed on the way. Test: native-parallel-messages.
+- `back` and `forward` within a page answer when the page has moved. On a busy page they answered early, and the next one
+  could be lost. Test: history-commits.
+- A scroll on a busy page no longer answers `unknown` before the page had drawn it. Test: history-commits.
 
 ## [0.7.50] - 2026-12-22
 
