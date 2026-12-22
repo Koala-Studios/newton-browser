@@ -9,13 +9,14 @@ const isObject = (value: unknown): value is Value => !!value && typeof value ===
 const ACTION_KINDS = new Set(["fill", "type", "clear", "edit", "click", "check", "uncheck", "hover", "drag", "click_at", "move", "select", "press", "scroll", "navigate", "back", "forward",
   "reload", "wait_for", "dialog_accept", "dialog_dismiss", "resize", "set_files", "sequence"]);
 const WAIT_STATES = new Set<string>(ENGINE_WAIT_STATES);
-const WAIT_FIELDS = ["target", "state", "url", "title", "text", "value", "timeoutMs"] as string[];
+const WAIT_FIELDS = ["target", "state", "url", "title", "text", "value", "timeoutMs", "ms"] as string[];
 const COMMAND_FIELDS = ["commandId", "pageId", "action", "timeoutMs", "observe", "maxBytes", "afterPrevious"] as const;
 const REF = /^e\d{1,9}$/u;
 /** Actions whose own `waitFor` waits after them; any other action followed by a wait becomes a sequence. */
 const WAITING_KINDS = new Set(["click", "hover", "drag", "click_at", "move"]);
 const MAX_STEPS = 32;
 const MIN_OUTPUT_BYTES = 2048;
+const MAX_TIMEOUT_MS = 120_000;
 const DRAG_KINDS = new Set(["drag_and_drop", "dragAndDrop", "drag_drop", "drag_to"]);
 const MAX_NOTES = 8;
 /** Other tools' names for the same action. */
@@ -24,7 +25,8 @@ const KIND_ALIASES: Readonly<Record<string, string>> = {
   tap: "click", left_click: "click", input: "fill", set_value: "fill", type_text: "type", insert_text: "type", select_option: "select", choose: "select",
   key: "press", press_key: "press", keypress: "press", key_press: "press", upload: "set_files", upload_file: "set_files", upload_files: "set_files", set_input_files: "set_files",
   wait: "wait_for", waitfor: "wait_for", wait_until: "wait_for", scroll_by: "scroll", set_viewport: "resize", accept_dialog: "dialog_accept", dismiss_dialog: "dialog_dismiss",
-  batch: "sequence", steps: "sequence", actions: "sequence", tick: "check", untick: "uncheck",
+  batch: "sequence", steps: "sequence", actions: "sequence", tick: "check", untick: "uncheck", sleep: "wait_for", pause: "wait_for",
+  scroll_into_view: "scroll", scroll_into_view_if_needed: "scroll", scroll_to: "scroll", scroll_to_element: "scroll",
 };
 /** Names that also say which button or how many clicks. */
 const CLICK_ALIASES: Readonly<Record<string, Value>> = { double_click: { clickCount: 2 }, doubleclick: { clickCount: 2 }, dblclick: { clickCount: 2 }, triple_click: { clickCount: 3 },
@@ -71,6 +73,12 @@ function normalizeAct(args: Value, note: (text: string) => void): void {
     note("command fields → command");
   }
   if (!isObject(args.command)) return;
+  // A sequence's steps written on the command itself.
+  if (args.command.action === undefined && Array.isArray(args.command.steps)) { args.command.action = { kind: "sequence", steps: args.command.steps }; delete args.command.steps; note("command.steps → a sequence"); }
+  // The action, or its whole object, sent as JSON text.
+  if (typeof args.command.action === "string" && /^\s*[[{]/u.test(args.command.action)) {
+    try { const parsed: unknown = JSON.parse(args.command.action); if (parsed && typeof parsed === "object") { args.command.action = parsed; note("action JSON text → an object"); } } catch { /* the strict check refuses it */ }
+  }
   if (Array.isArray(args.command.action)) { args.command.action = { kind: "sequence", steps: args.command.action }; note("action list → sequence"); }
   else if (typeof args.command.action === "string" && ["back", "forward", "reload"].includes(knownKind(args.command.action) ?? "")) {
     args.command.action = { kind: args.command.action }; note("action string → { kind }");
@@ -83,6 +91,9 @@ function normalizeAct(args: Value, note: (text: string) => void): void {
     note(`${key} → command.${key}`);
   }
   for (const key of ["commandId", "timeoutMs", "maxBytes"]) numeric(command, key, `command.${key}`, note);
+  // What comes back, by another tool's name for it.
+  const back = typeof command.observe === "string" ? { interactive: "local", controls: "local", image: "screenshot", picture: "screenshot", off: "none" }[command.observe] : command.observe === false ? "none" : undefined;
+  if (back) { note(`command.observe ${JSON.stringify(command.observe)} → "${back}"`); command.observe = back; }
   if (!isObject(command.action)) return;
   // A wait written on the command means the same as one on its action.
   if (isObject(command.waitFor) && command.action.waitFor === undefined) {
@@ -150,6 +161,7 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
     for (const key of ["actions", "commands"]) if (action.steps === undefined && Array.isArray(action[key])) { action.steps = action[key]; delete action[key]; note(`${path}.${key} → ${path}.steps`); }
     return;
   }
+  pointClick(action, path, note);
   if (typeof action.kind === "string" && TARGET_KINDS.has(action.kind) && action.target === undefined && action.at === undefined) flatTarget(action, path, note);
   if (action.kind === "navigate" && action.url === undefined && typeof action.value === "string") { action.url = action.value; delete action.value; note(`${path}.value → ${path}.url`); }
   if (action.kind === "scroll") normalizeScroll(action, path, note);
@@ -191,7 +203,12 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
     action.value = action.text; delete action.text;
     note(`${path}.text → ${path}.value`);
   }
+  // Typing with no field named goes to whatever has the focus, as keys do.
+  if (action.kind === "type" && action.target === undefined && typeof action.value === "string") {
+    action.kind = "press"; action.text = action.value; delete action.value; note(`${path} type without a target → press text into the focused field`);
+  }
   if (action.kind === "select") {
+    for (const key of ["values", "options"]) if (action.value === undefined && Array.isArray(action[key]) && (action[key] as unknown[]).length === 1) { action.value = (action[key] as unknown[])[0]; delete action[key]; note(`${path}.${key} → ${path}.value`); }
     if (action.value === undefined && typeof action.option === "string") { action.value = action.option; delete action.option; note(`${path}.option → ${path}.value`); }
     if (action.value === undefined && typeof action.label === "string") { action.value = action.label; delete action.label; note(`${path}.label → ${path}.value`); }
     if (isObject(action.value)) {
@@ -204,6 +221,8 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
     if (action.timeoutMs === undefined && typeof action.timeout === "number") { action.timeoutMs = action.timeout; delete action.timeout; note(`${path}.timeout → ${path}.timeoutMs`); }
     // The condition is written on the wait itself. A nested waitFor, or a flat ref/selector/role, is lifted
     // and cleaned like any waitFor; a field given in both places is left for the strict check to refuse.
+    if (isObject(action.condition) && action.waitFor === undefined) { action.waitFor = action.condition; delete action.condition; note(`${path}.condition → ${path}`); }
+    pause(action, path, note);
     const nested = isObject(action.waitFor) ? action.waitFor : {};
     const condition: Value = { ...nested };
     let conflict = false;
@@ -227,7 +246,31 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
   if (isObject(action.waitFor)) normalizeWaitFor(action.waitFor, `${path}.waitFor`, note);
 }
 
+/** A wait given only as a length of time. */
+function pause(wait: Value, path: string, note: (text: string) => void): void {
+  for (const [key, unit] of [["milliseconds", 1], ["duration", 1], ["time", 1], ["seconds", 1000]] as const) {
+    if (wait.ms === undefined && typeof wait[key] === "number") { wait.ms = Math.round(wait[key] as number * unit); delete wait[key]; note(`${path}.${key} → ${path}.ms`); }
+  }
+  const only = Object.keys(wait).filter(key => key !== "kind");
+  if (only.length === 1 && ["timeoutMs", "timeout"].includes(only[0]!)) { wait.ms = wait[only[0]!]; delete wait[only[0]!]; note(`${path}.${only[0]} with no condition → ${path}.ms`); }
+}
+
+/** A click on a point, written as a click with `at`, with the point as its target, or with x and y on it. */
+function pointClick(action: Value, path: string, note: (text: string) => void): void {
+  if (action.kind !== "click" && action.kind !== "hover") return;
+  const target = isObject(action.target) && action.target.ref === undefined && action.target.selector === undefined && action.target.role === undefined ? action.target : undefined;
+  const point = isObject(action.at) && action.target === undefined ? action.at : target && typeof target.x === "number" ? target
+    : action.target === undefined && action.ref === undefined && action.selector === undefined && action.role === undefined && action.element === undefined ? action : undefined;
+  if (!point || typeof point.x !== "number" || typeof point.y !== "number") return;
+  if (action.button !== undefined && action.button !== "left") return;
+  const { captureId, x, y } = point, given = action.kind;
+  delete action.at; delete action.target; delete action.button;
+  Object.assign(action, { kind: given === "click" ? "click_at" : "move", ...(captureId === undefined ? {} : { captureId }), x, y });
+  note(`${path} ${given} on a point → ${action.kind}`);
+}
+
 function normalizeWaitFor(waitFor: Value, path: string, note: (text: string) => void): void {
+  pause(waitFor, path, note);
   if (waitFor.timeoutMs === undefined && typeof waitFor.timeout === "number") { waitFor.timeoutMs = waitFor.timeout; delete waitFor.timeout; note(`${path}.timeout → ${path}.timeoutMs`); }
   // `kind` used for the state (`{ kind: "visible", target }`), or for a target written flat (`{ kind: "ref", ref }`).
   if (typeof waitFor.kind === "string") {
@@ -252,7 +295,13 @@ function normalizeWaitFor(waitFor: Value, path: string, note: (text: string) => 
       note(`${path}.${used.join("+")} → ${path}.target`);
     }
   }
+  // A role alone: any element with it.
+  if (waitFor.target === undefined && typeof waitFor.role === "string" && waitFor.name === undefined && waitFor.text === undefined) {
+    waitFor.target = { role: waitFor.role }; delete waitFor.role;
+  }
   if (waitFor.target !== undefined) waitFor.target = normalizeTarget(waitFor.target, `${path}.target`, note);
+  // Text counts once it shows, which is what these states ask.
+  if (waitFor.target === undefined && waitFor.text !== undefined && (waitFor.state === "visible" || waitFor.state === "attached")) { note(`${path}.state "${waitFor.state}" dropped: a text wait is for text that shows`); delete waitFor.state; }
   numeric(waitFor, "timeoutMs", `${path}.timeoutMs`, note);
 }
 
@@ -296,6 +345,17 @@ function normalizeTarget(target: unknown, path: string, note: (text: string) => 
   if (target.kind === "ref" && typeof target.ref === "string" && /^\[e\d{1,9}\]$/u.test(target.ref)) { note(`${path}.ref "${target.ref}" → "${target.ref.slice(1, -1)}"`); return { ...target, ref: target.ref.slice(1, -1) }; }
   if (target.kind === "role" || target.kind === "css") { const kind = target.kind === "css" ? "selector" : "semantic"; note(`${path}.kind "${target.kind}" → "${kind}"`); target.kind = kind; }
   if (target.css !== undefined && target.selector === undefined && (target.kind === undefined || target.kind === "selector")) { target.selector = target.css; delete target.css; note(`${path}.css → ${path}.selector`); }
+  // Named by the text it shows, with or without its role.
+  if ((target.kind === undefined || target.kind === "text" || target.kind === "semantic") && typeof target.text === "string" && target.name === undefined && target.ref === undefined && target.selector === undefined) {
+    const role = typeof target.role === "string" ? target.role : "control";
+    note(`${path}.text → a ${role} with that text`);
+    return { kind: "semantic", role, name: target.text, exact: target.exact === true };
+  }
+  if ((target.kind === undefined || target.kind === "semantic") && typeof target.role === "string" && target.name === undefined && target.ref === undefined && target.selector === undefined) {
+    note(`${path} role alone → any ${target.role}`);
+    return { kind: "semantic", role: target.role, name: "", exact: false };
+  }
+  if (target.kind === "semantic" && target.role === undefined && typeof target.name === "string") { note(`${path} name alone → any control with that name`); return { ...target, role: "control" }; }
   if (target.kind !== undefined) return target;
   const ways = [target.ref !== undefined ? "ref" : "", target.selector !== undefined ? "selector" : "", target.role !== undefined && target.name !== undefined ? "semantic" : ""].filter(Boolean);
   if (ways.length !== 1) return target;
@@ -305,6 +365,7 @@ function normalizeTarget(target: unknown, path: string, note: (text: string) => 
 
 function numeric(value: Value, key: string, path: string, note: (text: string) => void): void {
   if (typeof value[key] === "string" && /^\d{1,15}$/u.test(value[key] as string)) { value[key] = Number(value[key]); note(`${path} "${value[key]}" → number`); }
+  if (key === "timeoutMs" && typeof value[key] === "number" && (value[key] as number) > MAX_TIMEOUT_MS) { note(`${path} ${value[key]} → ${MAX_TIMEOUT_MS}, the longest`); value[key] = MAX_TIMEOUT_MS; }
   // An output budget below the smallest one only asks for less room than every result needs.
   if (key === "maxBytes" && typeof value[key] === "number" && Number.isInteger(value[key]) && (value[key] as number) > 0 && (value[key] as number) < MIN_OUTPUT_BYTES) {
     note(`${path} ${value[key]} → ${MIN_OUTPUT_BYTES}`); value[key] = MIN_OUTPUT_BYTES;

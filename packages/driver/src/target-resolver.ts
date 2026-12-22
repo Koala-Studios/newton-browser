@@ -1,4 +1,4 @@
-import { EngineError, nameMatches, readableName, rolesFor, type EnginePageStamp, type EngineTarget } from "@newton-browser/core";
+import { EngineError, nameKey, nameMatches, readableName, rolesFor, type EnginePageStamp, type EngineTarget } from "@newton-browser/core";
 import type { CommandContext } from "./command-context.ts";
 import { type NodeBinding } from "./page-directory.ts";
 import { releaseRoleQueries, walkAXTree } from "./ax-snapshot.ts";
@@ -97,6 +97,26 @@ const withheld = <T,>(reply: Promise<T>): Promise<T> => {
   void reply.catch(() => undefined);
   return Promise.race([reply, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new EngineError("search_incomplete")), AX_QUERY_MS); })]).finally(() => clearTimeout(timer));
 };
+/** The control roles this document can hold, by its tags and role attributes, open shadow roots included; null when the DOM
+ * cannot say (a custom element may set its role in script or hide a closed root, media and date fields draw their own). */
+const ROLES_PRESENT = `function(){
+  const found = new Set(), text = ['textbox', 'searchbox', 'combobox'];
+  const inputs = { checkbox: ['checkbox', 'switch'], radio: ['radio'], range: ['slider'], number: ['spinbutton', 'combobox'], button: ['button'], submit: ['button'], reset: ['button'], image: ['button'], file: ['button'], color: ['button'], hidden: [] };
+  const tags = { a: ['link'], area: ['link'], button: ['button', 'combobox'], textarea: text, select: ['combobox'], option: ['option'], summary: ['DisclosureTriangle', 'button'] };
+  const walk = root => {
+    for (const el of root.querySelectorAll('*')) {
+      const tag = el.localName;
+      if (tag.includes('-') || tag === 'video' || tag === 'audio' || tag === 'input' && ['date', 'time', 'month', 'week', 'datetime-local'].includes(el.type)) return false;
+      for (const role of tag === 'input' ? inputs[el.type] || text : Object.hasOwn(tags, tag) ? tags[tag] : []) found.add(role);
+      const given = el.getAttribute('role');
+      if (given) for (const role of given.toLowerCase().split(/\\s+/)) found.add(role);
+      if (el.hasAttribute('contenteditable')) for (const role of text) found.add(role);
+      if (el.shadowRoot && !walk(el.shadowRoot)) return false;
+    }
+    return true;
+  };
+  return walk(this) ? [...found] : null;
+}`;
 /** A read that failed because its frame was replaced or left: Chromium's own protocol error, or the directory's. */
 export function frameLeft(error: unknown): boolean {
   return !(error instanceof EngineError) || error.code === "search_incomplete" || error.code === "stale_target";
@@ -112,10 +132,11 @@ function listed(nodes: readonly SemanticNode[]): string {
 }
 /** Why a semantic target found nothing: what has the role, and whether part of a name matches. */
 function missingDetail(nodes: readonly SemanticNode[], target: Extract<EngineTarget, { kind: "semantic" }>, roles: readonly string[]): string {
-  const wanted = `${roles.join(" or ")} ${target.exact ? "named" : "whose name contains"} ${quoted(readableName(target.name))}`;
-  if (!nodes.length) return `Nothing on the page has role ${roles.join(" or ")}, so no ${wanted}. Observe for the roles it has.`;
+  const kind = target.role === "control" ? "control" : roles.join(" or ");
+  const wanted = `${kind} ${!target.name ? "without a name" : target.exact ? "named" : "whose name contains"} ${target.name ? quoted(readableName(target.name)) : ""}`.trimEnd();
+  if (!nodes.length) return target.role === "control" ? "The page has no control to act on yet." : `Nothing on the page has role ${kind}, so no ${wanted}. Observe for the roles it has.`;
   const partial = target.exact ? nodes.filter(node => nameMatches(node.name, target.name, false)) : [];
-  return `No ${wanted}. ${nodes.length} with that role: ${listed(nodes)}.${partial.length ? ` ${partial.length} contain it: pass exact false to match part of a name.` : ""}`;
+  return `No ${wanted}. ${nodes.length} ${target.role === "control" ? "controls" : "with that role"}: ${listed(nodes)}.${partial.length ? ` ${partial.length} contain it: pass exact false to match part of a name.` : ""}`;
 }
 export type TargetResolverFacts = Readonly<{
   sensitive: boolean;
@@ -218,14 +239,17 @@ export class TargetResolver {
   private async semantic(context: CommandContext, page: EnginePageStamp, target: Extract<EngineTarget, { kind: "semantic" }>, firstOfMany: { count: number; candidates?: NodeBinding[] } | undefined, loading: string | undefined, leaveOut: boolean): Promise<NodeBinding> {
     // A role also finds its ARIA subclass roles; observe lists <summary> (Chromium's internal DisclosureTriangle) as a button.
     const roles = rolesFor(target.role);
-    const axRoles = target.role === "button" ? [...roles, "DisclosureTriangle"] : roles;
-    if (target.exact) {
+    const axRoles = target.role === "button" || target.role === "control" ? [...roles, "DisclosureTriangle"] : roles;
+    // Any control: always as written first, which is one small reply; the nodes of a long page do not fit in one.
+    if ((target.exact || target.role === "control") && target.name) {
       const written = await this.search(context, page, axRoles, target.name, firstOfMany !== undefined || leaveOut);
       const found = written.nodes.filter(node => node.name === target.name);
       if (found.length) return this.choose(found, target, firstOfMany);
     }
     const all = await this.search(context, page, axRoles, undefined, firstOfMany !== undefined || leaveOut);
-    const found = all.nodes.filter(node => nameMatches(node.name, target.name, target.exact));
+    // Any control named by part of its text: the one that reads exactly so comes before those that contain it.
+    const whole = target.role === "control" && !target.exact ? all.nodes.filter(node => nameKey(node.name).toLocaleLowerCase() === nameKey(target.name).toLocaleLowerCase()) : [];
+    const found = whole.length ? whole : all.nodes.filter(node => nameMatches(node.name, target.name, target.exact));
     if (found.length) return this.choose(found, target, firstOfMany);
     const incomplete = [loading, all.incomplete].filter(Boolean).join(" ");
     throw new EngineError(incomplete ? "search_incomplete" : "not_found", undefined, `${incomplete ? `${incomplete} ` : ""}${missingDetail(all.nodes, target, roles)}`);
@@ -251,13 +275,14 @@ export class TargetResolver {
         incomplete ??= unanswered; continue;
       }
       for (const result of results ?? []) for (const node of array(result.nodes)) {
+        if (!axRoles.includes(String(object(node.role).value))) continue;
         if (++visited > 20_000) {
           const reason = `More than 20000 elements have role ${axRoles[0]}.`;
           if (!read) throw new EngineError("search_incomplete", undefined, `${reason} Act on a ref from observe, or use a selector.`);
           return { nodes, incomplete: incomplete ?? reason };
         }
         const backendNodeId = Number(node.backendDOMNodeId);
-        if (node.ignored || !axRoles.includes(String(object(node.role).value)) || !Number.isSafeInteger(backendNodeId) || backendNodeId <= 0) continue;
+        if (node.ignored || !Number.isSafeInteger(backendNodeId) || backendNodeId <= 0) continue;
         nodes.push({ binding: this.directory.binding(frame, backendNodeId), name: string(object(node.name).value) });
       }
     }
@@ -273,9 +298,19 @@ export class TargetResolver {
     // Chromium filters inside the renderer; unrelated article text and its
     // inline layout fragments never become a giant protocol response.
     const send = (method: string, params: RecordValue) => context.read(() => this.sendBinding(base, method, params));
-    const replies = axRoles.map(role => withheld(send("Accessibility.queryAXTree", { nodeId, role, ...(accessibleName === undefined ? {} : { accessibleName }) })));
-    releaseRoleQueries(send, { nodeId });
-    try { return { results: await Promise.all(replies) }; }
+    // Many roles with one name take one query, filtered here. Each query walks the frame's whole tree, so on a long page
+    // the many without a name go a few at a time: together they would share, and spend, one bound.
+    const present = axRoles.length > 4 && accessibleName === undefined ? await this.rolesPresent(send, nodeId) : undefined;
+    const queries = axRoles.length > 4 && accessibleName !== undefined ? [{ accessibleName }] : axRoles.filter(role => !present || present.has(role)).map(role => ({ role, ...(accessibleName === undefined ? {} : { accessibleName }) }));
+    try {
+      const results: RecordValue[] = [];
+      for (let index = 0; index < queries.length; index += 4) {
+        const replies = queries.slice(index, index + 4).map(query => withheld(send("Accessibility.queryAXTree", { nodeId, ...query })));
+        releaseRoleQueries(send, { nodeId });
+        results.push(...await Promise.all(replies));
+      }
+      return { results };
+    }
     catch (error) {
       if (!(error instanceof EngineError) || error.code !== "search_incomplete" || error.detail) throw error;
     }
@@ -285,6 +320,15 @@ export class TargetResolver {
     const tree = await walkAXTree(send, frame.frameId);
     if (!tree) return { unanswered: `${this.owner(frame) !== undefined ? "An embedded frame" : "The page"} did not answer the accessibility search within ${AX_QUERY_MS / 1000} s.` };
     return { results: [{ nodes: tree.filter(node => axRoles.includes(string(object(node.role).value))) }] };
+  }
+  /** Roles worth asking Chromium for, or undefined for all of them: each it is asked for walks the whole page. */
+  private async rolesPresent(send: (method: string, params: RecordValue) => Promise<RecordValue>, nodeId: number): Promise<Set<string> | undefined> {
+    const objectId = string(object((await send("DOM.resolveNode", { nodeId })).object).objectId);
+    if (!objectId) return undefined;
+    try {
+      const found = object((await send("Runtime.callFunctionOn", { objectId, returnByValue: true, silent: true, functionDeclaration: ROLES_PRESENT })).result).value;
+      return Array.isArray(found) ? new Set(found.map(String)) : undefined;
+    } finally { void send("Runtime.releaseObject", { objectId }).catch(() => undefined); }
   }
   /** Whether the frame's owner shows (checkVisibility: no hidden visibility, display or content-visibility on its path). */
   private async shown(context: CommandContext, frame: EnginePageStamp): Promise<boolean> {

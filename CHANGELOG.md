@@ -7,6 +7,27 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.50] - 2026-12-22
+
+### Added
+
+- A target can be a control by its text alone (`{ text: "Details" }`, role `control`): any button, link, field or option,
+  the one that reads exactly so before those that contain it, refused when several match. A role alone, or an empty name,
+  finds the only element with that role. Test: plain-commands.
+- `click_at` takes `clickCount`, so a double or triple click works on a point. A repeat lands only in the document that
+  took the first click. Test: plain-commands.
+- `scroll` with a target and no distance brings it into view (`scroll_into_view` means the same). Test: plain-commands.
+- `wait_for` takes `ms` alone: a pause of that length, for a page that shows nothing to wait on. Test: plain-commands.
+
+### Changed
+
+- Commands that agents sent and had refused now run as the one thing they mean: text with state `visible`, a wait given
+  as `condition`, `ms`, `seconds` or only a timeout, an action sent as JSON text, `steps` on the command, `type` with no
+  target (the focused field), a point in `at` or in the target, `values` with one option, a timeout past the maximum.
+  Of 108 refused commands in past sessions 0.7.49 ran 22 and this runs 78; of 20,269 commands none that ran before is
+  refused or changed. A point still has to name its screenshot. Test: argument-normalization.
+- Opening a `file:`, `about:` or `javascript:` address says that only http and https pages open.
+
 ## [0.7.49] - 2026-12-22
 
 ### Added

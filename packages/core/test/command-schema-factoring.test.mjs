@@ -21,7 +21,7 @@ test('factored command schema keeps enclosing target and waitFor constraints wit
     if (Object.hasOwn(branch.properties, 'waitFor')) assert.deepEqual(branch.properties.waitFor, {});
   }
   assert.equal(action.properties.target.oneOf.length, 3);
-  assert.equal(action.properties.waitFor.allOf.length, 4);
+  assert.equal(action.properties.waitFor.allOf.length, 5);
   assert.equal(action.properties.waitFor.properties.target, action.properties.target, 'a wait names its element with the action target schema');
 });
 
@@ -57,10 +57,20 @@ test('valid and adversarial command corpus agrees with the strict runtime contra
     {commandId: 4, action: {kind: 'wait_for', value: 'ready', state: 'value', target: {kind: 'selector', selector: '#status'}}},
     {commandId: 14, action: {kind: 'wait_for', target: refTarget, state: 'enabled'}},
     {commandId: 17, action: {kind: 'click', target: refTarget, waitFor: {target: refTarget, state: 'hidden'}}},
+    {commandId: 21, action: {kind: 'wait_for', ms: 500}},
+    {commandId: 22, action: {kind: 'click', target: refTarget, waitFor: {ms: 500}}},
+    {commandId: 23, action: {kind: 'click_at', captureId: 'c1', x: 1, y: 2, clickCount: 2}},
+    {commandId: 24, action: {kind: 'scroll', target: refTarget}},
+    {commandId: 25, action: {kind: 'click', target: {kind: 'semantic', role: 'control', name: '', exact: false}}},
   ];
   const invalid = [
     {commandId: 5, action: {kind: 'fill', target: {kind: 'ref', ref: 'e1', selector: '#mixed'}, value: 'x'}},
     {commandId: 6, action: {kind: 'wait_for', timeoutMs: 100}},
+    {commandId: 26, action: {kind: 'wait_for', ms: 500, text: 'Saved'}},
+    {commandId: 27, action: {kind: 'click_at', x: 1, y: 2}},
+    {commandId: 28, action: {kind: 'click_at', captureId: 'c1', x: 1, y: 2, clickCount: 4}},
+    {commandId: 29, action: {kind: 'scroll', x: 100}},
+    {commandId: 30, action: {kind: 'scroll', target: refTarget, y: 100}},
     {commandId: 7, action: {kind: 'wait_for', value: 'ready'}},
     // The nested form is the after-action wait; on wait_for itself the condition is written flat (normalized at the MCP boundary).
     {commandId: 18, action: {kind: 'wait_for', waitFor: {target: refTarget, state: 'visible'}}},

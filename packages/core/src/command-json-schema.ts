@@ -1,7 +1,7 @@
 const target = { oneOf: [
   { type: "object", properties: { kind: { const: "ref" }, ref: { type: "string", maxLength: 120, minLength: 1 }, snapshotId: { type: "string", maxLength: 120, minLength: 1 } }, required: ["kind", "ref"], additionalProperties: false },
   { type: "object", properties: { kind: { const: "selector" }, selector: { type: "string", maxLength: 1024, minLength: 1 } }, required: ["kind", "selector"], additionalProperties: false },
-  { type: "object", properties: { kind: { const: "semantic" }, role: { type: "string", maxLength: 80, minLength: 1 }, name: { type: "string", maxLength: 1024, minLength: 1 }, exact: { type: "boolean", default: true } }, required: ["kind", "role", "name"], additionalProperties: false },
+  { type: "object", properties: { kind: { const: "semantic" }, role: { type: "string", maxLength: 80, minLength: 1, description: "\"control\" is any button, link, field or option." }, name: { type: "string", maxLength: 1024, description: "Empty: an element with no name, or with exact false any with the role." }, exact: { type: "boolean", default: true } }, required: ["kind", "role", "name"], additionalProperties: false },
 ] };
 export const ENGINE_TARGET_SCHEMA = target;
 const fill = {
@@ -19,10 +19,11 @@ const edit = {type:'object',description:'Replace an exact text match within one 
   properties:{kind:{const:'edit'},target,match:{type:'string',minLength:1,maxLength:4096},replacement:{type:'string',maxLength:65536},prefix:{type:'string',maxLength:4096},suffix:{type:'string',maxLength:4096},occurrence:{type:'integer',minimum:1,maximum:65536}},required:['kind','target','match','replacement'],additionalProperties:false};
 const waitFor = {
   type: "object", minProperties: 1, additionalProperties: false,
-  description: "Give url, title, text, or an element as target (the same target as actions) with an optional state; value needs state \"value\"; text with state \"hidden\" waits for that text to go away.",
+  description: "Give url, title, text, or an element as target (the same target as actions) with an optional state; value needs state \"value\"; text with state \"hidden\" waits for that text to go away. ms alone waits that long; prefer a condition.",
   allOf: [
-    { anyOf: ["url", "title", "text", "target"].map(key => ({ required: [key] })) },
+    { anyOf: ["url", "title", "text", "target", "ms"].map(key => ({ required: [key] })) },
     { if: { required: ["state"], not: { required: ["text"], properties: { state: { enum: ["hidden", "detached"] } } } }, then: { required: ["target"] } },
+    { if: { required: ["ms"] }, then: { not: { anyOf: ["url", "title", "text", "target", "state", "value", "timeoutMs"].map(key => ({ required: [key] })) } } },
     { if: { required: ["value"] }, then: { required: ["state"], properties: { state: { const: "value" } } } },
     { if: { required: ["state"], properties: { state: { const: "value" } } }, then: { required: ["value"] } },
   ],
@@ -30,27 +31,27 @@ const waitFor = {
     url: { type: "string", minLength: 1, maxLength: 1024 }, title: { type: "string", minLength: 1, maxLength: 1024 },
     text: { type: "string", minLength: 1, maxLength: 1024 }, target, value: { type: "string", maxLength: 1024 },
     state: { enum: ["attached", "detached", "visible", "hidden", "enabled", "disabled", "checked", "unchecked", "value"] },
-    timeoutMs: { type: "integer", minimum: 1, maximum: 120000 },
+    timeoutMs: { type: "integer", minimum: 1, maximum: 120000 }, ms: { type: "integer", minimum: 1, maximum: 120000 },
   },
 };
 const click = { type: "object", properties: { kind: { const: "click" }, target, waitFor, button: { enum: ["left", "right", "middle"] }, clickCount: { type: "integer", minimum: 1, maximum: 3 } }, required: ["kind", "target"], additionalProperties: false };
 const hover = { type: "object", properties: { kind: { const: "hover" }, target, waitFor }, required: ["kind", "target"], additionalProperties: false };
 const check = { type: "object", description: "Set a checkbox, radio or switch; no click when it already is.", properties: { kind: { enum: ["check", "uncheck"] }, target }, required: ["kind", "target"], additionalProperties: false };
 const drag = { type: "object", description: "Drag target and drop it on to: native HTML5 drag and drop or a mouse-driven drag.", properties: { kind: { const: "drag" }, target, to: target, waitFor }, required: ["kind", "target", "to"], additionalProperties: false };
-const clickAt = { type: "object", description: "x and y are pixels of the captureId screenshot's own image (a clipped or scaled one included), not page coordinates.", properties: { kind: { enum: ["click_at", "move"] }, captureId: { type: "string", minLength: 1, maxLength: 120 }, x: { type: "number" }, y: { type: "number" }, waitFor }, required: ["kind", "captureId", "x", "y"], additionalProperties: false };
+const clickAt = { type: "object", description: "x and y are pixels of the captureId screenshot's own image (a clipped or scaled one included), not page coordinates.", properties: { kind: { enum: ["click_at", "move"] }, captureId: { type: "string", minLength: 1, maxLength: 120 }, x: { type: "number" }, y: { type: "number" }, clickCount: { type: "integer", minimum: 1, maximum: 3 }, waitFor }, required: ["kind", "captureId", "x", "y"], additionalProperties: false };
 const select = { type: "object", properties: { kind: { const: "select" }, target, value: { type: "string", maxLength: 65536, description: "The option's value or its visible label." } }, required: ["kind", "target", "value"], additionalProperties: false };
 const press = {
   type: "object", properties: { kind: { const: "press" }, target, keys: { type: "array", minItems: 1, maxItems: 8, description: "One chord, modifiers first: [\"Enter\"], [\"Control\", \"a\"].", items: { type: "string", minLength: 1, maxLength: 80 } }, text: { type: "string", maxLength: 65536, description: "Text inserted as typed input." } },
   required: ["kind"], anyOf: [{ required: ["keys"] }, { required: ["text"] }], additionalProperties: false,
 };
-const scroll = { type: "object", description: "Wheel by x/y pixels. Without target or at: the page. With target: at that element; a frame element (e.g. selector iframe[src*=\"host\"]) scrolls the document inside it. With at (a screenshot point, not with target): in whatever frame and scroller is under it.",
+const scroll = { type: "object", description: "Wheel by x/y pixels. Without target or at: the page. With target: at that element; a frame element (e.g. selector iframe[src*=\"host\"]) scrolls the document inside it; target alone is brought into view. With at (a screenshot point, not with target): in whatever frame and scroller is under it.",
   properties: { kind: { const: "scroll" }, x: { type: "number" }, y: { type: "number" }, target,
     at: { type: "object", properties: { captureId: { type: "string", minLength: 1, maxLength: 120 }, x: { type: "number" }, y: { type: "number" } }, required: ["captureId", "x", "y"], additionalProperties: false } },
-  required: ["kind", "x", "y"], additionalProperties: false };
+  required: ["kind"], anyOf: [{ required: ["x", "y"] }, { required: ["target"] }], dependentRequired: { x: ["y"], y: ["x"] }, additionalProperties: false };
 const navigate = { type: "object", properties: { kind: { const: "navigate" }, url: { type: "string", minLength: 1, maxLength: 8192 } }, required: ["kind", "url"], additionalProperties: false };
 const history = { type: "object", properties: { kind: { enum: ["back", "forward", "reload"] } }, required: ["kind"], additionalProperties: false };
 // A wait action carries the condition fields itself, so it reads like every other action.
-const wait = { type: "object", description: "Wait for url, title or text, or for target in a state.", properties: { kind: { const: "wait_for" }, ...waitFor.properties }, required: ["kind"],
+const wait = { type: "object", description: "Wait for url, title or text, for target in a state, or ms.", properties: { kind: { const: "wait_for" }, ...waitFor.properties }, required: ["kind"],
   allOf: waitFor.allOf, additionalProperties: false };
 const dialogAccept = { type: "object", properties: { kind: { const: "dialog_accept" }, dialogId: { type: "string", minLength: 1, maxLength: 120, description: "Optional when the page has one open dialog." }, promptText: { type: "string", maxLength: 65536 } }, required: ["kind"], additionalProperties: false };
 const dialogDismiss = { type: "object", properties: { kind: { const: "dialog_dismiss" }, dialogId: { type: "string", minLength: 1, maxLength: 120, description: "Optional when the page has one open dialog." } }, required: ["kind"], additionalProperties: false };

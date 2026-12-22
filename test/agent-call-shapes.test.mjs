@@ -95,7 +95,7 @@ test('guessed action names and shapes become the exact command',()=>{
     assert.deepEqual(parseEngineCommand(args.command).action,parseEngineCommand({commandId:1,action:expected}).action);
     assert.equal(normalized.length>0,JSON.stringify(action)!==JSON.stringify(expected),JSON.stringify(action));
   }
-  // No single meaning: which role has the text, which picture the point is on, how long is "a while".
-  for(const action of [{kind:'click',target:{text:'Save'}},{kind:'click',x:10,y:20},{kind:'wait',timeoutMs:500},{kind:'click',ref:'e1',selector:'#a'},{kind:'explode'}])
+  // No single meaning: which picture the point is on, which of two elements.
+  for(const action of [{kind:'click',x:10,y:20},{kind:'click',ref:'e1',selector:'#a'},{kind:'explode'}])
     assert.throws(()=>parseEngineCommand(normalizeToolArguments('browser.act',{sessionId:'s',command:{commandId:1,action}}).args.command),/invalid_arguments|unsupported_capability/u,JSON.stringify(action));
 });

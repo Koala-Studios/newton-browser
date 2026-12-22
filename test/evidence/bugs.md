@@ -3783,6 +3783,21 @@ one DOM.getDocument unanswered: Chromium never replies to a request to a session
 pending after a few seconds. After both fixes 24 of 24, and 60 of 60 on Linux. At a load of 110 it still failed 15 of 60,
 because a frame replaced on a fixed 130 ms clock never loads there; the fixture now replaces each frame once it loaded.
 
+## Commands refused for their wording — 2026-12-22 (fixed in 0.7.50)
+
+The guess list used for 0.7.49 was written by hand and reached 52 of 57, yet replaying the 108 distinct commands that past
+sessions had refused showed 0.7.49 still refuses 86. The common ones were not on the list: a text wait with state
+`visible`, a double click on a point, typing into the focused field, a plain pause, an action sent as JSON text. Now 78 of
+108 run. The rest are addresses that are not web pages, points without a captureId, calls without a commandId, script
+evaluation and made-up actions.
+An early version let a point without a captureId use the latest screenshot; the contract test refused it, rightly: a point
+read from an older picture would press something else.
+A first try on a long encyclopedia article failed too: asking for every accessibility node at once does not fit one reply,
+reported as frames being replaced after 3.4 s. The name as written is now one small query (40 ms there); another case or a
+part of the name goes role by role, first 16 roles (0.6 s, and out of time on a page of 14,000 paragraphs on a busy
+machine), now only the roles the page's DOM can hold (0.3 s). A page with custom elements, media or date fields is still
+asked for all of them, as the DOM cannot say what those hold.
+
 ## A search box swapped on focus could not be filled — 2026-12-22 (fixed in 0.7.49)
 
 A worker's check of the first deploy got an empty page read after fill, Enter and a title wait on an encyclopedia. The same

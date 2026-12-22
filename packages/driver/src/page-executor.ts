@@ -1057,6 +1057,7 @@ export class PageExecutor implements EngineExecutor {
         const current=await this.resolver.inspect(context,binding,{editable:false,pointer:true});
         if(!current.pointerInView)throw new EngineError('target_not_editable',undefined,OUT_OF_VIEW);
       }
+      if (!x && !y) return { state: "met", kind: "visible" };
       // A frame element scrolls the document shown in it (an editor's preview), in that frame's own renderer.
       if (facts.tag === "iframe" || facts.tag === "frame") for (const frame of this.directory.frames(page.pageId)) {
         if (this.directory.owner(frame)?.frameId !== binding.frameId) continue;
@@ -1187,6 +1188,11 @@ export class PageExecutor implements EngineExecutor {
   }
 
   private async waitFor(context: CommandContext, page: EnginePageStamp, waitFor: EngineWaitFor, wholeCommand = false): Promise<EnginePostcondition> {
+    if (waitFor.ms !== undefined) {
+      const until = performance.now() + waitFor.ms;
+      while (performance.now() < until) await this.waitForCondition(context, context.deadline, Math.max(1, until - performance.now()));
+      return { state: "met", kind: "condition", condition: "ms" };
+    }
     const deadline = Math.min(context.deadline, waitFor.timeoutMs !== undefined ? performance.now() + waitFor.timeoutMs : wholeCommand ? context.deadline : performance.now() + 10_000);
     let probeMs = WAIT_PROBE_MS;
     for (;;) {
@@ -2529,7 +2535,10 @@ export class PageExecutor implements EngineExecutor {
     this.stepFacts = { ...(hit ? { hit } : {}), ...(at.clip ? { clip: at.clip } : {}) };
     const starts = this.navigationStarts;
     await context.input(() => this.send(point.binding, "Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 }));
-    if (action.kind === "click_at") await this.input!.click(point.binding, point.x, point.y);
+    if (action.kind === "click_at") await this.input!.click(point.binding, point.x, point.y, "left", action.clickCount ?? 1, async () => {
+      // A repeat lands only in the document that took the first click.
+      if (this.directory.stamp(page.pageId).documentGeneration !== page.documentGeneration) throw new EngineError("target_moved");
+    });
     if (action.kind === "click_at" && !action.waitFor) await this.noteNavigation(context, page.pageId, starts);
     if (action.waitFor) return this.waitFor(context, page, action.waitFor);
     return { state: "not_requested" };

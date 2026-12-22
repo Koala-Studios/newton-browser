@@ -127,6 +127,42 @@ test("a sequence whose maxBytes cannot hold its receipt gets the least that can"
   assert.deepEqual(raised.normalized, ["command.maxBytes 2048 → 2304"]);
 });
 
+// Shapes agents sent and had refused, from their own logs.
+test("commands in the shapes agents send reach the contract", () => {
+  const ref = { kind: "ref", ref: "e1" }, text = { kind: "semantic", role: "control", name: "Details", exact: false };
+  const cases: [unknown, unknown][] = [
+    [{ kind: "wait_for", text: "Saved", state: "visible", timeoutMs: 5000 }, { kind: "wait_for", waitFor: { text: "Saved", timeoutMs: 5000 } }],
+    [{ kind: "wait_for", condition: { text: "Saved", timeoutMs: 5000 } }, { kind: "wait_for", waitFor: { text: "Saved", timeoutMs: 5000 } }],
+    [{ kind: "wait_for", ms: 800 }, { kind: "wait_for", waitFor: { ms: 800 } }],
+    [{ kind: "sleep", seconds: 1.5 }, { kind: "wait_for", waitFor: { ms: 1500 } }],
+    [{ kind: "wait_for", timeoutMs: 800 }, { kind: "wait_for", waitFor: { ms: 800 } }],
+    [{ kind: "wait_for", role: "dialog", timeoutMs: 800 }, { kind: "wait_for", waitFor: { timeoutMs: 800, target: { kind: "semantic", role: "dialog", name: "", exact: false } } }],
+    [{ kind: "click_at", captureId: "c1", x: 1, y: 2, clickCount: 3 }, { kind: "click_at", captureId: "c1", x: 1, y: 2, clickCount: 3 }],
+    [{ kind: "click", at: { captureId: "c1", x: 1, y: 2 } }, { kind: "click_at", captureId: "c1", x: 1, y: 2 }],
+    [{ kind: "click", target: { kind: "point", captureId: "c1", x: 1, y: 2 } }, { kind: "click_at", captureId: "c1", x: 1, y: 2 }],
+    [{ kind: "double_click", captureId: "c1", x: 1, y: 2 }, { kind: "click_at", captureId: "c1", x: 1, y: 2, clickCount: 2 }],
+    [{ kind: "type", text: "hello" }, { kind: "press", text: "hello" }],
+    [{ kind: "click", target: { text: "Details" } }, { kind: "click", target: text }],
+    [{ kind: "click", target: { kind: "text", role: "tab", text: "Details" } }, { kind: "click", target: { ...text, role: "tab" } }],
+    [{ kind: "scroll", target: ref }, { kind: "scroll", x: 0, y: 0, target: ref }],
+    [{ kind: "scroll_into_view", ref: "e1" }, { kind: "scroll", x: 0, y: 0, target: ref }],
+    [{ kind: "select", ref: "e1", values: ["Large"] }, { kind: "select", target: ref, value: "Large" }],
+    ['{"type":"click","ref":"e1"}', { kind: "click", target: ref }],
+  ];
+  for (const [action, expected] of cases) {
+    const { args, normalized } = normalizeToolArguments("browser.act", { sessionId: "s1", command: { commandId: 1, action } });
+    assert.deepEqual(JSON.parse(JSON.stringify(parseEngineCommand((args as { command: unknown }).command).action)), expected, JSON.stringify(action));
+    if (JSON.stringify(action) !== JSON.stringify(expected) && !(action as { ms?: number }).ms && !(action as { clickCount?: number }).clickCount && !((action as { kind?: string }).kind === "scroll")) assert.ok(normalized.length, "each rewrite is reported");
+  }
+  const steps = normalizeToolArguments("browser.act", { sessionId: "s1", command: { commandId: 1, timeoutMs: 180_000, steps: [{ kind: "reload" }] } });
+  const command = parseEngineCommand((steps.args as { command: unknown }).command);
+  assert.equal(command.action.kind, "sequence"); assert.equal(command.timeoutMs, 120_000);
+  // Two ways to name the element, or a pause with a condition, stay refused.
+  for (const action of [{ kind: "click", x: 1, y: 2 }, { kind: "click", ref: "e1", x: 1, y: 2 }, { kind: "wait_for", text: "Saved", ms: 500 }, { kind: "click", at: { captureId: "c1", x: 1, y: 2 }, button: "right" }])
+    assert.throws(() => parseEngineCommand((normalizeToolArguments("browser.act", { sessionId: "s1", command: { commandId: 1, action } }).args as { command: unknown }).command), JSON.stringify(action));
+  assert.throws(() => parseEngineCommand({ commandId: 1, action: { kind: "navigate", url: "file:///tmp/a.html" } }), (error: { detail?: string }) => /Serve a local file over http/.test(error.detail ?? ""));
+});
+
 // A worker read the schema as { sessionId, commandId, afterPrevious, command } and was refused (2026-12-22).
 test("every command option written beside command moves into it", () => {
   const moved = normalizeToolArguments("browser.act", { sessionId: "s1", commandId: 2, afterPrevious: true, observe: "none", command: { action: { kind: "reload" } } });

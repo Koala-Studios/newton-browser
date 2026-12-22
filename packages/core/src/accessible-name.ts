@@ -33,7 +33,11 @@ const SUBCLASS_ROLES: Readonly<Record<string, readonly string[]>> = Object.freez
   menuitem: Object.freeze(["menuitemcheckbox", "menuitemradio"]),
 });
 
+/** What role "control" stands for: anything a person clicks, picks or types into. */
+export const CONTROL_ROLES: readonly string[] = Object.freeze(["button", "link", "checkbox", "radio", "switch", "menuitem", "menuitemcheckbox", "menuitemradio",
+  "tab", "option", "combobox", "textbox", "searchbox", "slider", "spinbutton", "treeitem"]);
 /** The roles a requested role finds: itself and its ARIA subclass roles. */
 export function rolesFor(role: string): readonly string[] {
+  if (role === "control") return CONTROL_ROLES;
   return Object.hasOwn(SUBCLASS_ROLES, role) ? [role, ...SUBCLASS_ROLES[role]!] : [role];
 }

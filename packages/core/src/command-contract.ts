@@ -81,12 +81,15 @@ export type EngineTarget =
   /** `snapshotId`: the observation the ref came from, so a ref that is gone is reported as `stale_ref` with why. */
   | Readonly<{ kind: "ref"; ref: string; snapshotId?: string }>
   | Readonly<{ kind: "selector"; selector: string }>
+  /** Role "control" is any control (CONTROL_ROLES); an empty name with exact false is any element with the role. */
   | Readonly<{ kind: "semantic"; role: string; name: string; exact: boolean }>;
 /** An element is named with the same `target` as every action; `state` says what to wait for on it. */
 export type EngineWaitFor = Readonly<{
   url?: string; title?: string; text?: string; target?: EngineTarget; value?: string;
   state?: "attached" | "detached" | "visible" | "hidden" | "enabled" | "disabled" | "checked" | "unchecked" | "value";
   timeoutMs?: number;
+  /** Only this long, with no condition. */
+  ms?: number;
 }>;
 export const ENGINE_WAIT_STATES = ["attached", "detached", "visible", "hidden", "enabled", "disabled", "checked", "unchecked", "value"] as const;
 export type EngineFill = Readonly<{ kind: "fill"; target: EngineTarget; value: string }>;
@@ -99,7 +102,7 @@ export type EngineCheck = Readonly<{ kind: "check" | "uncheck"; target: EngineTa
 export type EngineHover = Readonly<{ kind: "hover"; target: EngineTarget; waitFor?: EngineWaitFor }>;
 /** Press on `target`, move to `to` and release there: native HTML5 drag and drop or a mouse-driven drag. */
 export type EngineDrag = Readonly<{ kind: "drag"; target: EngineTarget; to: EngineTarget; waitFor?: EngineWaitFor }>;
-export type EngineClickAt = Readonly<{ kind: "click_at" | "move"; captureId: string; x: number; y: number; waitFor?: EngineWaitFor }>;
+export type EngineClickAt = Readonly<{ kind: "click_at" | "move"; captureId: string; x: number; y: number; clickCount?: number; waitFor?: EngineWaitFor }>;
 export type EngineSelect = Readonly<{ kind: "select"; target: EngineTarget; value: string }>;
 export type EnginePress = Readonly<{ kind: "press"; target?: EngineTarget; keys?: readonly string[]; text?: string }>;
 /** Wheel by x/y pixels at the page's top-left, at target (a frame element scrolls the document in it), or at a screenshot point (`at`) in whatever frame is under it. */
@@ -279,7 +282,7 @@ export function parseEngineTarget(raw: unknown): EngineTarget {
   if (value.kind === "semantic") {
     exactObject(raw, ["kind", "role", "name", "exact"]);
     if (value.exact !== undefined && typeof value.exact !== "boolean") throw new EngineError("invalid_arguments");
-    return Object.freeze({ kind: "semantic", role: boundedString(value.role, 80), name: boundedString(value.name, 1024), exact: value.exact !== false });
+    return Object.freeze({ kind: "semantic", role: boundedString(value.role, 80), name: boundedString(value.name, 1024, true), exact: value.exact !== false });
   }
   throw new EngineError("invalid_arguments");
 }
@@ -306,7 +309,11 @@ function parseEdit(raw:unknown):EngineEdit {
     ...(value.occurrence===undefined?{}:{occurrence:boundedInteger(value.occurrence,1,65536)})});
 }
 function parseWaitFor(raw: unknown): EngineWaitFor {
-  const value = exactObject(raw, ["url", "title", "text", "target", "value", "state", "timeoutMs"]);
+  const value = exactObject(raw, ["url", "title", "text", "target", "value", "state", "timeoutMs", "ms"]);
+  if (value.ms !== undefined) {
+    exactObject(raw, ["ms"]);
+    return Object.freeze({ ms: boundedInteger(value.ms, 1, 120_000) });
+  }
   const output: Record<string, unknown> = {};
   for (const key of ["url", "title", "text", "value"] as const) {
     if (value[key] !== undefined) output[key] = boundedString(value[key], 1024, key === "value");
@@ -328,9 +335,11 @@ function parseClick(raw: unknown): EngineClick {
   return Object.freeze({ kind: "click", target: parseEngineTarget(value.target), ...(value.button === undefined ? {} : { button: value.button }), ...(value.clickCount === undefined ? {} : { clickCount: boundedInteger(value.clickCount, 1, 3) }), ...(value.waitFor === undefined ? {} : { waitFor: parseWaitFor(value.waitFor) }) });
 }
 function parseClickAt(raw: unknown): EngineClickAt {
-  const value = exactObject(raw, ["kind", "captureId", "x", "y", "waitFor"]);
+  const value = exactObject(raw, ["kind", "captureId", "x", "y", "clickCount", "waitFor"]);
   if ((value.kind !== "click_at" && value.kind !== "move") || typeof value.x !== "number" || !Number.isFinite(value.x) || typeof value.y !== "number" || !Number.isFinite(value.y)) throw new EngineError("invalid_arguments");
-  return Object.freeze({ kind: value.kind, captureId: boundedString(value.captureId, 120), x: value.x, y: value.y, ...(value.waitFor === undefined ? {} : { waitFor: parseWaitFor(value.waitFor) }) });
+  if (value.kind === "move" && value.clickCount !== undefined) throw new EngineError("invalid_arguments");
+  return Object.freeze({ kind: value.kind, captureId: boundedString(value.captureId, 120), x: value.x, y: value.y,
+    ...(value.clickCount === undefined ? {} : { clickCount: boundedInteger(value.clickCount, 1, 3) }), ...(value.waitFor === undefined ? {} : { waitFor: parseWaitFor(value.waitFor) }) });
 }
 function parseSelect(raw: unknown): EngineSelect {
   const value = exactObject(raw, ["kind", "target", "value"]);
@@ -349,7 +358,9 @@ function parsePress(raw: unknown): EnginePress {
   return Object.freeze({ kind: "press", ...(value.target === undefined ? {} : { target: parseEngineTarget(value.target) }), ...(keys ? { keys } : {}), ...(text === undefined ? {} : { text }) });
 }
 function parseScroll(raw: unknown): EngineScroll {
-  const value = exactObject(raw, ["kind", "x", "y", "target", "at"]);
+  const given = exactObject(raw, ["kind", "x", "y", "target", "at"]);
+  // A target alone is brought into view.
+  const value = given.target !== undefined && given.x === undefined && given.y === undefined ? { ...given, x: 0, y: 0 } : given;
   if (value.kind !== "scroll" || typeof value.x !== "number" || !Number.isFinite(value.x) || typeof value.y !== "number" || !Number.isFinite(value.y)) throw new EngineError("invalid_arguments");
   if (value.at !== undefined && value.target !== undefined) throw new EngineError("invalid_arguments");
   const at = value.at === undefined ? undefined : exactObject(value.at, ["captureId", "x", "y"]);
@@ -369,12 +380,12 @@ function parseHistory(raw: unknown): EngineHistory {
 }
 /** A wait is written like every other action: `{ kind: "wait_for", target, state }`, or with url, title or text. */
 function parseWait(raw: unknown): EngineWait {
-  const { kind, ...condition } = exactObject(raw, ["kind", "url", "title", "text", "target", "value", "state", "timeoutMs"]);
+  const { kind, ...condition } = exactObject(raw, ["kind", "url", "title", "text", "target", "value", "state", "timeoutMs", "ms"]);
   if (kind !== "wait_for") throw new EngineError("unsupported_capability");
   return Object.freeze({ kind: "wait_for", waitFor: parseWaitFor(condition) });
 }
 function parseInputAction(raw: unknown): EngineInputAction {
-  const value = exactObject(raw, ["kind", "target", "value", "waitFor", "state", "title", "timeoutMs", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at"]);
+  const value = exactObject(raw, ["kind", "target", "value", "waitFor", "state", "title", "timeoutMs", "ms", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at"]);
   if(value.kind==='resize'){
     exactObject(raw,['kind','width','height']);
     return Object.freeze({kind:'resize',width:boundedInteger(value.width,320,7680),height:boundedInteger(value.height,240,4320)});
@@ -418,7 +429,7 @@ function parseInputAction(raw: unknown): EngineInputAction {
 export function receiptBytes(steps: number): number { return 1536 + steps * 192; }
 export function parseEngineCommand(raw: unknown): EngineCommand {
   const input = exactObject(raw, ["commandId", "pageId", "action", "timeoutMs", "observe", "maxBytes", "afterPrevious"]);
-  const value = exactObject(input.action, ["kind", "target", "value", "steps", "waitFor", "state", "title", "timeoutMs", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at"]);
+  const value = exactObject(input.action, ["kind", "target", "value", "steps", "waitFor", "state", "title", "timeoutMs", "ms", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at"]);
   let action: EngineAction;
   if (value.kind === "sequence") {
     exactObject(value, ["kind", "steps"]);
@@ -437,7 +448,7 @@ export function parseEngineCommand(raw: unknown): EngineCommand {
 /** A command without its own timeout gets the default plus the time its waits ask for, so a long wait is not cut short. */
 function defaultCommandTimeout(action: EngineAction): number {
   const steps = action.kind === "sequence" ? action.steps : [action];
-  const waits = steps.reduce((total, step) => total + ((step.kind === "wait_for" ? step.waitFor.timeoutMs : "waitFor" in step ? step.waitFor?.timeoutMs : undefined) ?? 0), 0);
+  const waits = steps.reduce((total, step) => total + ((step.kind === "wait_for" ? step.waitFor.ms ?? step.waitFor.timeoutMs : "waitFor" in step ? step.waitFor?.ms ?? step.waitFor?.timeoutMs : undefined) ?? 0), 0);
   return Math.min(ENGINE_LIMITS.defaultTimeoutMs + waits, ENGINE_LIMITS.maxTimeoutMs);
 }
 /** A sign-in site as a host gives it: a bare lower-case host name, no scheme, port, path or wildcard. */
@@ -452,6 +463,7 @@ export function normalizeEngineUrl(raw: unknown): string {
   const text = boundedString(raw, 8192);
   let url: URL;
   try { url = new URL(text); } catch { throw new EngineError("invalid_arguments"); }
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new EngineError("invalid_arguments");
+  if (!['http:', 'https:'].includes(url.protocol)) throw new EngineError("invalid_arguments", undefined, `Only http and https pages open, not ${url.protocol} addresses. Serve a local file over http to see it.`);
+  if (url.username || url.password) throw new EngineError("invalid_arguments");
   return url.href;
 }
