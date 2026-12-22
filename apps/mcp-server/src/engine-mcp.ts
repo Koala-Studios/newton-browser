@@ -1,3 +1,4 @@
+import { callRecord } from "./call-log.ts";
 import { ENGINE_LIMITS, ENGINE_COMMAND_SCHEMA, ENGINE_TARGET_SCHEMA, EngineError, boundedInteger, boundedString, encodeEngineReceipt, encodeEngineResult, engineErrorCode, engineErrorDetail, exactObject, explainArguments, parseEngineCommand, parseEngineTarget } from "@newton-browser/core";
 import { NEWTON_BROWSER_VERSION } from "./package-metadata.ts";
 import { normalizeToolArguments } from "./argument-normalization.ts";
@@ -153,6 +154,17 @@ export const ENGINE_INSTRUCTIONS = "Use returned refs and nextCommandId. Page co
 /** `rerouteTools`: a call that can only mean another tool runs as that tool. Only for a host whose model calls these
  * tools directly; an embedding host applies its own policy per tool, so it reroutes with normalizeToolArguments first. */
 export async function handleEngineMcp(host: EngineHost, message: ModernMcpRequest, context: ModernMcpRequestContext, options: { rerouteTools?: boolean } = {}): Promise<ModernMcpResponse | null> {
+  if (!host.onCall || message.method !== "tools/call") return answerEngineMcp(host, message, context, options);
+  const started = performance.now(), response = await answerEngineMcp(host, message, context, options);
+  try {
+    // The record names what ran, so it reads the arguments as the call understood them.
+    const { name, arguments: raw } = (message.params ?? {}) as { name?: unknown; arguments?: unknown }, read = normalizeToolArguments(name, raw);
+    host.onCall(callRecord({ tool: read.tool ?? name, args: read.args, response, ms: performance.now() - started, client: host.clientName }));
+  } catch { /* the call itself is answered */ }
+  return response;
+}
+
+async function answerEngineMcp(host: EngineHost, message: ModernMcpRequest, context: ModernMcpRequestContext, options: { rerouteTools?: boolean }): Promise<ModernMcpResponse | null> {
   let normalized: string[] = [];
   const response = (result: unknown): ModernMcpResponse => ({ jsonrpc: "2.0", id: message.id, result: withNormalized(result, normalized) });
   const wrap = encodeEngineResult;

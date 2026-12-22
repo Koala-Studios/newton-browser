@@ -50,6 +50,8 @@ export function createMcpConnectionHandler(host: EngineHost) {
       const requested = isObject(request.params) ? request.params.protocolVersion : undefined;
       const protocolVersion = CLASSIC_MCP_PROTOCOL_VERSIONS.find(version => version === requested) ?? CLASSIC_MCP_PROTOCOL_VERSIONS[0];
       classic = true;
+      const client = isObject(request.params) && isObject(request.params.clientInfo) ? request.params.clientInfo.name : undefined;
+      if (typeof client === "string") host.clientName = client;
       return { jsonrpc: "2.0", id: request.id, result: { protocolVersion, capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "newton-browser", version: NEWTON_BROWSER_VERSION }, instructions: ENGINE_INSTRUCTIONS } };
     }
@@ -68,6 +70,8 @@ export async function handleMcpMessage(
   context: ModernMcpRequestContext = { signal: new AbortController().signal },
 ): Promise<ModernMcpResponse | null> {
   const metadataError = validateRequestMetadata(message.params);
+  const client = isObject(message.params?._meta) ? message.params._meta["io.modelcontextprotocol/clientInfo"] : undefined;
+  if (isObject(client) && typeof client.name === "string") host.clientName = client.name;
   if (metadataError) return errorResponse(message.id, metadataError.code, metadataError.message, metadataError.data);
   return handleEngineMcp(host, message, context, { rerouteTools: true });
 }

@@ -6,6 +6,7 @@ import type { EngineConnection } from "@newton-browser/driver/connection";
 import type { EngineFrame, EngineFrameOptions, EngineOperatorInput, EngineSessionEvent, EngineWebAuthnCredential } from "@newton-browser/driver/session-live";
 import { launchOwnedBrowserRuntime, type LaunchOwnedBrowserRuntimeOptions, type OwnedBrowserRuntime } from "./owned-browser-runtime.ts";
 import type {ExistingDiscovery} from '../existing-connection.ts';
+import type { CallRecord } from "../call-log.ts";
 import { DEFAULT_BROWSER_DISPLAY, type BrowserDisplay } from "./chromium-process.ts";
 export type ExistingPageRequest={connectionId?:string;tabId?:number;instanceId:string};
 /** Sign-in maintenance of a shared login source: an ordinary engine session whose closure can publish a new generation. */
@@ -69,6 +70,10 @@ export class EngineHost {
   /** Where browser.watch with notify file writes its JSON lines: set by a host whose harness can read them (the stdio
    * server and the bridge), never by an embedding host, whose model cannot. */
   watchDirectory: string | undefined;
+  /** Told the facts of each tool call (see call-log.ts), when the operator turned the local call log on. */
+  onCall: ((record: CallRecord) => void) | undefined;
+  /** The connected client's name for that log. */
+  clientName: string | undefined;
   constructor(connect: (sourceId?: string, display?: BrowserDisplay) => Promise<EngineConnection>, connectExisting?: (input: ExistingPageRequest) => Promise<EngineConnection>,discoverExisting?:()=>Promise<ExistingDiscovery>, maintenance?: LoginMaintenance) {
     this.connect = connect; this.connectExisting = connectExisting;this.discoverExisting=discoverExisting;this.maintenance=maintenance;
   }

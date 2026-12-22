@@ -7,6 +7,12 @@ Edge processes and controls them from a local stdio MCP host through inherited p
 pipes. It has no Newton cloud backend, account service, telemetry, analytics, crash-report
 service, remote relay, or database.
 
+A call log is available and off by default. It is on while the folder `calls` exists in Newton
+Browser's own folder; deleting the folder turns it off and removes it. It stays on the
+computer, is never sent anywhere, and is pruned after 60 days. Each line holds one call's facts:
+time, version, client name, a hash of the session ID, tool, kinds of action, duration, outcome
+and error code, and sizes. It never holds an address, page text, typed value, selector or picture.
+
 ## Data Newton does not inspect
 
 Newton does not parse, enumerate, log, return, export, or merge browser cookies, storage,
