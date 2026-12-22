@@ -6,6 +6,8 @@ import { NativeAssembly, nativePackets } from "@newton-browser/core";
 export const NATIVE_PROTOCOL_MAJOR = 1;
 export const NATIVE_FRAME_LIMIT = 256 * 1024;
 export const NATIVE_MESSAGE_LIMIT = 4 * 1024 * 1024;
+/** Beyond this many messages waiting for a peer that stopped reading, the channel says so. */
+const QUEUED_MESSAGES = 4_096;
 const littleEndian = os.endianness() === "LE";
 
 /** Native-endian uint32 framing, bounded before allocating payloads. */
@@ -50,6 +52,8 @@ export class NativeChannel {
   private readonly readable: Readable;
   private readonly writable: Writable;
   private pendingBytes = 0;
+  private turn: Promise<unknown> = Promise.resolve();
+  private waiting = 0;
   private closed = false;
   private readonly parser: NativeFrames;
   private readonly assembly = new NativeAssembly();
@@ -61,8 +65,15 @@ export class NativeChannel {
     readable.on("error", () => { this.close(); lost(); });
     writable.on("error", () => { this.close(); lost(); });
   }
-  async send(value: unknown): Promise<void> {
-    for (const packet of nativePackets(randomUUID(), value)) await this.sendFrame(packet);
+  /** One message after another: packets of messages sent together would mix, and a receiver holds only so many that
+   * have not fully arrived. */
+  send(value: unknown): Promise<void> {
+    if (this.closed) return Promise.reject(new Error("native_closed"));
+    if (this.waiting >= QUEUED_MESSAGES) return Promise.reject(new Error("native_backpressure"));
+    this.waiting++;
+    const sent = this.turn.then(async () => { for (const packet of nativePackets(randomUUID(), value)) await this.sendFrame(packet); }).finally(() => { this.waiting--; });
+    this.turn = sent.catch(() => undefined);
+    return sent;
   }
   private sendFrame(value: unknown): Promise<void> {
     if (this.closed) return Promise.reject(new Error("native_closed"));

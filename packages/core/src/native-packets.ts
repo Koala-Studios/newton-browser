@@ -1,5 +1,7 @@
 const chunkCharacters = 16 * 1024;
 const maxMessageBytes = 4 * 1024 * 1024;
+// A host from before 0.8 mixes the packets of answers it sends together, as many as a connection may have requests going.
+const maxAssemblies = 96;
 export function* nativePackets(id: string, value: unknown): Generator<unknown> {
   const text = JSON.stringify(value);
   if (new TextEncoder().encode(text).length > maxMessageBytes) throw new Error("native_message_limit");
@@ -19,7 +21,7 @@ export class NativeAssembly {
       || Number(value.total) < 1 || Number(value.total) > 256 || Number(value.part) < 0 || Number(value.part) >= Number(value.total)) throw new Error("native_packet_invalid");
     let record = this.assemblies.get(value.id);
     if (!record) {
-      if (value.part !== 0 || this.assemblies.size >= 16) throw new Error("native_reassembly_limit");
+      if (value.part !== 0 || this.assemblies.size >= maxAssemblies) throw new Error("native_reassembly_limit");
       record = { parts: [], total: Number(value.total), bytes: 0, started: this.now() }; this.assemblies.set(value.id, record);
     }
     if (value.part !== record.parts.length || value.total !== record.total) throw new Error("native_packet_order");

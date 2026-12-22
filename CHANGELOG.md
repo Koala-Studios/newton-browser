@@ -35,6 +35,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A scroll returns a picture to a caller that has been looking at pictures, and a screenshot taken right after an action
   says once that `observe: "screenshot"` would have brought it. Test: pictures-with-actions.
 
+### Fixed
+
+- Reading a heavy page could close the link to the operator's browser and end the session: many large answers at once
+  mixed on the way. Test: native-parallel-messages.
+
 ## [0.7.50] - 2026-12-22
 
 ### Added

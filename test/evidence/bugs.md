@@ -1,4 +1,23 @@
 # Newton Browser defect ledger
+## Reading a heavy page closed the browser link — 2026-12-22 (fixed in 0.8.0)
+
+An observation of an admin's settings page ended the session on every try, on 0.7.49 and earlier. The engine asks for up
+to 64 things at once; answers over 16 KB travel in packets, the native host wrote packets of different answers mixed, and
+a receiver with more than 16 half-arrived messages closes the link. Messages are now written one after another, and a
+receiver takes 96, so a new client also works with an older host. In one month of one operator's sessions 105 of 543 ended
+by themselves (this and other causes). Test: native-parallel-messages.
+
+## Waits on a busy admin always ran out — 2026-12-22 (found and fixed while building 0.8.0)
+
+The first event-driven waits counted a request as loading until Chromium said it finished. Three kinds never did: an
+analytics call whose answer the page does not read, requests of the document that was left, and, the other way round,
+requests begun before the first wait listened, which made that wait end early on a loaded machine. Test: page-waits.
+
+## A click read from a screenshot was refused when the page moved — 2026-12-22 (fixed in 0.8.0)
+
+About 590 of 4,133 clicks on a point in one month were refused because pixels around the point had changed, and the next
+call was usually a new screenshot. The point now belongs to the control it showed. Test: followed-points.
+
 ## Current status reconciliation — 2026-09-25
 
 The authoritative current gaps are in [PROGRESS_LEDGER.md](../../docs/PROGRESS_LEDGER.md). Dated entries below retain their original candidate/evidence scope; a worker's fixed/completed label is not a replacement release certificate.
