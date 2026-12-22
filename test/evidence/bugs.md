@@ -3788,7 +3788,9 @@ because a frame replaced on a fixed 130 ms clock never loads there; the fixture 
 A worker's check of the first deploy got an empty page read after fill, Enter and a title wait on an encyclopedia. The same
 sequence run in a loop failed 3 of 6 times on 0.7.48: the site replaces its plain search input with a scripted combobox
 when it gets focus, so the element was gone in the middle of the fill or before Enter. After the fix 20 of 20.
-The same check found `afterPrevious` refused beside `command`, where `commandId` was accepted.
+The same check found `afterPrevious` refused beside `command`, where `commandId` was accepted. Its second check hit the
+swap inside the keystroke (key down on the old field, gone before the character), which now ends on the focused field.
+Unrelated: "a sidebar click scrolls a cross-site preview" read the frame list before the frame attached, 10 of 200 on 0.7.48.
 
 ## A long page's controls took a second to read — 2026-12-22 (fixed in 0.7.49)
 

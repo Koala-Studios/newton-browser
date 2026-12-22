@@ -2,7 +2,7 @@
 // the action itself, a select's `label`, `timeoutMs` beside the command. Each rewrite here has
 // exactly one meaning; the strict parser still checks the result, so conflicting or ambiguous
 // input is refused as before. Every rewrite is reported back so the agent learns the exact form.
-import { ENGINE_WAIT_STATES } from "@newton-browser/core";
+import { ENGINE_WAIT_STATES, receiptBytes } from "@newton-browser/core";
 
 type Value = Record<string, unknown>;
 const isObject = (value: unknown): value is Value => !!value && typeof value === "object" && !Array.isArray(value);
@@ -98,6 +98,13 @@ function normalizeAct(args: Value, note: (text: string) => void): void {
   } else {
     const steps = splitWait(command.action, "action", note);
     if (steps.length > 1) command.action = { kind: "sequence", steps };
+  }
+  // A receipt has room for every step it reports; asking for less only asked for a short answer.
+  const action = command.action as Value;
+  const steps = action.kind === "sequence" && Array.isArray(action.steps) ? action.steps.length : 1;
+  const least = receiptBytes(steps);
+  if (steps <= MAX_STEPS && typeof command.maxBytes === "number" && command.maxBytes >= MIN_OUTPUT_BYTES && command.maxBytes < least) {
+    note(`command.maxBytes ${command.maxBytes} → ${least}`); command.maxBytes = least;
   }
 }
 

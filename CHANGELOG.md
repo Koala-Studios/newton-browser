@@ -48,8 +48,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   before anything is pressed; one that stayed put and is covered is still refused at once. Test: fast-lane.
 - Filling a search box failed whenever the page swapped it for its scripted one on focus (`stale_target`, or `not_found`
   because the new one has another role): 3 of 6 tries on a large encyclopedia. A field named by role or selector is found
-  again, under the same name when its text role changed, and Enter goes to the field that took the focus. `type` and keys
-  are never sent twice. Test: fast-lane.
+  again, under the same name when its text role changed. Enter goes to the field that took the focus, also when the swap
+  falls inside the keystroke. `type` and keys are never sent twice. Test: fast-lane.
+- A sequence whose `maxBytes` could not hold its receipt was refused with `output_budget`, which did not say that nothing
+  had run. It gets the least that holds it, and the result lists the change. Test: argument-normalization.
 - A name not on the page yet is looked for again for up to 1.5 s while its document is still loading.
 - The page read after an action came back empty when the page rebuilt or replaced the element during it. Test: fast-lane.
 - A wait for text ignores case, so text a stylesheet capitalizes is found as it reads. Test: fast-lane.

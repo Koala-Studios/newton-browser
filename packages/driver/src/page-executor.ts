@@ -903,15 +903,28 @@ export class PageExecutor implements EngineExecutor {
       await this.waitForCondition(context, context.deadline, 50);
     }
   }
-  private async press(context: CommandContext, binding: NodeBinding, keys: readonly string[] | undefined, text: string | undefined): Promise<EnginePostcondition> {
+  private async press(context: CommandContext, binding: NodeBinding, keys: readonly string[] | undefined, text: string | undefined, anyFocus = false): Promise<EnginePostcondition> {
     // Text-only insertion has the same useful next state as type/fill. Chords can
     // submit, move focus or open controls, so keep broader feedback for those.
     if(text!==undefined&&!keys?.length)this.localField=binding;
     await context.input(() => this.send(binding, "DOM.focus", { backendNodeId: binding.backendNodeId }));
     await this.focusedFacts(context, binding, text !== undefined);
     if (text !== undefined) await context.input(() => this.send(binding, "Input.insertText", { text }));
-    if (keys) await this.input!.chord(binding, keys, async () => { await this.focusedFacts(context, binding, false); });
+    if (keys) await this.input!.chord(binding, keys, async () => {
+      try { await this.focusedFacts(context, binding, false); }
+      catch (error) {
+        // As from a keyboard, a keystroke that has begun ends on the element that took the focus from one just replaced.
+        if (!anyFocus || !this.entered || context.cancellation || (error instanceof EngineError && error.code !== "stale_target")) throw error;
+        await this.focusHandedOver(context, binding);
+      }
+    });
     return { state: "not_requested" };
+  }
+  private async focusHandedOver(context: CommandContext, page: EnginePageStamp): Promise<void> {
+    for (const until = performance.now() + 500; performance.now() < until;) {
+      try { await this.resolver.focused(context, page); return; }
+      catch { await this.waitForCondition(context, context.deadline, 25); }
+    }
   }
 
   private async pressGlobal(context: CommandContext, page: EnginePageStamp, keys: readonly string[] | undefined, text: string | undefined): Promise<EnginePostcondition> {
@@ -926,7 +939,7 @@ export class PageExecutor implements EngineExecutor {
       await this.input!.chord(this.directory.binding(page, 1), keys, async () => undefined);
       return { state: "not_requested" };
     }
-    return this.press(context, binding, keys, text);
+    return this.press(context, binding, keys, text, true);
   }
 
   private async select(context: CommandContext, binding: NodeBinding, facts: Awaited<ReturnType<TargetResolver["inspect"]>>, value: string): Promise<EnginePostcondition> {

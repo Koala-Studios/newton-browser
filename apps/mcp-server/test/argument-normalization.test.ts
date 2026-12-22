@@ -120,6 +120,13 @@ test("an output budget below the minimum is raised to it", () => {
   assert.equal((read.args as { maxBytes: number }).maxBytes, 2048);
 });
 
+test("a sequence whose maxBytes cannot hold its receipt gets the least that can", () => {
+  const steps = Array.from({ length: 4 }, () => ({ kind: "reload" }));
+  const raised = normalizeToolArguments("browser.act", { sessionId: "s1", command: { commandId: 1, maxBytes: 2048, action: { kind: "sequence", steps } } });
+  assert.equal(parseEngineCommand((raised.args as { command: unknown }).command).maxBytes, 2304);
+  assert.deepEqual(raised.normalized, ["command.maxBytes 2048 → 2304"]);
+});
+
 // A worker read the schema as { sessionId, commandId, afterPrevious, command } and was refused (2026-12-22).
 test("every command option written beside command moves into it", () => {
   const moved = normalizeToolArguments("browser.act", { sessionId: "s1", commandId: 2, afterPrevious: true, observe: "none", command: { action: { kind: "reload" } } });

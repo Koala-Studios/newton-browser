@@ -78,7 +78,9 @@ test("a sidebar click scrolls a cross-site preview in a borrowed background tab"
   const { executor, close, evaluate, routes } = fixture;
   try {
     await executor.start(`http://127.0.0.1:${port}/`, { timeoutMs: 15_000 });
-    const [main, preview] = routes();
+    const [main] = routes();
+    let preview;
+    for (const deadline = Date.now() + 5000; Date.now() < deadline && !preview;) { preview = routes().find(route => route !== main); if (!preview) await new Promise(resolve => setTimeout(resolve, 50)); }
     assert.ok(preview && preview !== main);
     const engine = new SessionEngine("sidebar", executor);
     let clicked;

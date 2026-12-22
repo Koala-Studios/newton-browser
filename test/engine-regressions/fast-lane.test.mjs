@@ -30,11 +30,11 @@ const SHIFT = `<!doctype html><title>Shift</title><div id="late"></div><button i
 <div style="position:relative;margin-top:200px"><button>Under</button><div id="cover" style="position:absolute;inset:0;background:#fff">Notice</div></div>`;
 
 // A plain search box the page swaps for its scripted one, with the same name, another role and the text carried over: on
-// focus after `ms`, or (`gap`) on input, with the focus following only that much later.
+// focus after `ms`, on the first key when `key` is set, or (`gap`) on input, with the focus following only that much later.
 const SWAP = `<!doctype html><title>Swap</title><form onsubmit="event.preventDefault();document.title='Found '+document.querySelector('input').value"><input type="search" aria-label="Search shop"></form>
 <script>const at=new URLSearchParams(location.search),gap=at.get('gap'),old=document.querySelector('input');
 const swap=()=>{const next=document.createElement('input');next.type='search';next.setAttribute('role','combobox');next.setAttribute('aria-label','Search shop');next.setAttribute('aria-expanded','false');next.value=old.value;old.replaceWith(next);gap?setTimeout(()=>next.focus(),Number(gap)):next.focus();};
-old.addEventListener(gap?'input':'focus',()=>gap?swap():setTimeout(swap,Number(at.get('ms'))),{once:true});</script>`;
+old.addEventListener(gap?'input':at.has('key')?'keydown':'focus',()=>gap||at.has('key')?swap():setTimeout(swap,Number(at.get('ms'))),{once:true});</script>`;
 
 async function withPage(run) {
   const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });
@@ -105,9 +105,12 @@ test("a field the page swaps for its scripted one is filled, and Enter waits for
       assert.equal(done.postcondition.state, "met", `${ms} ms: ${JSON.stringify(done)}`);
       assert.equal(await evaluate("document.querySelector('input').value"), "tea");
     }
-    const entered = await act({ kind: "sequence", steps: [{ kind: "navigate", url: `${origin}/swap?gap=250` }, fill, { kind: "press", keys: ["Enter"] }, { kind: "wait_for", title: "Found tea", timeoutMs: 3000 }] }, { observe: "local" });
-    assert.equal(entered.postcondition.state, "met", JSON.stringify(entered));
-    assert.equal(entered.observation.title, "Found tea");
+    // While nothing has the focus, and in the middle of the keystroke itself.
+    for (const when of ["gap=250", "key=1"]) {
+      const entered = await act({ kind: "sequence", steps: [{ kind: "navigate", url: `${origin}/swap?${when}` }, fill, { kind: "press", keys: ["Enter"] }, { kind: "wait_for", title: "Found tea", timeoutMs: 3000 }] }, { observe: "local" });
+      assert.equal(entered.postcondition.state, "met", `${when}: ${JSON.stringify(entered)}`);
+      assert.equal(entered.observation.title, "Found tea");
+    }
     // A field that left for good, as in a dialog that closed, hands its focus to nobody: the key goes to the page.
     assert.equal((await act({ kind: "fill", target: { kind: "semantic", role: "combobox", name: "Search shop" }, value: "mug" })).reason, "completed");
     await evaluate("document.querySelector('input').remove();addEventListener('keydown',event=>{document.title='Key '+event.key})");

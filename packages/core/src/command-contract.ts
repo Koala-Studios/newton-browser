@@ -414,6 +414,8 @@ function parseInputAction(raw: unknown): EngineInputAction {
   if (value.kind === "wait_for") return parseWait(raw);
   throw new EngineError("unsupported_capability");
 }
+/** The least maxBytes that always holds a receipt of this many steps. */
+export function receiptBytes(steps: number): number { return 1536 + steps * 192; }
 export function parseEngineCommand(raw: unknown): EngineCommand {
   const input = exactObject(raw, ["commandId", "pageId", "action", "timeoutMs", "observe", "maxBytes", "afterPrevious"]);
   const value = exactObject(input.action, ["kind", "target", "value", "steps", "waitFor", "state", "title", "timeoutMs", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at"]);
@@ -426,8 +428,7 @@ export function parseEngineCommand(raw: unknown): EngineCommand {
   if (input.observe !== undefined && input.observe !== "local" && input.observe !== "none" && input.observe !== "screenshot" || input.afterPrevious !== undefined && typeof input.afterPrevious !== "boolean") throw new EngineError("invalid_arguments");
   const maxBytes = boundedInteger(input.maxBytes ?? ENGINE_LIMITS.defaultOutputBytes, 2048, ENGINE_LIMITS.maxOutputBytes);
   // Bounded host fields and one small step record per input; reserve before input.
-  const required = 1536 + (action.kind === "sequence" ? action.steps.length : 1) * 192;
-  if (maxBytes < required) throw new EngineError("output_budget");
+  if (maxBytes < receiptBytes(action.kind === "sequence" ? action.steps.length : 1)) throw new EngineError("output_budget");
   return Object.freeze({ commandId: boundedInteger(input.commandId, 1, Number.MAX_SAFE_INTEGER),
     ...(input.pageId === undefined ? {} : { pageId: boundedString(input.pageId, 120) }), action,
     timeoutMs: input.timeoutMs === undefined ? defaultCommandTimeout(action) : boundedInteger(input.timeoutMs, 1, ENGINE_LIMITS.maxTimeoutMs),
