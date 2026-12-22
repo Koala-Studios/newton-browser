@@ -1,4 +1,4 @@
-import { deflateSync, inflateSync } from "node:zlib";
+import { crc32, deflateSync, inflateSync } from "node:zlib";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 export const MAX_RASTER_PIXELS = 20_000_000;
@@ -33,22 +33,29 @@ export function maskCapturedPng(
     throw new Error("invalid_raster_mask_png");
   }
 
-  const parsed = parsePng(input);
-  const scaleX = parsed.width / clip.width;
-  const scaleY = parsed.height / clip.height;
+  const packed = readPng(input);
+  const scaleX = packed.width / clip.width;
+  const scaleY = packed.height / clip.height;
   if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || scaleX <= 0 || scaleY <= 0) {
     throw new Error("invalid_raster_mask_geometry");
   }
 
-  let appliedRegions = 0;
+  const boxes: { left: number; top: number; right: number; bottom: number }[] = [];
   for (const region of regions) {
     if (!validRegion(region)) throw new Error("invalid_raster_mask_geometry");
-    const left = clamp(Math.floor((region.x - clip.x) * scaleX), 0, parsed.width);
-    const top = clamp(Math.floor((region.y - clip.y) * scaleY), 0, parsed.height);
-    const right = clamp(Math.ceil((region.x + region.width - clip.x) * scaleX), 0, parsed.width);
-    const bottom = clamp(Math.ceil((region.y + region.height - clip.y) * scaleY), 0, parsed.height);
-    if (right <= left || bottom <= top) continue;
-    appliedRegions += 1;
+    const left = clamp(Math.floor((region.x - clip.x) * scaleX), 0, packed.width);
+    const top = clamp(Math.floor((region.y - clip.y) * scaleY), 0, packed.height);
+    const right = clamp(Math.ceil((region.x + region.width - clip.x) * scaleX), 0, packed.width);
+    const bottom = clamp(Math.ceil((region.y + region.height - clip.y) * scaleY), 0, packed.height);
+    if (right > left && bottom > top) boxes.push({ left, top, right, bottom });
+  }
+  // Nothing to cover: Chromium's own compressed pixels go out as they are, without the ancillary chunks.
+  if (!boxes.length) {
+    const plain = Buffer.concat([PNG_SIGNATURE, pngChunk("IHDR", packed.header), pngChunk("IDAT", packed.data), pngChunk("IEND", Buffer.alloc(0))]);
+    return { base64: plain.toString("base64"), width: packed.width, height: packed.height, appliedRegions: 0 };
+  }
+  const parsed = unpackPng(packed);
+  for (const { left, top, right, bottom } of boxes) {
     for (let y = top; y < bottom; y += 1) {
       const row = y * parsed.width * parsed.channels;
       for (let x = left; x < right; x += 1) {
@@ -61,7 +68,7 @@ export function maskCapturedPng(
     }
   }
   const encoded = encodePng(parsed.width, parsed.height, parsed.channels, parsed.pixels);
-  return { base64: encoded.toString("base64"), width: parsed.width, height: parsed.height, appliedRegions };
+  return { base64: encoded.toString("base64"), width: parsed.width, height: parsed.height, appliedRegions: boxes.length };
 }
 
 export type TileDigests = Readonly<{ width: number; height: number; tile: number; columns: number; digests: Uint32Array }>;
@@ -72,7 +79,7 @@ export function pngTileDigests(base64: string, tile = 32): TileDigests {
   if (input.length === 0 || input.length > MAX_COMPRESSED_BYTES || !input.subarray(0, 8).equals(PNG_SIGNATURE)) {
     throw new Error("invalid_raster_mask_png");
   }
-  const parsed = parsePng(input);
+  const parsed = unpackPng(readPng(input));
   const columns = Math.ceil(parsed.width / tile), rows = Math.ceil(parsed.height / tile);
   const digests = new Uint32Array(columns * rows).fill(0x811c9dc5);
   const stride = parsed.width * parsed.channels;
@@ -112,11 +119,15 @@ export function sameTilesNear(before: TileDigests, after: TileDigests, x: number
   return true;
 }
 
-function parsePng(input: Buffer): { width: number; height: number; channels: 3 | 4; pixels: Buffer } {
+type PackedPng = Readonly<{ width: number; height: number; channels: 3 | 4; header: Buffer; data: Buffer }>;
+
+/** The checked chunks of a PNG, its pixels still compressed. */
+function readPng(input: Buffer): PackedPng {
   let offset = PNG_SIGNATURE.length;
   let width = 0;
   let height = 0;
   let channels: 3 | 4 | null = null;
+  let header = PNG_SIGNATURE;
   let sawHeader = false;
   let sawEnd = false;
   const idat: Buffer[] = [];
@@ -147,6 +158,7 @@ function parsePng(input: Buffer): { width: number; height: number; channels: 3 |
         throw new Error("unsupported_raster_mask_png");
       }
       channels = colorType === 6 ? 4 : 3;
+      header = Buffer.from(data);
       sawHeader = true;
     } else if (type === "IDAT") {
       if (!sawHeader || sawEnd) throw new Error("invalid_raster_mask_png");
@@ -164,10 +176,13 @@ function parsePng(input: Buffer): { width: number; height: number; channels: 3 |
   if (!sawHeader || !sawEnd || offset !== input.length || channels === null || idat.length === 0) {
     throw new Error("invalid_raster_mask_png");
   }
+  return { width, height, channels, header, data: Buffer.concat(idat) };
+}
 
+function unpackPng({ width, height, channels, data }: PackedPng): { width: number; height: number; channels: 3 | 4; pixels: Buffer } {
   const rowBytes = width * channels;
   const expectedBytes = (rowBytes + 1) * height;
-  const inflated = inflateSync(Buffer.concat(idat), { maxOutputLength: expectedBytes + 1 });
+  const inflated = inflateSync(data, { maxOutputLength: expectedBytes + 1 });
   if (inflated.length !== expectedBytes) throw new Error("invalid_raster_mask_png");
   const pixels = Buffer.allocUnsafe(rowBytes * height);
   let sourceOffset = 0;
@@ -220,7 +235,7 @@ function encodePng(width: number, height: number, channels: 3 | 4, pixels: Buffe
   return Buffer.concat([
     PNG_SIGNATURE,
     pngChunk("IHDR", header),
-    pngChunk("IDAT", deflateSync(scanlines, { level: 9 })),
+    pngChunk("IDAT", deflateSync(scanlines, { level: 6 })),
     pngChunk("IEND", Buffer.alloc(0)),
   ]);
 }
@@ -233,22 +248,6 @@ function pngChunk(type: string, data: Buffer): Buffer {
   data.copy(output, 8);
   output.writeUInt32BE(crc32(Buffer.concat([typeBytes, data])), data.length + 8);
   return output;
-}
-
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let index = 0; index < table.length; index += 1) {
-    let value = index;
-    for (let bit = 0; bit < 8; bit += 1) value = (value & 1) !== 0 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-    table[index] = value >>> 0;
-  }
-  return table;
-})();
-
-function crc32(input: Buffer): number {
-  let crc = 0xffffffff;
-  for (const byte of input) crc = (CRC_TABLE[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
 }
 
 function validClip(value: CssCaptureClip): boolean {

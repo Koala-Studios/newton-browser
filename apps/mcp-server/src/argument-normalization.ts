@@ -6,7 +6,7 @@ import { ENGINE_WAIT_STATES } from "@newton-browser/core";
 
 type Value = Record<string, unknown>;
 const isObject = (value: unknown): value is Value => !!value && typeof value === "object" && !Array.isArray(value);
-const ACTION_KINDS = new Set(["fill", "type", "clear", "edit", "click", "hover", "drag", "click_at", "move", "select", "press", "scroll", "navigate", "back", "forward",
+const ACTION_KINDS = new Set(["fill", "type", "clear", "edit", "click", "check", "uncheck", "hover", "drag", "click_at", "move", "select", "press", "scroll", "navigate", "back", "forward",
   "reload", "wait_for", "dialog_accept", "dialog_dismiss", "resize", "set_files", "sequence"]);
 const WAIT_STATES = new Set<string>(ENGINE_WAIT_STATES);
 const WAIT_FIELDS = ["target", "state", "url", "title", "text", "value", "timeoutMs"] as string[];
@@ -18,6 +18,19 @@ const MAX_STEPS = 32;
 const MIN_OUTPUT_BYTES = 2048;
 const DRAG_KINDS = new Set(["drag_and_drop", "dragAndDrop", "drag_drop", "drag_to"]);
 const MAX_NOTES = 8;
+/** Other tools' names for the same action. */
+const KIND_ALIASES: Readonly<Record<string, string>> = {
+  goto: "navigate", go_to: "navigate", open: "navigate", open_url: "navigate", visit: "navigate", go_back: "back", go_forward: "forward", refresh: "reload",
+  tap: "click", left_click: "click", input: "fill", set_value: "fill", type_text: "type", insert_text: "type", select_option: "select", choose: "select",
+  key: "press", press_key: "press", keypress: "press", key_press: "press", upload: "set_files", upload_file: "set_files", upload_files: "set_files", set_input_files: "set_files",
+  wait: "wait_for", waitfor: "wait_for", wait_until: "wait_for", scroll_by: "scroll", set_viewport: "resize", accept_dialog: "dialog_accept", dismiss_dialog: "dialog_dismiss",
+  batch: "sequence", steps: "sequence", actions: "sequence", tick: "check", untick: "uncheck",
+};
+/** Names that also say which button or how many clicks. */
+const CLICK_ALIASES: Readonly<Record<string, Value>> = { double_click: { clickCount: 2 }, doubleclick: { clickCount: 2 }, dblclick: { clickCount: 2 }, triple_click: { clickCount: 3 },
+  right_click: { button: "right" }, rightclick: { button: "right" }, context_click: { button: "right" }, middle_click: { button: "middle" } };
+const TARGET_KINDS = new Set(["fill", "type", "clear", "edit", "click", "check", "uncheck", "hover", "drag", "select", "press", "scroll", "set_files"]);
+const SCROLL_STEP = 600;
 
 /** `tool` is set when the call can only mean another tool (browser.command carrying an action means browser.act). */
 export type NormalizedArguments = { args: unknown; normalized: string[]; tool?: string };
@@ -58,6 +71,10 @@ function normalizeAct(args: Value, note: (text: string) => void): void {
     note("command fields → command");
   }
   if (!isObject(args.command)) return;
+  if (Array.isArray(args.command.action)) { args.command.action = { kind: "sequence", steps: args.command.action }; note("action list → sequence"); }
+  else if (typeof args.command.action === "string" && ["back", "forward", "reload"].includes(knownKind(args.command.action) ?? "")) {
+    args.command.action = { kind: args.command.action }; note("action string → { kind }");
+  }
   const command = args.command;
   // Command options written beside `command` instead of inside it.
   for (const key of COMMAND_FIELDS) {
@@ -86,6 +103,13 @@ function normalizeAct(args: Value, note: (text: string) => void): void {
 
 /** `waitFor` on an action that has none of its own (navigate, fill, …) means: do it, then wait. */
 function splitWait(step: unknown, path: string, note: (text: string) => void): unknown[] {
+  // Other tools submit a form from the fill itself.
+  if (isObject(step) && (step.kind === "fill" || step.kind === "type") && typeof step.submit === "boolean") {
+    const { submit, waitFor: after, ...action } = step;
+    note(submit ? `${path}.submit → a following press of Enter` : `${path}.submit false dropped`);
+    const steps = submit ? [action, { kind: "press", target: action.target, keys: ["Enter"] }] : [action];
+    return isObject(after) && after.kind === undefined ? [...steps, { kind: "wait_for", ...after }] : steps;
+  }
   if (!isObject(step) || !isObject(step.waitFor) || typeof step.kind !== "string" || WAITING_KINDS.has(step.kind) || step.kind === "wait_for" || step.kind === "sequence") return [step];
   const { waitFor, ...action } = step;
   if (waitFor.kind !== undefined) return [step];
@@ -93,10 +117,38 @@ function splitWait(step: unknown, path: string, note: (text: string) => void): u
   return [action, { kind: "wait_for", ...waitFor }];
 }
 
+const plainName = (name: string): string => name.replace(/([a-z])([A-Z])/gu, "$1_$2").replace(/[\s-]+/gu, "_").toLowerCase();
+/** The contract's kind for an action name written another way. */
+function knownKind(given: string): string | undefined {
+  const name = plainName(given);
+  return Object.hasOwn(CLICK_ALIASES, name) ? "click" : Object.hasOwn(KIND_ALIASES, name) ? KIND_ALIASES[name] : ACTION_KINDS.has(name) ? name : undefined;
+}
+
 function normalizeAction(action: Value, path: string, note: (text: string) => void): void {
-  if (action.kind === undefined && typeof action.type === "string" && ACTION_KINDS.has(action.type)) {
+  if (action.kind === undefined && typeof action.type === "string" && (ACTION_KINDS.has(action.type) || knownKind(action.type))) {
     action.kind = action.type; delete action.type;
     note(`${path}.type → ${path}.kind`);
+  }
+  // `{ click: { target } }`: the kind written as the only key.
+  const keys = Object.keys(action);
+  if (keys.length === 1 && isObject(action[keys[0]!]) && ACTION_KINDS.has(keys[0]!)) {
+    const kind = keys[0]!, fields = action[kind] as Value;
+    if (fields.kind === undefined) { delete action[kind]; Object.assign(action, fields, { kind }); note(`${path}.${kind} → ${path}.kind`); }
+  }
+  if (typeof action.kind === "string" && !ACTION_KINDS.has(action.kind)) {
+    const given = action.kind, click = CLICK_ALIASES[plainName(given)], kind = knownKind(given);
+    if (kind) { action.kind = kind; for (const key of Object.keys(click ?? {})) action[key] ??= click![key]; note(`${path}.kind "${given}" → "${kind}"`); }
+  }
+  if (action.kind === "sequence") {
+    for (const key of ["actions", "commands"]) if (action.steps === undefined && Array.isArray(action[key])) { action.steps = action[key]; delete action[key]; note(`${path}.${key} → ${path}.steps`); }
+    return;
+  }
+  if (typeof action.kind === "string" && TARGET_KINDS.has(action.kind) && action.target === undefined && action.at === undefined) flatTarget(action, path, note);
+  if (action.kind === "navigate" && action.url === undefined && typeof action.value === "string") { action.url = action.value; delete action.value; note(`${path}.value → ${path}.url`); }
+  if (action.kind === "scroll") normalizeScroll(action, path, note);
+  if (action.kind === "set_files") {
+    for (const key of ["path", "file", "paths", "filePath"]) if (action.files === undefined && action[key] !== undefined) { action.files = action[key]; delete action[key]; note(`${path}.${key} → ${path}.files`); }
+    if (typeof action.files === "string") { action.files = [action.files]; note(`${path}.files → a list`); }
   }
   if (typeof action.kind === "string" && DRAG_KINDS.has(action.kind)) { note(`${path}.kind "${action.kind}" → "drag"`); action.kind = "drag"; }
   if (action.kind === "drag") {
@@ -112,9 +164,15 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
     }
     if (action.to !== undefined) action.to = normalizeTarget(action.to, `${path}.to`, note);
   }
+  // A field is named by its label.
+  if ((action.kind === "fill" || action.kind === "type" || action.kind === "clear") && isObject(action.target) && Object.keys(action.target).length === 1 && typeof action.target.label === "string") {
+    action.target = { kind: "semantic", role: "textbox", name: action.target.label }; note(`${path}.target.label → a textbox with that name`);
+  }
   if (action.target !== undefined) action.target = normalizeTarget(action.target, `${path}.target`, note);
   // press takes a chord as `keys`; `key`, or a string such as "Control+a", can only mean that chord.
   if (action.kind === "press") {
+    // A single key named as text by an action called "key" is that key, not typed text.
+    if (action.keys === undefined && action.key === undefined && typeof action.text === "string" && /^(?:Enter|Return|Tab|Escape|Esc|Backspace|Delete|Arrow(?:Up|Down|Left|Right)|Page(?:Up|Down)|Home|End)$/u.test(action.text)) { action.keys = [action.text]; delete action.text; note(`${path}.text → ${path}.keys`); }
     if (action.keys === undefined && action.key !== undefined) { action.keys = action.key; delete action.key; note(`${path}.key → ${path}.keys`); }
     if (typeof action.keys === "string") {
       const parts = action.keys.length > 1 && action.keys.includes("+") ? action.keys.split("+") : [action.keys];
@@ -127,6 +185,7 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
     note(`${path}.text → ${path}.value`);
   }
   if (action.kind === "select") {
+    if (action.value === undefined && typeof action.option === "string") { action.value = action.option; delete action.option; note(`${path}.option → ${path}.value`); }
     if (action.value === undefined && typeof action.label === "string") { action.value = action.label; delete action.label; note(`${path}.label → ${path}.value`); }
     if (isObject(action.value)) {
       const keys = Object.keys(action.value);
@@ -135,6 +194,7 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
     }
   }
   if (action.kind === "wait_for") {
+    if (action.timeoutMs === undefined && typeof action.timeout === "number") { action.timeoutMs = action.timeout; delete action.timeout; note(`${path}.timeout → ${path}.timeoutMs`); }
     // The condition is written on the wait itself. A nested waitFor, or a flat ref/selector/role, is lifted
     // and cleaned like any waitFor; a field given in both places is left for the strict check to refuse.
     const nested = isObject(action.waitFor) ? action.waitFor : {};
@@ -161,6 +221,7 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
 }
 
 function normalizeWaitFor(waitFor: Value, path: string, note: (text: string) => void): void {
+  if (waitFor.timeoutMs === undefined && typeof waitFor.timeout === "number") { waitFor.timeoutMs = waitFor.timeout; delete waitFor.timeout; note(`${path}.timeout → ${path}.timeoutMs`); }
   // `kind` used for the state (`{ kind: "visible", target }`), or for a target written flat (`{ kind: "ref", ref }`).
   if (typeof waitFor.kind === "string") {
     if (WAIT_STATES.has(waitFor.kind) && waitFor.state === undefined) { waitFor.state = waitFor.kind; delete waitFor.kind; note(`${path}.kind → ${path}.state`); }
@@ -188,10 +249,47 @@ function normalizeWaitFor(waitFor: Value, path: string, note: (text: string) => 
   numeric(waitFor, "timeoutMs", `${path}.timeoutMs`, note);
 }
 
+/** The element written on the action itself: `{ kind: "click", ref }`, `{ selector }`, `{ role, name }` or `{ element }`. */
+function flatTarget(action: Value, path: string, note: (text: string) => void): void {
+  const named = [action.element !== undefined ? "element" : "", action.ref !== undefined ? "ref" : "", action.selector !== undefined ? "selector" : "", action.role !== undefined && action.name !== undefined ? "role" : ""].filter(Boolean);
+  if (named.length !== 1) return;
+  const way = named[0]!, used = way === "role" ? ["role", "name", "exact"] : way === "ref" ? ["ref", "snapshotId"] : [way];
+  const target = way === "element" ? action.element : { kind: way === "role" ? "semantic" : way, ...Object.fromEntries(used.filter(key => action[key] !== undefined).map(key => [key, action[key]])) };
+  for (const key of used) delete action[key];
+  action.target = target;
+  note(`${path}.${way === "role" ? "role+name" : way} → ${path}.target`);
+}
+
+/** A wheel by direction or by one axis; `amount` below 30 counts wheel ticks, as other tools do. */
+function normalizeScroll(action: Value, path: string, note: (text: string) => void): void {
+  for (const [from, to] of [["deltaX", "x"], ["deltaY", "y"], ["dx", "x"], ["dy", "y"]] as const) if (action[to] === undefined && typeof action[from] === "number") { action[to] = action[from]; delete action[from]; note(`${path}.${from} → ${path}.${to}`); }
+  if (action.x === undefined && action.y === undefined && typeof action.direction === "string" && ["up", "down", "left", "right"].includes(action.direction)) {
+    const key = ["amount", "pixels", "distance"].find(name => typeof action[name] === "number"), given = key ? action[key] as number : undefined;
+    if (given !== undefined && given <= 0) return;
+    const size = given === undefined ? SCROLL_STEP : given < 30 ? given * 100 : given, sign = action.direction === "up" || action.direction === "left" ? -1 : 1;
+    const across = action.direction === "left" || action.direction === "right";
+    note(`${path}.direction "${action.direction}" → ${across ? "x" : "y"} ${sign * size}`);
+    action.x = across ? sign * size : 0; action.y = across ? 0 : sign * size;
+    delete action.direction; if (key) delete action[key];
+  }
+  if (typeof action.x === "number" && action.y === undefined) action.y = 0;
+  if (typeof action.y === "number" && action.x === undefined) action.x = 0;
+}
+
 /** `"e12"` is a ref; an object with exactly one way to find the element gets its `kind`. */
 function normalizeTarget(target: unknown, path: string, note: (text: string) => void): unknown {
   if (typeof target === "string" && REF.test(target)) { note(`${path} "${target}" → { kind: "ref" }`); return { kind: "ref", ref: target }; }
-  if (!isObject(target) || target.kind !== undefined) return target;
+  if (typeof target === "string") {
+    const bracketed = /^\[(e\d{1,9})\]$/u.exec(target);
+    if (bracketed) { note(`${path} "${target}" → { kind: "ref" }`); return { kind: "ref", ref: bracketed[1] }; }
+    if (/^[#.[]/u.test(target)) { note(`${path} "${target.slice(0, 40)}" → { kind: "selector" }`); return { kind: "selector", selector: target }; }
+    return target;
+  }
+  if (!isObject(target)) return target;
+  if (target.kind === "ref" && typeof target.ref === "string" && /^\[e\d{1,9}\]$/u.test(target.ref)) { note(`${path}.ref "${target.ref}" → "${target.ref.slice(1, -1)}"`); return { ...target, ref: target.ref.slice(1, -1) }; }
+  if (target.kind === "role" || target.kind === "css") { const kind = target.kind === "css" ? "selector" : "semantic"; note(`${path}.kind "${target.kind}" → "${kind}"`); target.kind = kind; }
+  if (target.css !== undefined && target.selector === undefined && (target.kind === undefined || target.kind === "selector")) { target.selector = target.css; delete target.css; note(`${path}.css → ${path}.selector`); }
+  if (target.kind !== undefined) return target;
   const ways = [target.ref !== undefined ? "ref" : "", target.selector !== undefined ? "selector" : "", target.role !== undefined && target.name !== undefined ? "semantic" : ""].filter(Boolean);
   if (ways.length !== 1) return target;
   note(`${path}.kind = "${ways[0]}"`);

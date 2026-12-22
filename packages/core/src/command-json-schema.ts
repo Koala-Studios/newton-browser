@@ -35,6 +35,7 @@ const waitFor = {
 };
 const click = { type: "object", properties: { kind: { const: "click" }, target, waitFor, button: { enum: ["left", "right", "middle"] }, clickCount: { type: "integer", minimum: 1, maximum: 3 } }, required: ["kind", "target"], additionalProperties: false };
 const hover = { type: "object", properties: { kind: { const: "hover" }, target, waitFor }, required: ["kind", "target"], additionalProperties: false };
+const check = { type: "object", description: "Set a checkbox, radio or switch; no click when it already is.", properties: { kind: { enum: ["check", "uncheck"] }, target }, required: ["kind", "target"], additionalProperties: false };
 const drag = { type: "object", description: "Drag target and drop it on to: native HTML5 drag and drop or a mouse-driven drag.", properties: { kind: { const: "drag" }, target, to: target, waitFor }, required: ["kind", "target", "to"], additionalProperties: false };
 const clickAt = { type: "object", description: "x and y are pixels of the captureId screenshot's own image (a clipped or scaled one included), not page coordinates.", properties: { kind: { enum: ["click_at", "move"] }, captureId: { type: "string", minLength: 1, maxLength: 120 }, x: { type: "number" }, y: { type: "number" }, waitFor }, required: ["kind", "captureId", "x", "y"], additionalProperties: false };
 const select = { type: "object", properties: { kind: { const: "select" }, target, value: { type: "string", maxLength: 65536, description: "The option's value or its visible label." } }, required: ["kind", "target", "value"], additionalProperties: false };
@@ -55,7 +56,7 @@ const dialogAccept = { type: "object", properties: { kind: { const: "dialog_acce
 const dialogDismiss = { type: "object", properties: { kind: { const: "dialog_dismiss" }, dialogId: { type: "string", minLength: 1, maxLength: 120, description: "Optional when the page has one open dialog." } }, required: ["kind"], additionalProperties: false };
 const resize = {type:'object',description:'Resize the page in CSS pixels. An owned browser resizes its window; a tab in the operator\'s own Chrome renders at that size without resizing their window.',properties:{kind:{const:'resize'},width:{type:'integer',minimum:320,maximum:7680},height:{type:'integer',minimum:240,maximum:4320}},required:['kind','width','height'],additionalProperties:false};
 const setFiles = {type:'object',properties:{kind:{const:'set_files'},target,files:{type:'array',description:'Exact absolute local paths: PNG/JPEG/WebP/GIF/SVG/MP4/WebM, or HTML/ZIP/CSV/PDF/JSON for import dialogs; 50 MiB per file, 200 MiB total. Hidden native file inputs can be targeted explicitly, or target the upload button or label: it resolves to its own file input.',minItems:1,maxItems:8,items:{type:'string',minLength:1,maxLength:32768}}},required:['kind','target','files'],additionalProperties:false};
-const primitives = [fill, type, clear, edit, click, hover, drag, clickAt, select, press, scroll, navigate, history, wait, dialogAccept, dialogDismiss, resize, setFiles];
+const primitives = [fill, type, clear, edit, click, check, hover, drag, clickAt, select, press, scroll, navigate, history, wait, dialogAccept, dialogDismiss, resize, setFiles];
 // JSON Schema applies sibling properties and oneOf together. Keep the empty
 // property declarations in each variant so its strict field allowlist survives;
 // validate the repeated subtrees once at the enclosing object instead.
@@ -75,6 +76,7 @@ export const ENGINE_COMMAND_SCHEMA = {
           required: ["kind", "steps"], additionalProperties: false }],
     },
     timeoutMs: { type: "integer", minimum: 1, maximum: 120000, description: "Default 10000 plus the timeoutMs of the waits in the command." },
-    observe: { enum: ["local", "none"], default: "local" }, maxBytes: { type: "integer", minimum: 2048, maximum: 65536, default: 8192 },
+    observe: { enum: ["local", "screenshot", "none"], default: "local", description: "What comes back after the action: nearby controls, a picture of the page (no separate screenshot call), or nothing." },
+    afterPrevious: { type: "boolean", description: "Run only if the previous commandId succeeded. Send several in one turn, each with the next commandId; a failure stops the rest." }, maxBytes: { type: "integer", minimum: 2048, maximum: 65536, default: 8192 },
   }, required: ["commandId", "action"], additionalProperties: false,
 };

@@ -7,7 +7,7 @@ import {createNewtonIdentity,openProfileStore} from '../../apps/mcp-server/src/b
 import {EngineHost,ownedEngineConnection} from '../../apps/mcp-server/src/browser-runtime/engine-host.ts';
 import {handleEngineMcp} from '../../apps/mcp-server/src/engine-mcp.ts';
 
-// Dec 8 2026, Forms QA (Docket #726-#728): page coordinates sent against a clipped capture clicked something else and
+// Dec 8 2026, a release check: page coordinates sent against a clipped capture clicked something else and
 // the receipt only said the dispatch was acknowledged; a screenshot right after a click caught an app frame mid-load
 // and nothing said so. Receipts now name what a point hit and the navigation a click started, and a screenshot says
 // the page is still loading.

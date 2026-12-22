@@ -257,10 +257,12 @@ export async function handleEngineMcp(host: EngineHost, message: ModernMcpReques
 export function withNormalized(result: unknown, normalized: readonly string[]): unknown {
   if (!normalized.length || !result || typeof result !== "object") return result;
   const content = (result as { content?: unknown }).content;
-  const first = Array.isArray(content) ? content[0] as { type?: unknown; text?: unknown } | undefined : undefined;
+  // A picture comes before the text.
+  const index = Array.isArray(content) ? content.findIndex(part => (part as { type?: unknown } | null)?.type === "text") : -1;
+  const first = index < 0 ? undefined : (content as { type?: unknown; text?: unknown }[])[index];
   if (!first || first.type !== "text" || typeof first.text !== "string") return result;
   let parsed: unknown;
   try { parsed = JSON.parse(first.text); } catch { return result; }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return result;
-  return { ...(result as object), content: [{ ...first, text: JSON.stringify({ ...parsed, normalized }) }, ...(content as unknown[]).slice(1)] };
+  return { ...(result as object), content: (content as unknown[]).map((part, position) => position === index ? { ...first, text: JSON.stringify({ ...parsed, normalized }) } : part) };
 }

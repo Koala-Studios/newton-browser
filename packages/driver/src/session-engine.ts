@@ -26,6 +26,7 @@ export interface EngineExecutor {
   readRecords?(context:CommandContext,page:EnginePageStamp,budget:EngineObservationBudget,shape:EngineRecordShape,scope?:EngineTarget,query?:EngineControlQuery):Promise<EngineObservation>;
   readDocument?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, cursor?: string, scope?: EngineTarget): Promise<EngineObservation>;
   screenshot?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, options: unknown): Promise<EngineObservation>;
+  screenshotAfterAction?(context: CommandContext, page: EnginePageStamp): Promise<EngineObservation>;
   /** The focused element, across frames and shadow roots, with its focus-visible state and focus indicator styles. */
   readFocus?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<EngineObservation>;
   /** Bounded layout facts of the scope or page: boxes past the viewport, text past its box, images not loaded, overlaps. */
@@ -216,6 +217,14 @@ export class SessionEngine {
     item.record.state = { commandId: item.record.id, state: "running", dispatch: "not_started" };
     void this.run(item, context);
   }
+  /** A command written before its predecessor's result was seen runs only on a success, so a failure stops the rest. */
+  private requirePrevious(commandId: number): void {
+    if (commandId === 1) return;
+    let previous: EngineCommandState | undefined;
+    try { previous = this.store.get(commandId - 1); } catch { /* its receipt expired */ }
+    if (previous?.state === "finished" && previous.reason === "completed" && (previous.postcondition.state === "met" || previous.postcondition.state === "not_requested")) return;
+    throw new EngineError("previous_failed");
+  }
   private async run(item: QueueItem, context: CommandContext): Promise<void> {
     const steps: EngineStepReceipt[] = [];
     let observation: EngineObservation = { state: "none" };
@@ -231,7 +240,8 @@ export class SessionEngine {
           postcondition = { state: "unknown", kind: postconditionKind(actions[index]!) };
           try {
             context.checkpoint();
-            const stepPage = index === 0 ? item.page : this.executor.bindPage(item.page.pageId);
+            if (index === 0 && item.command.afterPrevious) this.requirePrevious(item.command.commandId);
+            const stepPage = index === 0 && !item.command.afterPrevious ? item.page : this.executor.bindPage(item.page.pageId);
             postcondition = await this.executor.act(context, stepPage, actions[index]!, item.host);
             context.checkpoint();
             steps.push({ index, dispatch: context.since(mark), postcondition, ...this.executor.takeStepFacts?.() });
@@ -247,7 +257,13 @@ export class SessionEngine {
         }
       }
       actionPhaseFinished = !context.cancellation;
-      if (!context.cancellation && item.command.observe === "local") {
+      if (!context.cancellation && item.command.observe === "screenshot" && failure !== "previous_failed") {
+        try {
+          if (!this.executor.screenshotAfterAction) throw new EngineError("unsupported_capability");
+          observation = await this.executor.screenshotAfterAction(context, this.executor.bindPage(item.page.pageId));
+        } catch (error) { observation = { state: "unavailable", errorCode: engineErrorCode(error), ...(error instanceof EngineError && error.detail ? { detail: error.detail } : {}) }; }
+      }
+      if (!context.cancellation && item.command.observe === "local" && failure !== "previous_failed") {
         try {
           const page = this.executor.bindPage(item.page.pageId);
           // Bound the final receipt envelope, not an unrelated fixed node allowance.

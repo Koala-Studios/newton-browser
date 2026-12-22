@@ -12,8 +12,8 @@ test('factored command schema keeps enclosing target and waitFor constraints wit
   assert.ok(sequence);
   assert.deepEqual(Object.keys(action.properties).sort(), ['target', 'waitFor']);
   assert.deepEqual(Object.keys(sequence.properties.steps.items.properties).sort(), ['target', 'waitFor']);
-  assert.equal(action.oneOf.length, 19);
-  assert.equal(sequence.properties.steps.items.oneOf.length, 18);
+  assert.equal(action.oneOf.length, 20);
+  assert.equal(sequence.properties.steps.items.oneOf.length, 19);
 
   for (const branch of [...action.oneOf.filter(branch => branch !== sequence), ...sequence.properties.steps.items.oneOf]) {
     assert.equal(branch.additionalProperties, false);
@@ -33,14 +33,14 @@ test('factored command schema reconstructs the expanded target and waitFor branc
   assert.equal(action.properties, undefined);
   assert.equal(sequence.properties.steps.items.properties, undefined);
   assert.equal(countEmptyPlaceholders(expanded), 0);
-  // 22 action targets plus the target inside each of the 10 waitFor copies.
-  assert.equal(countPropertySchema(expanded, 'target'), 32);
+  // 24 action targets plus the target inside each of the 10 waitFor copies.
+  assert.equal(countPropertySchema(expanded, 'target'), 34);
   // click, hover, drag and click_at take waitFor, as actions and as sequence steps; wait_for carries its condition itself.
   assert.equal(countPropertySchema(expanded, 'waitFor'), 8);
 
   const primitiveKinds = action.oneOf.filter(branch => branch !== sequence).map(branch => branch.properties.kind.const ?? branch.properties.kind.enum);
   assert.deepEqual(primitiveKinds, [
-    'fill', 'type', 'clear', 'edit', 'click', 'hover', 'drag', ['click_at', 'move'], 'select', 'press', 'scroll',
+    'fill', 'type', 'clear', 'edit', 'click', ['check', 'uncheck'], 'hover', 'drag', ['click_at', 'move'], 'select', 'press', 'scroll',
     'navigate', ['back', 'forward', 'reload'], 'wait_for', 'dialog_accept', 'dialog_dismiss', 'resize', 'set_files',
   ]);
   assert.equal(sequence.properties.steps.items.oneOf.every(branch => branch.additionalProperties === false), true);

@@ -51,7 +51,7 @@ test('adapter worker starts with the browser and on tab activity so its native c
   assert.equal(connections,1);
 });
 
-// Frank's Mac, Dec 15 2026: after its native host was killed, the add-on stayed unreachable until its setup page was
+// An operator's Mac, Dec 15 2026: after its native host was killed, the add-on stayed unreachable until its setup page was
 // opened, because the worker connected once at start and never again.
 test('adapter worker starts a new native host when its host exits, releasing the old connections\' tabs',{timeout:8000},async()=>{
   const bundled=await build({entryPoints:[fileURLToPath(new URL('../apps/tab-adapter/src/worker.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',logLevel:'silent'});

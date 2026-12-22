@@ -3758,3 +3758,30 @@ the oldest retired and the add-on told; pending or recently used connections are
 `native_connection_capacity`; the real native-host entry exits on port close) and tab-adapter-response (port
 disconnect: no new host on 0.7.47 within 3 s; on 0.7.48 a new host after 1 s, same instance, the old claim released and
 a new claim accepted).
+
+## Waits and named clicks gave up while embedded frames came and went — 2026-12-22 (fixed in 0.7.49)
+
+Found in six weeks of agent transcripts: of 1,763 waits that followed a navigate or reload in one command, 269 ended
+`evidence_unavailable` after a median 1.4 s of a budget near 30 s, and a report of named clicks inside an embedded admin
+app failing while a coordinate click on the same control worked. Repro (scripts/qa/repro-app-frame.mjs: an app in a
+cross-site frame, with small frames beside and inside it replaced every 70 to 90 ms): on 0.7.48 with the wait fix, 40 of
+40 named clicks were refused `search_incomplete` in under 1 ms; now 37 of 40 succeed at that rate, and all do at 130 ms.
+
+Root causes. A wait's check reads every frame; one replaced mid-read makes Chromium answer "no node with given id", which
+is not an engine error and was reported as `evidence_unavailable`, ending the wait. An action refused as soon as any frame
+was attaching, because a second match in it could not be ruled out, and never looked again. Neither had dispatched input,
+so looking again is safe. Checks are now bounded one by one and repeated to the wait's limit; an action's search is
+repeated for 1.5 s and then leaves out the frames that will not settle, still requiring exactly one match in the rest.
+Not reproduced: a wait after a navigate matching the previous page's text.
+
+A download started by a link in the same cross-site frame was recorded once its click went through, so that report was
+the refused click, not a lost download event.
+
+## A long page's controls took a second to read — 2026-12-22 (fixed in 0.7.49)
+
+An observation asked Chromium for 14 roles over the whole accessibility tree, and each query walks all of it: 0.6 to
+1.6 s on a long article, a reference page and a specification. One DOM pass now names the candidates and only those are
+read. scripts/qa/compare-reads.mjs reads a page both ways: on 14 public sites nothing the queries found was missing, after
+two corrections it showed (a `main` with `display: contents` counted as hidden; ancestors of links spent the expansion
+bound). The first version of its test passed on a page too shallow to use either path; it now asserts the pass ran.
+

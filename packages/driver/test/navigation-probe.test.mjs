@@ -15,10 +15,22 @@ test('condition probe crossing a navigation retries reads in the new document wi
   executor.waitFact=async()=>{if(++probes===1){executor.directory.navigate('page',{frameId:'frame',route:'route',loaderId:'new'});throw new EngineError('stale_target');}return true;};
   try {assert.equal((await executor.waitFor(context,executor.bindPage(),{text:'article'})).state,'met');assert.equal(probes,2);}finally{context.dispose();}
 });
-test('condition probe failures in an unchanged document are not concealed by retry',async()=>{
+// An embedded frame replaced mid-read fails a probe without touching the page's own document, so a wait keeps looking
+// until its own limit and then reports why; it used to give up on the first one, a second into a five-second wait.
+test('condition probe failures in an unchanged document are retried until the wait ends, then reported',async()=>{
   const executor=setup(),context=new CommandContext(1000);let probes=0;
   executor.waitFact=async()=>{probes++;throw new EngineError('evidence_unavailable');};
-  try {await assert.rejects(executor.waitFor(context,executor.bindPage(),{text:'article'}),/evidence_unavailable/);assert.equal(probes,1);}finally{context.dispose();}
+  try {await assert.rejects(executor.waitFor(context,executor.bindPage(),{text:'article',timeoutMs:600}),/evidence_unavailable/);assert.ok(probes>1);}finally{context.dispose();}
+});
+test('a probe that failed on a replaced frame finds the text once it appears',async()=>{
+  const executor=setup(),context=new CommandContext(1000);let probes=0;
+  executor.waitFact=async()=>{if(++probes<3)throw new Error('cdp_protocol_error');return true;};
+  try {assert.equal((await executor.waitFor(context,executor.bindPage(),{text:'article'})).state,'met');assert.equal(probes,3);}finally{context.dispose();}
+});
+test('a command the caller got wrong is refused at once, not retried',async()=>{
+  const executor=setup(),context=new CommandContext(1000);let probes=0;
+  executor.waitFact=async()=>{probes++;throw new EngineError('invalid_arguments');};
+  try {await assert.rejects(executor.waitFor(context,executor.bindPage(),{text:'article'}),/invalid_arguments/);assert.equal(probes,1);}finally{context.dispose();}
 });
 
 test('a same-generation DOM invalidation retries only the read probe',async()=>{
@@ -28,10 +40,10 @@ test('a same-generation DOM invalidation retries only the read probe',async()=>{
   try{assert.equal((await executor.waitFor(context,executor.bindPage(),{text:'article'})).state,'met');assert.equal(probes,2);assert.equal(executor.bindPage().documentGeneration,generation);assert.equal(context.dispatch,'not_started');}finally{context.dispose();}
 });
 
-test('another page DOM invalidation cannot conceal a broken read on this page',async()=>{
+test('another page DOM invalidation does not turn a broken read on this page into an answer',async()=>{
   const executor=setup(),context=new CommandContext(1000);let probes=0;
   executor.waitFact=async()=>{probes++;executor.domRevisions.set('other',1);throw new EngineError('evidence_unavailable');};
-  try{await assert.rejects(executor.waitFor(context,executor.bindPage(),{text:'article'}),/evidence_unavailable/);assert.equal(probes,1);}finally{context.dispose();}
+  try{await assert.rejects(executor.waitFor(context,executor.bindPage(),{text:'article',timeoutMs:300}),/evidence_unavailable/);assert.ok(probes>=1);}finally{context.dispose();}
 });
 test('document snapshots wait for parsing and never retain the incomplete loading prefix',async()=>{
   const executor=setup(),context=new CommandContext(1000);let reads=0,wakes=0;

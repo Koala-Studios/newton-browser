@@ -76,7 +76,8 @@ export const DOCUMENT_READ_FUNCTION = String.raw`function(maxChars,maxNodes,useT
       if(value.length>remaining){value=value.slice(0,Math.max(0,remaining));truncated=true;}
       characters+=value.length;
       const combined=text+value;
-      matched=matched||combined.includes(matchText);
+      // A model reads what the page draws: text-transform and case are not part of the words.
+      matched=matched||combined.toLowerCase().includes(matchText.toLowerCase());
       // Keep only the suffix needed for a match across adjacent text nodes.
       // Retain one character for whitespace/newline normalization below.
       text=combined.slice(-Math.max(1,matchText.length-1));

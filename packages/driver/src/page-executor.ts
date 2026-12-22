@@ -3,7 +3,7 @@ import { ENGINE_ERRORS, EngineError, readableName, signInSiteName, asObservation
 import { CommandContext } from "./command-context.ts";
 import type { EngineConnection, EngineWire } from "./connection.ts";
 import { PageDirectory, type NodeBinding } from "./page-directory.ts";
-import { DRAWN_BOX, TargetResolver } from "./target-resolver.ts";
+import { DRAWN_BOX, TargetResolver, frameLeft } from "./target-resolver.ts";
 import { NativeInput } from "./native-input.ts";
 import { readGeometry } from './geometry-reader.ts';
 import { OPEN_SHADOW_CHILDREN_FUNCTION, DOCUMENT_READ_FUNCTION, FRAME_SCOPE_FUNCTION, documentChunk, boundDocumentUtf8 } from "./document-reader.ts";
@@ -135,7 +135,8 @@ type CaptureRecord = Readonly<{
   clip: { x: number; y: number; width: number; height: number };
   spatial: CaptureSpatialState;
   regions: readonly { x: number; y: number; width: number; height: number }[];
-  tiles: TileDigests;
+  /** Read only when a click_at checks its point; most captures are never clicked. */
+  tiles: () => TileDigests;
   /** Image pixels per CSS pixel: 1, or the screenshot's scale. click_at points are in image pixels. */
   scale: number;
   /** Taken of a clip the caller gave, so its points are not page points. */
@@ -248,6 +249,10 @@ const FILE_CHOOSER_MS = 2000;
 // The private pipe and the tab add-on's messages carry at most 4 MiB, and a lossless capture of a photo-heavy
 // viewport is larger. Its click_at tiles are then read in bands that fit, and the image goes out as a JPEG.
 const PNG_BAND_BYTES = 3 * 1024 * 1024;
+/** How long an action waits for embedded frames to settle before it searches without the ones that will not. */
+const SETTLE_MS = 1_500;
+/** Base64 bytes of the picture a receipt carries; a larger one goes out as a JPEG. */
+const ACTION_SCREENSHOT_BYTES = 1_536 * 1024;
 const JPEG_QUALITIES = [80, 60, 40] as const;
 const replyTooLarge = (error: unknown): boolean => {
   const code = (error as { code?: unknown } | undefined)?.code ?? (error as Error | undefined)?.message;
@@ -557,6 +562,26 @@ export class PageExecutor implements EngineExecutor {
       } finally { if (this.input === input) this.input = undefined; }
     }
   }
+  /** An action's target, found before any input. A page whose embedded frames are still coming or going gets a moment to
+   * settle instead of refusing the action at once; one that never settles (an ad reloading for good) is then searched
+   * without those frames. Nothing was dispatched yet, so searching again repeats no input. */
+  private async locate(context: CommandContext, page: EnginePageStamp, target: EngineTarget): Promise<NodeBinding> {
+    const started = performance.now();
+    for (;;) {
+      const waited = performance.now() - started;
+      try { return await this.resolver.resolve(context, page, target, undefined, waited >= SETTLE_MS); }
+      catch (error) {
+        if (context.cancellation || target.kind === "ref" || !frameLeft(error)) throw error;
+        // A page that moved to another document is not the one this action was meant for.
+        const same = this.directory.stamp(page.pageId).documentGeneration === page.documentGeneration;
+        if (!same || waited >= SETTLE_MS * 2 || context.deadline - performance.now() < 100) {
+          if (error instanceof EngineError) throw error;
+          throw new EngineError("search_incomplete", undefined, "Embedded frames kept being replaced during the search. Retry, or act on a ref from observe.");
+        }
+        await this.waitForCondition(context, context.deadline, 50);
+      }
+    }
+  }
   private async performAction(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
     if (!this.dialogs.size) {
       for (const held of this.suspendedInputs) { await held.finish(); this.suspendedInputs.delete(held); }
@@ -588,12 +613,13 @@ export class PageExecutor implements EngineExecutor {
     if (action.kind === "press" && !action.target) return this.pressGlobal(context, page, action.keys, action.text);
     if (!("target" in action)) throw new EngineError("unsupported_capability");
     if (action.kind === "drag") return this.drag(context, page, action);
-    let binding = await this.resolver.resolve(context, page, action.target);
+    let binding = await this.locate(context, page, action.target);
     if (action.kind === 'set_files') return this.setFiles(context,binding,action.files);
-    if (action.kind === "click" || action.kind === "hover") await this.preparePointerDocument(context, binding);
+    const points = action.kind === "click" || action.kind === "hover" || action.kind === "check" || action.kind === "uncheck";
+    if (points) await this.preparePointerDocument(context, binding);
     const requiresEditable = action.kind === "fill" || action.kind === "type" || action.kind === "clear" || action.kind === "select" || action.kind === 'edit';
     if (requiresEditable) this.localField = binding;
-    const initial = await this.resolver.inspect(context, binding, { editable: requiresEditable, pointer: action.kind === "click" || action.kind === "hover" }).catch(async (error: unknown) => {
+    const initial = await this.resolver.inspect(context, binding, { editable: requiresEditable, pointer: points }).catch(async (error: unknown) => {
       if (!(error instanceof EngineError) || error.code !== "target_not_editable" || (action.kind !== "fill" && action.kind !== "type" && action.kind !== "clear")) throw error;
       const field = await this.ownElement(context, binding, OWN_TEXT_FIELD_FUNCTION).catch((fieldError: unknown) => {
         if (fieldError instanceof EngineError && fieldError.code === "ambiguous") throw new EngineError("target_not_editable", undefined, "The combobox holds more than one text field; target the one to type in.");
@@ -608,6 +634,7 @@ export class PageExecutor implements EngineExecutor {
       await context.input(() => this.send(binding, "DOM.focus", { backendNodeId: binding.backendNodeId }));
     }
     if (action.kind === "click" || action.kind === "hover") return this.click(context, binding, initial, action.waitFor, action.kind === "hover" ? undefined : { button: action.button ?? "left", count: action.clickCount ?? 1 });
+    if (action.kind === "check" || action.kind === "uncheck") return this.setChecked(context, binding, initial, action.kind === "check");
     if (action.kind === "press") return this.press(context, binding, action.keys, action.text);
     if (action.kind === "select") return this.select(context, binding, initial, action.value);
     if (action.kind !== "fill" && action.kind !== "type" && action.kind !== "clear") throw new EngineError("unsupported_capability");
@@ -792,6 +819,18 @@ export class PageExecutor implements EngineExecutor {
     return { state: "not_requested" };
   }
 
+  /** Clicks only a control not already in the wanted state, then reads the state back. */
+  private async setChecked(context: CommandContext, binding: NodeBinding, facts: Awaited<ReturnType<TargetResolver["inspect"]>>, wanted: boolean): Promise<EnginePostcondition> {
+    if (!facts.checkable) throw new EngineError("target_not_editable", undefined, "The element is not a checkbox, radio or switch; click it instead.");
+    if (facts.checked !== wanted) await this.click(context, binding, facts, undefined, { button: "left", count: 1 });
+    const until = Math.min(performance.now() + 1_000, context.deadline);
+    for (;;) {
+      const current = await this.resolver.inspect(context, binding, { editable: false, actionable: false });
+      if (current.checked === wanted) return { state: "met", kind: "value" };
+      if (performance.now() >= until) return { state: "not_met", kind: "value" };
+      await this.waitForCondition(context, context.deadline, 50);
+    }
+  }
   private async press(context: CommandContext, binding: NodeBinding, keys: readonly string[] | undefined, text: string | undefined): Promise<EnginePostcondition> {
     // Text-only insertion has the same useful next state as type/fill. Chords can
     // submit, move focus or open controls, so keep broader feedback for those.
@@ -922,7 +961,7 @@ export class PageExecutor implements EngineExecutor {
   }
 
   private async scroll(context: CommandContext, page: EnginePageStamp, x: number, y: number, target?: EngineTarget): Promise<EnginePostcondition> {
-    const binding = target ? await this.resolver.resolve(context, page, target) : this.directory.binding(page, 1);
+    const binding = target ? await this.locate(context, page, target) : this.directory.binding(page, 1);
     if (target) {
       await this.preparePointerDocument(context,binding);
       const facts=await this.resolver.inspect(context,binding,{editable:false,pointer:true});
@@ -1062,13 +1101,14 @@ export class PageExecutor implements EngineExecutor {
 
   private async waitFor(context: CommandContext, page: EnginePageStamp, waitFor: EngineWaitFor, wholeCommand = false): Promise<EnginePostcondition> {
     const deadline = Math.min(context.deadline, waitFor.timeoutMs !== undefined ? performance.now() + waitFor.timeoutMs : wholeCommand ? context.deadline : performance.now() + 10_000);
+    let probeMs = WAIT_PROBE_MS;
     for (;;) {
       context.checkpoint();
       if (performance.now() > deadline) throw new EngineError("timed_out");
       const current = this.directory.stamp(page.pageId);
       const revision=this.domRevisions.get(page.pageId);
       try {
-        if (await this.waitFact(context, current, waitFor)) return { state: "met", kind: "condition", condition: waitFor.state ?? (waitFor.target ? "attached" : waitFor.url ? "url" : waitFor.title ? "title" : "text") };
+        if (await this.probe(() => this.waitFact(context, current, waitFor), deadline, probeMs)) return { state: "met", kind: "condition", condition: waitFor.state ?? (waitFor.target ? "attached" : waitFor.url ? "url" : waitFor.title ? "title" : "text") };
       } catch (error) {
         // Navigation can replace the document between two read-only probes. It
         // invalidates the probe, not the already-dispatched click. Re-evaluate
@@ -1078,12 +1118,13 @@ export class PageExecutor implements EngineExecutor {
         // read probe, and only that probe is retried.
         // A page still loading (frames attaching, a search that cannot finish yet) is not an answer: keep
         // waiting for it to change until the wait's deadline, then report why it never settled.
-        if (error instanceof EngineError && error.code === "search_incomplete") {
-          if (performance.now() >= deadline) throw error;
-          await this.waitForCondition(context, deadline).catch(() => { throw error; });
-          continue;
-        }
-        if (this.directory.stamp(page.pageId).documentGeneration === current.documentGeneration&&this.domRevisions.get(page.pageId)===revision) throw error;
+        // An embedded frame replaced mid-read fails the probe the same way ("no node with given id") while the page's own
+        // document stays, and a frame that left can hold a read for good; a longer bound follows a probe that ran out.
+        if (context.cancellation || !retryableProbe(error)) throw error;
+        if (error instanceof EngineError && error.code === "timed_out") { probeMs *= 2; if (performance.now() >= deadline) throw error; continue; }
+        const changed = this.directory.stamp(page.pageId).documentGeneration !== current.documentGeneration || this.domRevisions.get(page.pageId) !== revision;
+        if (performance.now() >= deadline) throw error;
+        if (!changed) await this.waitForCondition(context, deadline).catch(() => { throw error; });
         continue;
       }
       await this.waitForCondition(context, deadline);
@@ -1091,6 +1132,14 @@ export class PageExecutor implements EngineExecutor {
     throw new EngineError("timed_out");
   }
 
+  /** One read-only check with its own bound, so a read that never answers does not use up the whole wait. */
+  private async probe<T>(check: () => Promise<T>, deadline: number, boundMs: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const running = check();
+    void running.catch(() => undefined);
+    try { return await Promise.race([running, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new EngineError("timed_out")), Math.max(1, Math.min(boundMs, deadline - performance.now()))); })]); }
+    finally { clearTimeout(timer); }
+  }
   private async waitFact(context: CommandContext, page: EnginePageStamp, waitFor: EngineWaitFor): Promise<boolean> {
     if (waitFor.text || waitFor.target) await this.renderHidden(context, page);
     const root = this.directory.binding(page, 1);
@@ -1604,7 +1653,7 @@ export class PageExecutor implements EngineExecutor {
       const scopeNode=scoped?.frameId===frame.frameId?scoped.backendNodeId:undefined;
       try {
         const binding = this.directory.binding(frame, 1);
-        let result = await readAXSnapshot((method, params) => context.read(() => this.send(binding, method, params)), frame.frameId, scopeNode, undefined, query?.text, frame.frameId !== page.frameId);
+        let result = await readAXSnapshot((method, params) => context.read(() => this.send(binding, method, params)), frame.frameId, scopeNode, undefined, query?.text, frame.frameId !== page.frameId, () => this.readonlyWorlds.context(binding));
         // A committed document can precede an observable AX root. Refresh only
         // after a proven loading transition, using the existing deadline. Pages
         // with usable controls never acquire a global load/settle wait.
@@ -1676,13 +1725,11 @@ export class PageExecutor implements EngineExecutor {
         : ["button", "checkbox", "radio", "switch", "slider", "tab"].includes(view.role) ? 1 : 2;
     };
     // Unnamed controls in a table row carry the row, so a model can choose one by ref without a screenshot.
-    let rowReads = 0;
-    for (const candidate of candidates) {
-      if (candidate.view.name || candidate.view.context?.some(item => item.role === "row")) continue;
-      if (++rowReads > 24) break;
+    const unlabelled = candidates.filter(candidate => !candidate.view.name && !candidate.view.context?.some(item => item.role === "row")).slice(0, 24);
+    await Promise.all(unlabelled.map(async candidate => {
       const row = await this.rowLabel(context, candidate.binding).catch((error: unknown) => { if (context.cancellation) throw error; return ""; });
       if (row) candidate.view = { ...candidate.view, context: [...(candidate.view.context ?? []), { role: "row", name: row }].slice(-3) };
-    }
+    }));
     if (query) {
       // Text compares as names read (invisible characters dropped, whitespace collapsed, case ignored); a role finds its ARIA subclass roles.
       const roles = query.role ? rolesFor(query.role) : undefined;
@@ -1691,6 +1738,8 @@ export class PageExecutor implements EngineExecutor {
       for (let index = candidates.length - 1; index >= 0; index--) if (!matches(candidates[index]!.view)) candidates.splice(index, 1);
     }
     candidates.sort((left, right) => priority(left.view, left.binding) - priority(right.view, right.binding) || Number(right.primary) - Number(left.primary));
+    const escapedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(JSON.stringify(value))) - 2;
+    let usedBytes = budget.bytes?.(preview([]));
     for (const { view: projected, binding } of candidates.slice(0, 512)) {
       try{this.directory.route(binding);}catch(error){
         if(scoped||binding.frameId===page.frameId)throw error;
@@ -1698,8 +1747,10 @@ export class PageExecutor implements EngineExecutor {
       }
       const identity = recordMode ? { recordId: 'n' + createHash('sha256').update(JSON.stringify(binding)).digest('hex').slice(0, 32), kind: "control" as const } : {};
       const view = { ...identity, ...projected };
-      if(!budget.fits(preview([...nodes,view]))){outputLimited=true;continue;}
-      nodes.push(view); bindings.push(binding);
+      // The encoded size of a list is the sum of its parts, so each control adds its own bytes and a comma.
+      const nextBytes = usedBytes === undefined ? undefined : usedBytes + escapedBytes({ ...view, ref: "e9007199254740991" }) + (nodes.length ? 1 : 0);
+      if(nextBytes===undefined?!budget.fits(preview([...nodes,view])):nextBytes>budget.maxBytes){outputLimited=true;continue;}
+      usedBytes = nextBytes; nodes.push(view); bindings.push(binding);
     }
     context.checkpoint();
     this.directory.describe(page,{title,url});
@@ -1748,16 +1799,15 @@ export class PageExecutor implements EngineExecutor {
         if (!listId) return [];
         const entries = array(object(await send("Runtime.getProperties", { objectId: listId, ownProperties: true })).result)
           .filter(item => /^[0-9]+$/u.test(string(item.name))).sort((a, b) => Number(a.name) - Number(b.name)).slice(0, max);
-        const found: { backendNodeId: number; name: string }[] = [];
-        for (const entry of entries) {
+        const found = await Promise.all(entries.map(async entry => {
           const pair = array(object(await send("Runtime.getProperties", { objectId: string(object(entry.value).objectId), ownProperties: true })).result);
           const elementId = string(object(object(pair.find(item => item.name === "0")).value).objectId);
           const label = string(object(object(pair.find(item => item.name === "1")).value).value).slice(0, 120);
-          if (!elementId || !label) continue;
+          if (!elementId || !label) return undefined;
           const node = object(object(await send("DOM.describeNode", { objectId: elementId })).node);
-          if (Number.isSafeInteger(node.backendNodeId) && Number(node.backendNodeId) > 0) found.push({ backendNodeId: Number(node.backendNodeId), name: label });
-        }
-        return found;
+          return Number.isSafeInteger(node.backendNodeId) && Number(node.backendNodeId) > 0 ? { backendNodeId: Number(node.backendNodeId), name: label } : undefined;
+        }));
+        return found.filter(item => item !== undefined);
       };
       const coverTextValue = field("coverText").value;
       return { clickables: await elements("clickables", 24), cover: await elements("cover", 16),
@@ -1974,6 +2024,24 @@ export class PageExecutor implements EngineExecutor {
       return {mapId,incomplete:total>fetched};
     }finally{if(searchId)void this.send(binding,'DOM.discardSearchResults',{searchId}).catch(()=>undefined);}
   }
+  /** The picture an action asked for: the page it led to, once loaded or 2 s on, with its finite transitions finished. */
+  async screenshotAfterAction(context: CommandContext, page: EnginePageStamp): Promise<EngineObservation> {
+    page = await this.awaitCommittedNavigation(context, page) ?? page;
+    this.localField = undefined; this.localFileNames = undefined;
+    if (this.pendingNavigations.has(page.pageId)) return this.pendingNavigationView(page);
+    const until = Math.min(performance.now() + 2_000, context.deadline - 500);
+    while (performance.now() < until && await this.pageLoading(context, page)) await this.waitForCondition(context, context.deadline, 50);
+    const root = this.directory.binding(page, 1);
+    // An infinite animation never finishes; a hidden page finishes none, so the wait has its own bound.
+    await context.read(() => this.send(root, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, silent: true,
+      expression: "Promise.race([new Promise(done=>setTimeout(done,500)),new Promise(done=>setTimeout(done,16)).then(()=>Promise.allSettled(document.getAnimations().filter(a=>a.playState==='running'&&Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished)))]).then(()=>true)" })).catch((error: unknown) => { if (context.cancellation) throw error; });
+    const observation = await this.screenshot(context, page, ACTION_SCREENSHOT_BYTES, {});
+    const opened = this.actionPages.get(context);
+    if (!opened || observation.state !== "available" && observation.state !== "incomplete") return observation;
+    const inventory = this.directory.inventory(), current = inventory.find(item => item.pageId === page.pageId);
+    const newPages = inventory.filter(item => !opened.has(item.pageId)).slice(0, 8).map(item => ({ ...item, ...(item.title ? { title: item.title.slice(0, 128) } : {}), ...(item.url ? { url: item.url.slice(0, 256) } : {}) }));
+    return { ...observation, page, ...(current?.title ? { title: current.title.slice(0, 256) } : {}), ...(current?.url ? { url: current.url.slice(0, 1024) } : {}), ...(newPages.length ? { newPages } : {}) };
+  }
   async screenshot(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, rawOptions: unknown): Promise<EngineObservation> {
     await this.front(page);
     // Storefronts attach and drop third-party frames for seconds after a load. Masks are
@@ -2092,7 +2160,9 @@ export class PageExecutor implements EngineExecutor {
     }
     // A JPEG cannot be masked here, so a capture with a sensitive field in it stays a PNG or is refused.
     if (!observation && (masked ? masked.appliedRegions > 0 : regions.length > 0)) throw new EngineError("output_budget", undefined, "A password or payment field is in view, so the capture must stay a lossless masked PNG, which does not fit; capture a smaller clip.");
-    const tiles = masked ? pngTileDigests(masked.base64) : await this.bandedTiles(context, root, clip, spatial, beyondViewport, regions, scale);
+    const maskedImage = masked?.base64, banded = masked ? undefined : await this.bandedTiles(context, root, clip, spatial, beyondViewport, regions, scale);
+    let digests = banded;
+    const tiles = (): TileDigests => digests ??= pngTileDigests(maskedImage!);
     if (!observation) {
       for (const quality of JPEG_QUALITIES) {
         const jpeg = string((await shoot("jpeg", quality)).data);
@@ -2313,8 +2383,8 @@ export class PageExecutor implements EngineExecutor {
   /** One pointer gesture from target to `to`. Chrome intercepts a native HTML5 drag so its drop
    * can be delivered at the destination; a mouse-driven drag simply follows the moves and release. */
   private async drag(context: CommandContext, page: EnginePageStamp, action: EngineDrag): Promise<EnginePostcondition> {
-    const source = await this.resolver.resolve(context, page, action.target);
-    const destination = await this.resolver.resolve(context, page, action.to);
+    const source = await this.locate(context, page, action.target);
+    const destination = await this.locate(context, page, action.to);
     // The gesture runs on one input route, so both ends must be in the same document.
     const route = this.directory.route(source);
     if (this.directory.route(destination) !== route) throw new EngineError("unsupported_structure");
@@ -2466,8 +2536,8 @@ export class PageExecutor implements EngineExecutor {
     // around it must still be there, pixel for pixel.
     // The point is in image pixels; the page takes CSS pixels.
     const cssX = action.x / capture.scale, cssY = action.y / capture.scale;
-    const scale = capture.tiles.width / capture.clip.width;
-    if (!sameTilesNear(capture.tiles, currentTiles, cssX * scale, cssY * scale, CAPTURE_POINT_RADIUS * scale)) throw new EngineError("stale_target", undefined, "the page around this point changed since the screenshot; take a new one");
+    const capturedTiles = capture.tiles(), scale = capturedTiles.width / capture.clip.width;
+    if (!sameTilesNear(capturedTiles, currentTiles, cssX * scale, cssY * scale, CAPTURE_POINT_RADIUS * scale)) throw new EngineError("stale_target", undefined, "the page around this point changed since the screenshot; take a new one");
     const x = capture.clip.x + cssX-currentSpatial.pageX+currentSpatial.offsetX;
     const y = capture.clip.y + cssY-currentSpatial.pageY+currentSpatial.offsetY;
     if(x<0||y<0||x>=currentSpatial.width||y>=currentSpatial.height)throw new EngineError('target_moved');
@@ -2511,7 +2581,7 @@ export class PageExecutor implements EngineExecutor {
     const bindings: NodeBinding[] = [];
     for (const [field, request] of action.fields.entries()) {
       try {
-        const binding = await this.resolver.resolve(context, page, request.target);
+        const binding = await this.locate(context, page, request.target);
         if (!onSignInSite(await this.frameUrl(context, binding), action.site)) throw new EngineError("frame_off_site");
         const facts = await this.resolver.inspect(context, binding, { editable: true, allowSensitive: request.secret || request.code === true });
         if (request.secret && (facts.tag !== "input" || facts.type !== "password")) throw new EngineError("not_password_field");
@@ -2749,6 +2819,11 @@ function urlMatches(url: string, pattern: string): boolean {
 }
 
 /** A document still parsing after this long is stalled (a script that never loads): it returns as loading. */
+const WAIT_PROBE_MS = 2_000;
+/** A wait's check that failed because the page moved under it, not because the request is wrong. */
+function retryableProbe(error: unknown): boolean {
+  return !(error instanceof EngineError) || ["search_incomplete", "stale_target", "evidence_unavailable", "read_failed", "timed_out"].includes(error.code);
+}
 const PARSE_WAIT_MS = 10_000;
 /** Ends the wait for parsing at PARSE_WAIT_MS, leaving up to five seconds of the budget, and at least a quarter, to read the page. */
 function parseDeadline(context: CommandContext): number {

@@ -31,7 +31,7 @@ async function brokerWithAdapter(t,options){
 }
 const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
 
-// Frank's Mac, Dec 15 2026: the native host held its listener plus 16 connections nobody closed, and dropped every
+// An operator's Mac, Dec 15 2026: the native host held its listener plus 16 connections nobody closed, and dropped every
 // new connection before reading it, so `adapter status` said the browser was unavailable while it was running.
 test('a full broker makes room by retiring the connection idle longest, so a new caller still gets in',{timeout:10000},async t=>{
   const h=await brokerWithAdapter(t,{idleEvictMs:0});

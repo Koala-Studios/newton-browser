@@ -10,8 +10,8 @@ import { PageExecutor } from "../../packages/driver/src/page-executor.ts";
 import { SessionEngine } from "../../packages/driver/src/session-engine.ts";
 
 // An email builder full of product photos: a lossless capture of a 1728x878 viewport is larger than the 4 MiB a
-// reply may carry (noise 40) or than the default maxBytes once masked and re-encoded (noise 10), so every screenshot
-// was refused output_budget or evidence_unavailable. Seeded noise stands in for the photos.
+// reply may carry (noise 40), so every screenshot was refused evidence_unavailable. One Chromium's own file fits (noise
+// 10) used to outgrow the reply once re-encoded; with nothing to mask it now goes out as Chromium made it. Seeded noise stands in for the photos.
 const PAGE = (noise, password) => `<!doctype html><meta charset="utf-8"><title>Builder</title><body style="margin:0">
 <canvas id="c" style="display:block" onclick="document.title='clicked '+event.offsetX+','+event.offsetY"></canvas>
 ${password ? '<input type="password" style="position:absolute;left:20px;top:20px">' : ""}
@@ -54,13 +54,13 @@ test("a photo-heavy viewport is captured as a JPEG whose points click_at still c
     assert.equal(plain.state, "available", JSON.stringify(plain).slice(0, 300));
     assert.equal(plain.mimeType, "image/png", "a page that fits stays a lossless PNG");
 
-    for (const noise of [10, 40]) {
+    for (const [noise, mimeType] of [[10, "image/png"], [40, "image/jpeg"]]) {
       await open(`noise=${noise}`);
       const shot = await engine.screenshot({});
       assert.equal(shot.state, "available", `noise ${noise}: ${JSON.stringify(shot).slice(0, 300)}`);
-      assert.equal(shot.mimeType, "image/jpeg");
+      assert.equal(shot.mimeType, mimeType);
       assert.equal(shot.provenance.maskDisposition, "mask_not_applicable");
-      assert.ok(Buffer.from(shot.imageData, "base64").subarray(0, 2).equals(Buffer.from([0xff, 0xd8])), "the data is a JPEG");
+      assert.ok(Buffer.from(shot.imageData, "base64").subarray(0, 2).equals(Buffer.from(mimeType === "image/jpeg" ? [0xff, 0xd8] : [0x89, 0x50])), `the data is ${mimeType}`);
       const captureId = shot.provenance.captureId;
       const clicked = await act({ kind: "click_at", captureId, x: 300, y: 200 });
       assert.equal(clicked.reason, "completed", JSON.stringify(clicked));

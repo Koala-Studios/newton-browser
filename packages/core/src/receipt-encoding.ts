@@ -21,9 +21,12 @@ export function encodeEngineResult(value: unknown, maxBytes?: number) {
 export interface EngineObservationBudget {
   readonly maxBytes: number;
   fits(observation: EngineObservation): boolean;
+  /** The exact encoded size, when it is the plain result envelope. */
+  bytes?(observation: EngineObservation): number;
 }
 function observationBudget(maxBytes:number,envelope:Record<string,unknown>):EngineObservationBudget {
-  return Object.freeze({maxBytes,fits:(observation:EngineObservation)=>Buffer.byteLength(JSON.stringify(encodeEngineResult({...envelope,observation})),'utf8')<=maxBytes});
+  const bytes=(observation:EngineObservation)=>Buffer.byteLength(JSON.stringify(encodeEngineResult({...envelope,observation})),'utf8');
+  return Object.freeze({maxBytes,bytes,fits:(observation:EngineObservation)=>bytes(observation)<=maxBytes});
 }
 export function readObservationBudget(maxBytes:number):EngineObservationBudget {
   return observationBudget(maxBytes,{nextCommandId:Number.MAX_SAFE_INTEGER});
@@ -37,11 +40,13 @@ export function asObservationBudget(value:number|EngineObservationBudget):Engine
 
 /** Mandatory receipts survive an unexpected optional-reader contract violation. */
 export function encodeEngineReceipt(receipt: EngineReceipt, maxBytes: number) {
+  // maxBytes bounds the text; the picture an action asked for has its own bound.
+  const size = (value: ReturnType<typeof encodeEngineResult>) => Buffer.byteLength(JSON.stringify({ ...value, content: value.content.filter(part => part.type !== "image") }));
   let result = encodeEngineResult(receipt);
   // The reader must choose its output before allocating refs. Never silently drop published refs here.
-  if (Buffer.byteLength(JSON.stringify(result)) > maxBytes) {
+  if (size(result) > maxBytes) {
     result = encodeEngineResult({ ...receipt, observation: { state: "unavailable", errorCode: "output_budget" } });
   }
-  if (Buffer.byteLength(JSON.stringify(result)) > maxBytes) throw new EngineError("output_budget");
+  if (size(result) > maxBytes) throw new EngineError("output_budget");
   return result;
 }

@@ -75,13 +75,13 @@ test("exact input is untouched, and conflicting or ambiguous input is left for t
   const command = act({ commandId: 1, timeoutMs: 5000, action: { kind: "click", target: { kind: "ref", ref: "e1" } } }, { timeoutMs: 9000 });
   assert.equal((command.args as { timeoutMs?: number }).timeoutMs, 9000, "a field given in both places stays where it was, so the strict check refuses it");
 
-  // A target with two ways to find the element, or a string that is not a ref, is not guessed.
+  // A target with two ways to find the element, or a string that is neither a ref nor plainly a selector, is not guessed.
   const twoWays = act({ commandId: 1, action: { kind: "click", target: { ref: "e1", selector: "#a" } } });
   assert.throws(() => parsed(twoWays), /invalid_arguments/u);
-  const notRef = act({ commandId: 1, action: { kind: "click", target: "#submit" } });
+  const notRef = act({ commandId: 1, action: { kind: "click", target: "Submit order" } });
   assert.throws(() => parsed(notRef), /invalid_arguments/u);
   // An unknown kind name in `type` stays unknown.
-  assert.throws(() => parsed(act({ commandId: 1, action: { type: "tap", target: { kind: "ref", ref: "e1" } } })), /invalid_arguments|unsupported/u);
+  assert.throws(() => parsed(act({ commandId: 1, action: { type: "explode", target: { kind: "ref", ref: "e1" } } })), /invalid_arguments|unsupported/u);
 });
 
 test("the rewrites reach the agent inside the tool result", () => {

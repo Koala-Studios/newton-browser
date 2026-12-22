@@ -7,7 +7,7 @@ export const ENGINE_ERRORS = [
   "output_budget", "work_limit", "unknown_command", "unknown_page", "cursor_expired",
   "dialog_opened", "unsupported_structure", "invalid_file_path", "file_not_found", "symlink_not_allowed",
   "file_too_large", "file_total_too_large", "file_type_not_allowed", "file_changed", "operator_control",
-  "browser_launch_failed", "frame_off_site", "not_password_field", "not_code_field", "stale_ref", "unknown_watch",
+  "browser_launch_failed", "frame_off_site", "not_password_field", "not_code_field", "stale_ref", "unknown_watch", "previous_failed",
 ] as const;
 export type EngineErrorCode = typeof ENGINE_ERRORS[number];
 export class EngineError extends Error {
@@ -67,6 +67,7 @@ const ENGINE_ERROR_DETAILS: Readonly<Record<EngineErrorCode, string>> = Object.f
   frame_off_site: "The field's frame is not on the sign-in site.",
   not_password_field: "A secret value goes only into a password field.",
   not_code_field: "A sign-in code goes only into a code field, or one box per character of it.",
+  previous_failed: "The command before this one did not succeed, so this one did not run. Read that receipt, then send what is still needed.",
   unknown_watch: "This session has no watch with that watchId; start a new watch.",
 });
 export function engineErrorDetail(code: EngineErrorCode): string { return ENGINE_ERROR_DETAILS[code]; }
@@ -93,6 +94,8 @@ export type EngineType = Readonly<{ kind: "type"; target: EngineTarget; value: s
 export type EngineClear = Readonly<{ kind: "clear"; target: EngineTarget }>;
 export type EngineEdit = Readonly<{kind:'edit';target:EngineTarget;match:string;replacement:string;prefix?:string;suffix?:string;occurrence?:number}>;
 export type EngineClick = Readonly<{ kind: "click"; target: EngineTarget; button?: "left" | "right" | "middle"; clickCount?: number; waitFor?: EngineWaitFor }>;
+/** Puts a checkbox, radio or switch in the named state; one already in it is left alone. */
+export type EngineCheck = Readonly<{ kind: "check" | "uncheck"; target: EngineTarget }>;
 export type EngineHover = Readonly<{ kind: "hover"; target: EngineTarget; waitFor?: EngineWaitFor }>;
 /** Press on `target`, move to `to` and release there: native HTML5 drag and drop or a mouse-driven drag. */
 export type EngineDrag = Readonly<{ kind: "drag"; target: EngineTarget; to: EngineTarget; waitFor?: EngineWaitFor }>;
@@ -118,11 +121,13 @@ export type EngineSignInFill = Readonly<{ kind: "sign_in_fill"; site: string; fi
  * (with why), or not_started (another field was refused first, so nothing was typed). */
 export type EngineSignInFieldResult = Readonly<{ field: number; state: "filled" | "not_met" | "refused" | "not_started"; errorCode?: EngineErrorCode }>;
 export type EngineHostFill = { values: string[]; results: EngineSignInFieldResult[] };
-export type EngineInputAction = EngineFill | EngineType | EngineClear | EngineEdit | EngineClick | EngineHover | EngineDrag | EngineClickAt | EngineSelect | EnginePress | EngineScroll | EngineNavigate | EngineHistory | EngineWait | EngineDialog | EngineResize | EngineSetFiles | EngineSignInFill;
+export type EngineInputAction = EngineFill | EngineType | EngineClear | EngineEdit | EngineClick | EngineCheck | EngineHover | EngineDrag | EngineClickAt | EngineSelect | EnginePress | EngineScroll | EngineNavigate | EngineHistory | EngineWait | EngineDialog | EngineResize | EngineSetFiles | EngineSignInFill;
 export type EngineAction = EngineInputAction | Readonly<{ kind: "sequence"; steps: readonly EngineInputAction[] }>;
 export type EngineCommand = Readonly<{
     commandId: number; pageId?: string; action: EngineAction; timeoutMs: number;
-  observe: "local" | "none"; maxBytes: number;
+  observe: "local" | "screenshot" | "none"; maxBytes: number;
+  /** Runs only if the command before it succeeded, so commands can be sent before their predecessors' receipts are read. */
+  afterPrevious?: true;
 }>;
 export type EnginePageStamp = Readonly<{ pageId: string; frameId: string; documentGeneration: number }>;
 export type EngineStepReceipt = Readonly<{
@@ -383,6 +388,10 @@ function parseInputAction(raw: unknown): EngineInputAction {
     exactObject(raw, ["kind", "target", "waitFor"]);
     return Object.freeze({ kind: "hover", target: parseEngineTarget(value.target), ...(value.waitFor === undefined ? {} : { waitFor: parseWaitFor(value.waitFor) }) });
   }
+  if (value.kind === "check" || value.kind === "uncheck") {
+    exactObject(raw, ["kind", "target"]);
+    return Object.freeze({ kind: value.kind, target: parseEngineTarget(value.target) });
+  }
   if (value.kind === "drag") {
     exactObject(raw, ["kind", "target", "to", "waitFor"]);
     return Object.freeze({ kind: "drag", target: parseEngineTarget(value.target), to: parseEngineTarget(value.to), ...(value.waitFor === undefined ? {} : { waitFor: parseWaitFor(value.waitFor) }) });
@@ -406,7 +415,7 @@ function parseInputAction(raw: unknown): EngineInputAction {
   throw new EngineError("unsupported_capability");
 }
 export function parseEngineCommand(raw: unknown): EngineCommand {
-  const input = exactObject(raw, ["commandId", "pageId", "action", "timeoutMs", "observe", "maxBytes"]);
+  const input = exactObject(raw, ["commandId", "pageId", "action", "timeoutMs", "observe", "maxBytes", "afterPrevious"]);
   const value = exactObject(input.action, ["kind", "target", "value", "steps", "waitFor", "state", "title", "timeoutMs", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at"]);
   let action: EngineAction;
   if (value.kind === "sequence") {
@@ -414,7 +423,7 @@ export function parseEngineCommand(raw: unknown): EngineCommand {
     if (!Array.isArray(value.steps) || !value.steps.length || value.steps.length > ENGINE_LIMITS.batchSteps) throw new EngineError("invalid_arguments");
     action = Object.freeze({ kind: "sequence", steps: Object.freeze(value.steps.map(parseInputAction)) });
   } else action = parseInputAction(input.action);
-  if (input.observe !== undefined && input.observe !== "local" && input.observe !== "none") throw new EngineError("invalid_arguments");
+  if (input.observe !== undefined && input.observe !== "local" && input.observe !== "none" && input.observe !== "screenshot" || input.afterPrevious !== undefined && typeof input.afterPrevious !== "boolean") throw new EngineError("invalid_arguments");
   const maxBytes = boundedInteger(input.maxBytes ?? ENGINE_LIMITS.defaultOutputBytes, 2048, ENGINE_LIMITS.maxOutputBytes);
   // Bounded host fields and one small step record per input; reserve before input.
   const required = 1536 + (action.kind === "sequence" ? action.steps.length : 1) * 192;
@@ -422,7 +431,7 @@ export function parseEngineCommand(raw: unknown): EngineCommand {
   return Object.freeze({ commandId: boundedInteger(input.commandId, 1, Number.MAX_SAFE_INTEGER),
     ...(input.pageId === undefined ? {} : { pageId: boundedString(input.pageId, 120) }), action,
     timeoutMs: input.timeoutMs === undefined ? defaultCommandTimeout(action) : boundedInteger(input.timeoutMs, 1, ENGINE_LIMITS.maxTimeoutMs),
-    observe: input.observe === "none" ? "none" : "local", maxBytes });
+    observe: input.observe === "none" || input.observe === "screenshot" ? input.observe : "local", maxBytes, ...(input.afterPrevious === true ? { afterPrevious: true as const } : {}) });
 }
 /** A command without its own timeout gets the default plus the time its waits ask for, so a long wait is not cut short. */
 function defaultCommandTimeout(action: EngineAction): number {

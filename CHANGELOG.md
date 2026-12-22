@@ -7,6 +7,42 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.49] - 2026-12-22
+
+### Added
+
+- `browser.act` takes `observe: "screenshot"`: the receipt comes back with a picture of the page the action led to, once
+  it loaded (or 2 s on) and its finite transitions finished, so looking after an action needs no second call. Its
+  `captureId` works with `click_at`. `maxBytes` bounds the receipt's text; the picture has its own bound. Test: fast-lane.
+- `afterPrevious: true` on a command runs it only if the command before it succeeded, and otherwise refuses it with
+  `previous_failed` and no input. A client that starts each call while the model writes the next one can send several in
+  one turn, and a failure stops the rest. Test: fast-lane.
+- `check` and `uncheck` put a checkbox, radio or switch (native or `aria-checked`) in that state and read it back; one
+  already in it is not clicked. Test: fast-lane.
+- Names and shapes from other browser tools run as the exact command they mean: `goto`, `open`, `tap`, `double_click`,
+  `right_click`, `press_key`, `select_option`, `upload_file`, `wait`, a target written flat on the action, `"#id"` as a
+  target, a scroll `direction`, `submit: true` on a fill, a list of actions. The result still lists each rewrite. Test:
+  agent-call-shapes.
+
+### Changed
+
+- Reading a long page's controls takes one pass over its DOM instead of 15 accessibility searches that each walk the whole
+  page (a long encyclopedia article: about 0.8 s to 0.05 s). A page the DOM cannot speak for (a closed shadow root, an
+  open modal, browser-drawn media or date controls) is still read through the searches. Test: fast-lane.
+- A screenshot with nothing to mask goes out as Chromium encoded it instead of being decoded and compressed again, and the
+  tiles `click_at` compares are computed only when a point is used.
+- Per-control reads of an observation run together instead of one after another.
+
+### Fixed
+
+- An action on an element named by role or selector was refused at once (`search_incomplete` or `evidence_unavailable`)
+  whenever an embedded frame was loading or being replaced, which on a page with a reloading ad or app widget was always.
+  It now waits up to 1.5 s for the frames to settle, then searches the frames that are ready. Test: fast-lane.
+- A wait gave up with `evidence_unavailable` when a frame was replaced during one of its checks, long before its own limit,
+  and one check that never answered used up the whole wait. It keeps checking until its limit. Test: navigation-probe.
+- A wait for text ignores case, so text a stylesheet capitalizes is found as it reads. Test: fast-lane.
+- The list of rewritten arguments was dropped from a result that carried a picture. Test: fast-lane.
+
 ## [0.7.48] - 2026-12-15
 
 ### Fixed

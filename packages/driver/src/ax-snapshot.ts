@@ -1,4 +1,4 @@
-import { nameMatches } from '@newton-browser/core';
+import { EngineError, nameMatches } from '@newton-browser/core';
 type Ax = Record<string, unknown>;
 type Send = (method: string, params: Ax) => Promise<Ax>;
 const object = (value: unknown): Ax => value && typeof value === 'object' && !Array.isArray(value) ? value as Ax : {};
@@ -44,6 +44,74 @@ export function releaseRoleQueries(send: Send, root: { nodeId: number } | { back
 }
 const terminalRoles = new Set(['StaticText', 'InlineTextBox', 'button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'option', 'tab', 'menuitem', 'DisclosureTriangle']);
 
+/** Controls by role and the links of the single main landmark, in page order, from one read-only pass over the DOM and
+ * its open shadow roots. Hidden, inert and aria-hidden branches are left out, as the accessibility tree leaves them out.
+ * `unsure`: the page has controls this pass cannot name (a modal's inert background, a browser-drawn media or date
+ * control). `hosts`: one of each custom element without an open root, which may hold a closed one (its class makes it). */
+const DOM_CONTROLS = `(caps => {
+  const found = Object.fromEntries(Object.keys(caps).map(role => [role, []])), links = [], hosts = [], mains = [];
+  let unsure = !!document.querySelector(':modal'), scanned = 0, over = false;
+  const push = (list, el, cap) => { if (list.length < cap) list.push(el); else over = true; };
+  const inputs = { search: 'searchbox', number: 'spinbutton', range: 'slider', checkbox: 'checkbox', radio: 'radio', button: 'button', submit: 'button', reset: 'button', image: 'button', file: 'button', color: '', hidden: '' };
+  const roleOf = el => {
+    const given = (el.getAttribute('role') || '').trim().split(/\\s+/)[0].toLowerCase();
+    if (given && given !== 'none' && given !== 'presentation') return given;
+    switch (el.localName) {
+      case 'button': return 'button'; case 'textarea': return 'textbox'; case 'summary': return 'DisclosureTriangle'; case 'option': return 'option'; case 'main': return 'main';
+      case 'a': case 'area': return el.hasAttribute('href') ? 'link' : '';
+      case 'select': return el.multiple || el.size > 1 ? '' : 'combobox';
+      case 'input': if (['date', 'time', 'month', 'week', 'datetime-local'].includes(el.type)) unsure = true; return el.hasAttribute('list') ? 'combobox' : inputs[el.type] ?? 'textbox';
+      case 'video': case 'audio': if (el.controls) unsure = true; return '';
+    }
+    return '';
+  };
+  // An element drawn only through its children (display: contents) has no box of its own but keeps its role.
+  const shows = el => el.checkVisibility({ visibilityProperty: true }) || getComputedStyle(el).display === 'contents' && (el.parentElement?.checkVisibility() ?? true);
+  const walk = (parent, main) => {
+    for (let el = parent.firstElementChild; el; el = el.nextElementSibling) {
+      if (unsure || ++scanned > 60000) { unsure = true; return; }
+      if (el.getAttribute('aria-hidden') === 'true' || el.inert) continue;
+      const role = roleOf(el), list = found[role];
+      let inside = main;
+      if ((list || role === 'link' || role === 'main') && (shows(el) || el.localName === 'option' && el.closest('select')?.checkVisibility({ visibilityProperty: true }))) {
+        if (list) push(list, el, caps[role] + 1);
+        if (role === 'main') { mains.push(el); inside = true; }
+        if (role === 'link' && main) push(links, el, 129);
+      }
+      if (el.shadowRoot) walk(el.shadowRoot, inside);
+      else if (el.localName.includes('-') && !hosts.some(host => host.localName === el.localName) && el.checkVisibility()) hosts.push(el);
+      walk(el, inside);
+    }
+  };
+  walk(document, false);
+  const picked = [];
+  for (const role of Object.keys(caps)) { if (found[role].length > caps[role]) over = true; picked.push(...found[role].slice(0, caps[role])); }
+  const fields = picked.length;
+  if (mains.length === 1) { if (links.length > 128) over = true; picked.push(...links.slice(0, 128)); }
+  return { picked, fields, hosts: hosts.slice(0, 65), over, unsure };
+})`;
+async function domControls(send: Send, world: () => Promise<number>, queried: readonly [string, number][]): Promise<{fields: Ax[][]; links: Ax[][]; incomplete: boolean} | undefined> {
+  const objectGroup = 'newton-browser-controls', contextId = await world();
+  const own = async (objectId: unknown) => nodes((await send('Runtime.getProperties', {objectId, ownProperties: true})).result);
+  const elements = async (objectId: unknown) => (await own(objectId)).filter(item => /^[0-9]+$/u.test(String(item.name))).sort((a, b) => Number(a.name) - Number(b.name)).map(item => object(item.value).objectId);
+  try {
+    const read = await send('Runtime.evaluate', {contextId, expression: `${DOM_CONTROLS}(${JSON.stringify(Object.fromEntries(queried))})`, silent: true, objectGroup});
+    if (read.exceptionDetails || typeof object(read.result).objectId !== 'string') return undefined;
+    const fields = new Map((await own(object(read.result).objectId)).map(item => [String(item.name), object(item.value)]));
+    if (fields.get('unsure')?.value !== false) return undefined;
+    const hosts = await elements(fields.get('hosts')?.objectId);
+    if (hosts.length > 64) return undefined;
+    // The DOM cannot see into a closed shadow root; only the protocol says an element has one.
+    const described = await Promise.all(hosts.map(objectId => send('DOM.describeNode', {objectId})));
+    if (described.some(item => nodes(object(item.node).shadowRoots).some(root => root.shadowRootType === 'closed'))) return undefined;
+    const split = Number(fields.get('fields')?.value);
+    let incomplete = fields.get('over')?.value === true;
+    const paths = await Promise.all((await elements(fields.get('picked')?.objectId)).map(objectId => send('Accessibility.getAXNodeAndAncestors', {objectId}).then(reply => nodes(reply.nodes), () => { incomplete = true; return []; })));
+    const shown = (batch: Ax[]) => batch.length > 0 && !batch[0]!.ignored;
+    return {fields: paths.slice(0, split).filter(shown), links: paths.slice(split).filter(shown), incomplete};
+  } finally { void send('Runtime.releaseObjectGroup', {objectGroup}).catch(() => undefined); }
+}
+
 /** Bound tree expansion before requesting the full rendered article from CDP.
  * Static text leaves cannot contain controls, so their inline layout fragments
  * need not cross either the private pipe or native-messaging transport.
@@ -51,7 +119,7 @@ const terminalRoles = new Set(['StaticText', 'InlineTextBox', 'button', 'link', 
 /** An embedded frame (whole) is read whole, up to the walk's node bound, without role queries: an app's controls sit
  * deep in its one frame, Chromium withholds role queries from a frame it throttles, and the page around the frame is
  * read separately. */
-export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNodeId?: number, limits: {maxNodes:number;maxExpansionCalls:number}={maxNodes:4096,maxExpansionCalls:64}, queryText?: string, whole = false): Promise<{nodes: Ax[]; incomplete: boolean; primary: ReadonlySet<number>}> {
+export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNodeId?: number, limits: {maxNodes:number;maxExpansionCalls:number}={maxNodes:4096,maxExpansionCalls:64}, queryText?: string, whole = false, world?: () => Promise<number>): Promise<{nodes: Ax[]; incomplete: boolean; primary: ReadonlySet<number>}> {
   const maxNodes=whole?AX_WALK_NODES:Math.max(1,Math.min(4096,limits.maxNodes));
   const maxExpansionCalls=whole?AX_WALK_NODES:Math.max(0,Math.min(64,limits.maxExpansionCalls));
   const initial = scopeBackendNodeId === undefined
@@ -101,6 +169,15 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
     const queried: [string, number][] = [['searchbox',16],['textbox',16],['combobox',16],['spinbutton',16],['button',64],['DisclosureTriangle',16],['checkbox',16],['radio',24],['switch',8],['tab',16],['slider',8],['menuitem',32],['option',32]];
     // The main-content links run alongside the role queries so a withheld reply costs one bound, not several.
     const root = {backendNodeId: Number(rootBackend)};
+    // On a long page each role query walks the whole accessibility tree, so the page's own DOM names the candidates
+    // first and Chromium is asked only about those. A page the DOM cannot speak for takes the queries below.
+    const direct = world && !queryText ? await domControls(send, world, queried).catch((error: unknown) => { if (error instanceof EngineError) throw error; return undefined; }) : undefined;
+    if (direct) {
+      for (const batch of direct.fields) add(batch);
+      // Only the link itself: its ancestors would spend the expansion below on the article's paragraphs.
+      for (const batch of direct.links) { add(batch.slice(0, 1)); if (Number.isSafeInteger(batch[0]!.backendDOMNodeId)) primary.add(Number(batch[0]!.backendDOMNodeId)); }
+      incomplete ||= direct.incomplete;
+    } else {
     const mainLinks = scopeBackendNodeId === undefined ? bounded(send('Accessibility.queryAXTree',{...root,role:'main'})).then(async reply => {
       const landmarks=nodes(reply.nodes).filter(node=>!node.ignored);
       if(landmarks.length!==1||!Number.isSafeInteger(landmarks[0]!.backendDOMNodeId))return undefined;
@@ -147,6 +224,7 @@ export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNo
           for(const node of kept)if(Number.isSafeInteger(node.backendDOMNodeId))primary.add(Number(node.backendDOMNodeId));
         }
       }catch{incomplete=true;}
+    }
     }
   }
   const expanded = new Set<string>();

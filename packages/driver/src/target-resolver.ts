@@ -70,7 +70,7 @@ const fieldInspection = `function(pointer=false) {
   for(let node=this,depth=0;node&&depth<64&&!ariaDisabled;node=node.parentElement,depth++)ariaDisabled=node.getAttribute('aria-disabled')==='true';
   return { sensitive, editable, connected: this.isConnected, disabled: !!this.disabled, ariaDisabled,
     readonly: !!this.readOnly, visible, focused,
-    tag, type, checked: !!this.checked, selected: !!this.selected, pointerInView, drawn: !!rect.drawn,
+    tag, type, checked: typeof this.checked === 'boolean' ? this.checked : this.getAttribute('aria-checked') === 'true', checkable: this.localName === 'input' ? this.type === 'checkbox' || this.type === 'radio' : ['true', 'false', 'mixed'].includes(this.getAttribute('aria-checked')), selected: !!this.selected, pointerInView, drawn: !!rect.drawn,
     multiple: tag === 'select' || (tag === 'input' && type === 'file') ? !!this.multiple : undefined,
     bbox: visible ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height } : undefined,
     selectionStart: !sensitive && typeof this.selectionStart === 'number' ? this.selectionStart : undefined,
@@ -97,6 +97,10 @@ const withheld = <T,>(reply: Promise<T>): Promise<T> => {
   void reply.catch(() => undefined);
   return Promise.race([reply, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new EngineError("search_incomplete")), AX_QUERY_MS); })]).finally(() => clearTimeout(timer));
 };
+/** A read that failed because its frame was replaced or left: Chromium's own protocol error, or the directory's. */
+export function frameLeft(error: unknown): boolean {
+  return !(error instanceof EngineError) || error.code === "search_incomplete" || error.code === "stale_target";
+}
 type SemanticNode = { binding: NodeBinding; name: string };
 const REMOVED = "The element was removed from the page; observe again.";
 const quoted = (value: string): string => JSON.stringify(value.length > 80 ? `${value.slice(0, 79)}…` : value);
@@ -129,6 +133,8 @@ export type TargetResolverFacts = Readonly<{
   tag?: string;
   type?: string;
   checked?: boolean;
+  /** A checkbox, radio or switch, native or custom (aria-checked). */
+  checkable?: boolean;
   selected?: boolean;
   multiple?: boolean;
   selectionStart?: number;
@@ -154,15 +160,17 @@ export class TargetResolver {
   }
   /** `firstOfMany` (reads only): several matches resolve to the first in page order and the count is reported; actions stay exact.
    * A read takes the first match among the frames that are ready; an action needs every frame searched, to rule out a second match.
+   * `leaveOut` (an action whose page would not settle): embedded frames still coming or going are left out of the search
+   * instead of refusing it; the frames that are ready must still hold exactly one match.
    * With `candidates`, the first matches in page order (at most READ_CANDIDATE_LIMIT) are listed too, so a read can pass over
    * one that renders nothing (a hidden phone-layout copy of a desktop summary). */
-  async resolve(context: CommandContext, page: EnginePageStamp, target: EngineTarget, firstOfMany?: { count: number; candidates?: NodeBinding[] }): Promise<NodeBinding> {
+  async resolve(context: CommandContext, page: EnginePageStamp, target: EngineTarget, firstOfMany?: { count: number; candidates?: NodeBinding[] }, leaveOut = false): Promise<NodeBinding> {
     if (target.kind === "ref") return this.directory.resolve(target.ref, page.pageId, target.snapshotId);
     this.directory.binding(page, 1);
     const pending = this.pendingAttachmentsCount() + this.pendingFrameCount();
     const loading = pending ? `${pending} frame(s) were still loading.` : undefined;
-    if (loading && !firstOfMany) throw new EngineError("search_incomplete", undefined, `${loading} A second match could not be ruled out; retry once the page settles, or act on a ref from observe.`);
-    if (target.kind === "semantic") return this.semantic(context, page, target, firstOfMany, loading);
+    if (loading && !firstOfMany && !leaveOut) throw new EngineError("search_incomplete", undefined, `${loading} A second match could not be ruled out; retry once the page settles, or act on a ref from observe.`);
+    if (target.kind === "semantic") return this.semantic(context, page, target, firstOfMany, loading, leaveOut);
     const matches: NodeBinding[] = [];
     let count = 0;
     let skipped = 0;
@@ -184,7 +192,7 @@ export class TargetResolver {
       } catch (error) {
         // A read takes the first match in page order: a child frame being replaced right now (an ad reloading) is left
         // out of it rather than failing the read. An action still needs every frame, to rule out a second match.
-        if (!firstOfMany || !owner || !(error instanceof EngineError) || !["search_incomplete", "stale_target"].includes(error.code)) throw error;
+        if (context.cancellation || !owner || !(firstOfMany || leaveOut) || !frameLeft(error)) throw error;
         skipped++;
         continue;
       }
@@ -207,16 +215,16 @@ export class TargetResolver {
   /** As written first: Chromium compares the name in the renderer, so only matching nodes cross the connection. Then as
    * names read (invisible characters dropped, whitespace collapsed; exact false: any part, ignoring case), comparing
    * every node with the role, so a name copied from an observation finds its element. */
-  private async semantic(context: CommandContext, page: EnginePageStamp, target: Extract<EngineTarget, { kind: "semantic" }>, firstOfMany: { count: number; candidates?: NodeBinding[] } | undefined, loading: string | undefined): Promise<NodeBinding> {
+  private async semantic(context: CommandContext, page: EnginePageStamp, target: Extract<EngineTarget, { kind: "semantic" }>, firstOfMany: { count: number; candidates?: NodeBinding[] } | undefined, loading: string | undefined, leaveOut: boolean): Promise<NodeBinding> {
     // A role also finds its ARIA subclass roles; observe lists <summary> (Chromium's internal DisclosureTriangle) as a button.
     const roles = rolesFor(target.role);
     const axRoles = target.role === "button" ? [...roles, "DisclosureTriangle"] : roles;
     if (target.exact) {
-      const written = await this.search(context, page, axRoles, target.name, firstOfMany !== undefined);
+      const written = await this.search(context, page, axRoles, target.name, firstOfMany !== undefined || leaveOut);
       const found = written.nodes.filter(node => node.name === target.name);
       if (found.length) return this.choose(found, target, firstOfMany);
     }
-    const all = await this.search(context, page, axRoles, undefined, firstOfMany !== undefined);
+    const all = await this.search(context, page, axRoles, undefined, firstOfMany !== undefined || leaveOut);
     const found = all.nodes.filter(node => nameMatches(node.name, target.name, target.exact));
     if (found.length) return this.choose(found, target, firstOfMany);
     const incomplete = [loading, all.incomplete].filter(Boolean).join(" ");
@@ -230,7 +238,11 @@ export class TargetResolver {
   }
   private async search(context: CommandContext, page: EnginePageStamp, axRoles: readonly string[], accessibleName: string | undefined, read: boolean): Promise<{ nodes: SemanticNode[]; incomplete?: string }> {
     // Every frame is searched at once, so frames that each withhold their reply cost one bound, not one each.
-    const frames = await Promise.all(this.directory.frames(page.pageId).map(async frame => ({ frame, ...await this.searchFrame(context, frame, axRoles, accessibleName) })));
+    const frames = await Promise.all(this.directory.frames(page.pageId).map(async frame => ({ frame, ...await this.searchFrame(context, frame, axRoles, accessibleName).catch((error: unknown): { results?: RecordValue[]; unanswered?: string } => {
+      // An embedded frame replaced during the search ("no node with given id") says nothing about the page around it.
+      if (context.cancellation || !this.owner(frame) || !frameLeft(error)) throw error;
+      return { unanswered: "An embedded frame was replaced during the search." };
+    }) })));
     const nodes: SemanticNode[] = [];
     let visited = 0, incomplete: string | undefined;
     for (const { frame, results, unanswered } of frames) {
@@ -377,6 +389,7 @@ export class TargetResolver {
         ...(typeof facts.tag === "string" ? { tag: facts.tag } : {}),
         ...(typeof facts.type === "string" ? { type: facts.type } : {}),
         ...(typeof facts.checked === "boolean" ? { checked: facts.checked } : {}),
+        ...(facts.checkable === true ? { checkable: true } : {}),
         ...(typeof facts.ariaDisabled === "boolean" ? { ariaDisabled: facts.ariaDisabled } : {}),
         ...(typeof facts.selected === "boolean" ? { selected: facts.selected } : {}),
         ...(typeof facts.multiple === "boolean" ? { multiple: facts.multiple } : {}),
