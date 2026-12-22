@@ -261,10 +261,17 @@ test('MDN public search through MCP returns actionable feedback and destination 
     const sessionId=start.sessionId;
     const searchButton=start.observation.nodes.find(node=>node.role==='button'&&node.name==='Search');
     assert.ok(searchButton,JSON.stringify(start.observation));
-    const opened=await call('browser.act',{sessionId,command:{commandId:start.nextCommandId,action:{kind:'click',target:{kind:'ref',ref:searchButton.ref}}}});
-    assert.equal(opened.dispatch,'acknowledged',JSON.stringify(opened));
-    const searchView=await call('browser.observe',{sessionId,maxBytes:32768});
-    const search=searchView.observation.nodes.find(node=>(node.role==='textbox'||node.role==='combobox')&&/search/i.test(node.name??''));
+    // The site's script may attach to the button only after the first click, which then opens nothing.
+    const isSearch=node=>(node.role==='textbox'||node.role==='combobox')&&/search/i.test(node.name??'');
+    let searchView,commandId=start.nextCommandId;
+    for(const deadline=Date.now()+15_000;;){
+      const opened=await call('browser.act',{sessionId,command:{commandId,action:{kind:'click',target:{kind:'semantic',role:'button',name:searchButton.name}}}});
+      assert.equal(opened.dispatch,'acknowledged',JSON.stringify(opened));
+      searchView=await call('browser.observe',{sessionId,maxBytes:32768});commandId=searchView.nextCommandId;
+      if(searchView.observation.nodes.some(isSearch)||Date.now()>=deadline)break;
+      await new Promise(resolve=>setTimeout(resolve,300));
+    }
+    const search=searchView.observation.nodes.find(isSearch);
     assert.ok(search,JSON.stringify(searchView));
     const filled=await call('browser.act',{sessionId,command:{commandId:searchView.nextCommandId,action:{kind:'fill',target:{kind:'ref',ref:search.ref},value:'Input.imeSetComposition'}}});
     assert.equal(filled.postcondition.state,'met',JSON.stringify(filled));
