@@ -251,7 +251,8 @@ export class SessionEngine {
           // Every failed step says why: the failure site's own detail, or what the code means.
           const own = error instanceof EngineError && error.detail && failure === error.code ? error.detail : undefined;
           failureDetail = failure === "target_covered" && own ? `Covered by ${own}; dismiss or close it first.` : own ?? engineErrorDetail(failure);
-          steps.push({ index, dispatch: context.since(mark), postcondition: { state: "unknown", kind: postconditionKind(actions[index]!) }, errorCode: failure,
+          const seen = this.executor.takeStepFacts?.()?.seen;
+          steps.push({ index, dispatch: context.since(mark), postcondition: { state: "unknown", kind: postconditionKind(actions[index]!) }, errorCode: failure, ...(seen ? { seen } : {}),
             ...(failure === "target_covered" && own ? { coveredBy: own } : {}), detail: failureDetail });
           break;
         }

@@ -1,0 +1,64 @@
+// Tells a wait when a page changed, from the page's own change records, so a wait looks again when there is something
+// new to see instead of reading the whole page on a clock. Runs in the reading world and only watches: the observer sees
+// what the page does and leaves once nothing waits.
+
+const QUIET_AFTER_MS = 3_000;
+
+/** Resolves with the frame's pulse as soon as it changed after `since`, or after `ms`. `since` -1 answers at once. */
+export const pulseExpression = (since: number, ms: number): string => `(async(since,ms)=>{
+  const pulse=globalThis.newtonPulse||(globalThis.newtonPulse={count:0,at:performance.now(),from:performance.now(),roots:new WeakSet(),scanned:0,waiting:new Set(),observer:undefined,leave:0});
+  const changed=()=>{pulse.count++;pulse.at=performance.now();for(const wake of pulse.waiting)wake();};
+  const options={subtree:true,childList:true,characterData:true,attributes:true};
+  if(!pulse.observer){
+    pulse.observer=new MutationObserver(changed);pulse.roots=new WeakSet();pulse.scanned=0;pulse.from=pulse.at=performance.now();
+    pulse.listen=type=>addEventListener(type,changed,{capture:true,passive:true});
+    pulse.unlisten=type=>removeEventListener(type,changed,{capture:true});
+    for(const type of ['input','change','transitionend','animationend','load','resize'])pulse.listen(type);
+  }
+  if(!pulse.roots.has(document)){pulse.roots.add(document);pulse.observer.observe(document,options);}
+  // Changes inside a shadow root are its own; new ones are looked for at most once a second.
+  if(performance.now()-pulse.scanned>1000){
+    pulse.scanned=performance.now();
+    const scan=root=>{let left=12000;for(const element of root.querySelectorAll('*')){if(!left--)break;const shadow=element.shadowRoot;if(shadow){if(!pulse.roots.has(shadow)){pulse.roots.add(shadow);pulse.observer.observe(shadow,options);}scan(shadow);}}};
+    scan(document);
+  }
+  clearTimeout(pulse.leave);
+  if(since>=0&&pulse.count===since)await new Promise(resolve=>{const wake=()=>{pulse.waiting.delete(wake);clearTimeout(timer);resolve();};const timer=setTimeout(wake,ms);pulse.waiting.add(wake);});
+  clearTimeout(pulse.leave);
+  pulse.leave=setTimeout(()=>{if(pulse.waiting.size)return;pulse.observer.disconnect();pulse.observer=undefined;for(const type of ['input','change','transitionend','animationend','load','resize'])pulse.unlisten(type);},${QUIET_AFTER_MS});
+  const shown=element=>{const rect=element.getBoundingClientRect();return rect.width>0&&rect.height>0&&rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth&&(!element.checkVisibility||element.checkVisibility({opacityProperty:true,visibilityProperty:true}));};
+  // A spinner turns without changing the document: something running for good in view, or marked as in progress, is work.
+  const running=()=>document.getAnimations().slice(0,200).some(item=>item.playState==='running'&&item.effect?.target&&item.effect.getComputedTiming().endTime===Infinity&&shown(item.effect.target));
+  const working=()=>[...document.querySelectorAll('[aria-busy=true],[role=progressbar],progress')].slice(0,50).some(shown);
+  return {count:pulse.count,quietMs:performance.now()-pulse.at,loaded:document.readyState==='complete',working:working(),running:running(),small:innerWidth<60||innerHeight<60};
+})(${since},${ms})`;
+
+export type FramePulse = Readonly<{ count: number; quietMs: number; loaded: boolean; working: boolean; running: boolean; small: boolean }>;
+
+/** Requests a page has going, from the browser's network events. Beacons and streams that never end are not work. */
+export class RequestTracker {
+  private readonly open = new Map<string, { pageId: string; at: number }>();
+  private readonly last = new Map<string, number>();
+  private readonly routes = new Set<string>();
+  /** Whether this route still has to be asked for its network events; true once per route. */
+  claim(route: string): boolean { if (this.routes.has(route)) return false; this.routes.add(route); return true; }
+  forget(route: string): void { this.routes.delete(route); }
+  handle(method: string, params: Record<string, unknown>, pageId: string): void {
+    const id = typeof params.requestId === "string" ? params.requestId : "";
+    if (!id) return;
+    if (method === "Network.requestWillBeSent") {
+      if (!["Document", "Script", "Stylesheet", "XHR", "Fetch"].includes(String(params.type))) return;
+      if (this.open.size >= 2_000) this.open.delete(this.open.keys().next().value!);
+      this.open.set(id, { pageId, at: performance.now() }); this.last.set(pageId, performance.now());
+    } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
+      if (this.open.delete(id)) this.last.set(pageId, performance.now());
+    }
+  }
+  /** How long nothing was being fetched for the page. A request open for 15 s is a stream or a long poll. */
+  idleMs(pageId: string): number {
+    const now = performance.now();
+    for (const [id, request] of this.open) { if (request.pageId !== pageId) continue; if (now - request.at < 15_000) return 0; this.open.delete(id); }
+    return now - (this.last.get(pageId) ?? 0);
+  }
+  clear(): void { this.open.clear(); this.last.clear(); this.routes.clear(); }
+}

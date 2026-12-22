@@ -1,3 +1,4 @@
+import { pulseExpression, RequestTracker, type FramePulse } from "./page-pulse.ts";
 import { findExpression, keptExpression, keptShowsExpression, markExpression, type MarkedPoint } from "./capture-marks.ts";
 import { createHash } from "node:crypto";
 import { ENGINE_ERRORS, EngineError, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
@@ -310,6 +311,7 @@ export class PageExecutor implements EngineExecutor {
   /** Documents that already spent a bounded parse wait unparsed; a later read does not wait for them again. */
   private readonly stalledLoaders = new Set<string>();
   private readonly lifecycleWaiters = new Set<() => void>();
+  private readonly requests = new RequestTracker();
   private readonly conditionWaiters = new Set<() => void>();
   /** Watches told that the page may have changed (DOM, frame, navigation and dialog events). */
   private readonly changeListeners = new Set<() => void>();
@@ -360,6 +362,7 @@ export class PageExecutor implements EngineExecutor {
       // Do not return an async handler to a transport that serializes event delivery.
       try {
         this.live.handle(event, route => this.routes.get(route));
+        if (event.method.startsWith("Network.")) { const pageId = this.routes.get(event.sessionId ?? ""); if (pageId) this.requests.handle(event.method, event.params, pageId); }
         this.diagnostics.handle(event, route => this.routes.get(route), (pageId, frameId) => {
           try { if (this.directory.stamp(pageId).frameId === frameId) return null; } catch { return undefined; }
           return this.frameOrigins.get(frameId);
@@ -434,7 +437,7 @@ export class PageExecutor implements EngineExecutor {
           const route = string(event.params.sessionId),pageId=this.routes.get(route);
           this.routeAttachments.get(route)?.abort();this.routeAttachments.delete(route);
           if(pageId&&this.pageAttachments.get(pageId)?.route===route){this.attachingPages.delete(pageId);this.pageAttachments.get(pageId)!.controller.abort();this.directory.removePage(pageId);}
-          this.directory.detachRoute(route); this.diagnostics.forgetRoute(route); this.routes.delete(route); this.routeParents.delete(route); this.dialogs.delete(route);
+          this.directory.detachRoute(route); this.diagnostics.forgetRoute(route); this.requests.forget(route); this.routes.delete(route); this.routeParents.delete(route); this.dialogs.delete(route);
         } else if (event.method === "Page.frameAttached") {
           this.lastFrameChange = performance.now();
           this.prunePendingFrames();
@@ -1198,36 +1201,114 @@ export class PageExecutor implements EngineExecutor {
       while (performance.now() < until) await this.waitForCondition(context, context.deadline, Math.max(1, until - performance.now()));
       return { state: "met", kind: "condition", condition: "ms" };
     }
-    const deadline = Math.min(context.deadline, waitFor.timeoutMs !== undefined ? performance.now() + waitFor.timeoutMs : wholeCommand ? context.deadline : performance.now() + 10_000);
-    let probeMs = WAIT_PROBE_MS;
+    const from = performance.now();
+    if (waitFor.state === "settled") return this.settle(context, page, Math.min(context.deadline, from + (waitFor.timeoutMs ?? SETTLE_WAIT_MS)));
+    // Leave a moment of the command to say what the page shows instead.
+    const reserve = Math.min(1_000, Math.max(0, context.deadline - from) * 0.15);
+    const deadline = Math.min(context.deadline - reserve, waitFor.timeoutMs !== undefined ? from + waitFor.timeoutMs : wholeCommand ? context.deadline : from + 10_000);
+    const pulses: PagePulses = { frames: new Map(), pending: new Map() };
+    let probeMs = WAIT_PROBE_MS, incomplete: unknown;
     for (;;) {
       context.checkpoint();
-      if (performance.now() > deadline) throw new EngineError("timed_out");
-      const current = this.directory.stamp(page.pageId);
-      const revision=this.domRevisions.get(page.pageId);
+      const current = this.directory.stamp(page.pageId), checked = performance.now();
       try {
         if (await this.probe(() => this.waitFact(context, current, waitFor), deadline, probeMs)) return { state: "met", kind: "condition", condition: waitFor.state ?? (waitFor.target ? "attached" : waitFor.url ? "url" : waitFor.title ? "title" : "text") };
+        incomplete = undefined;
       } catch (error) {
-        // Navigation can replace the document between two read-only probes. It
-        // invalidates the probe, not the already-dispatched click. Re-evaluate
-        // the requested condition against the new document; never replay input.
-        // Chromium can invalidate frontend DOM IDs again after frameNavigated,
-        // without another document generation. That event also invalidates the
-        // read probe, and only that probe is retried.
-        // A page still loading (frames attaching, a search that cannot finish yet) is not an answer: keep
+        // Navigation can replace the document between two read-only probes, and Chromium can invalidate frontend DOM IDs
+        // again after it. That invalidates the probe, not the already-dispatched input: ask the new document, never replay.
+        // A page still loading (frames attaching, a search that cannot finish yet) is not an answer either: keep
         // waiting for it to change until the wait's deadline, then report why it never settled.
         // An embedded frame replaced mid-read fails the probe the same way ("no node with given id") while the page's own
         // document stays, and a frame that left can hold a read for good; a longer bound follows a probe that ran out.
         if (context.cancellation || !retryableProbe(error)) throw error;
-        if (error instanceof EngineError && error.code === "timed_out") { probeMs *= 2; if (performance.now() >= deadline) throw error; continue; }
-        const changed = this.directory.stamp(page.pageId).documentGeneration !== current.documentGeneration || this.domRevisions.get(page.pageId) !== revision;
-        if (performance.now() >= deadline) throw error;
-        if (!changed) await this.waitForCondition(context, deadline).catch(() => { throw error; });
-        continue;
+        incomplete = error;
+        if (error instanceof EngineError && error.code === "timed_out") { probeMs *= 2; incomplete = undefined; }
       }
-      await this.waitForCondition(context, deadline);
+      // Look again when the page changed, never more than half the time, and once a second for what it does not announce.
+      const gap = Math.min(500, Math.max(50, 2 * (performance.now() - checked)));
+      if (performance.now() < deadline) await this.pageChange(context, current, pulses, Math.min(deadline, checked + gap), deadline);
+      if (performance.now() >= deadline) {
+        if (incomplete) throw incomplete;
+        throw await this.unmet(context, page, waitFor, `Not there after ${((performance.now() - from) / 1000).toFixed(1)} s.`);
+      }
+      if (!incomplete && waitFor.keepWaiting !== true && this.stillFor(page, pulses, STILL_MS, true))
+        throw await this.unmet(context, page, waitFor, `Not there, and the page has stood still with nothing loading for ${STILL_MS / 1000} s, so the wait ended after ${((performance.now() - from) / 1000).toFixed(1)} s. If it comes from outside the page (a job on a server), wait with keepWaiting: true.`);
     }
-    throw new EngineError("timed_out");
+  }
+  /** Until the page loaded and has not changed or fetched anything for a moment. A page that never rests is not a failure:
+   * the wait ends at its limit and says so. */
+  private async settle(context: CommandContext, page: EnginePageStamp, deadline: number): Promise<EnginePostcondition> {
+    const pulses: PagePulses = { frames: new Map(), pending: new Map() };
+    while (performance.now() < deadline) {
+      const current = this.directory.stamp(page.pageId);
+      await this.pageChange(context, current, pulses, 0, Math.min(deadline, performance.now() + SETTLED_MS));
+      if (this.stillFor(page, pulses, SETTLED_MS, false)) return { state: "met", kind: "condition", condition: "settled" };
+    }
+    context.checkpoint();
+    return { state: "met", kind: "condition", condition: "still_changing" };
+  }
+  /** Waits until a frame of the page changed (or the browser reported something about it), not before `notBefore`, at
+   * most a second. Each frame has at most one question open, so a page that changes all the time piles up none. */
+  private async pageChange(context: CommandContext, page: EnginePageStamp, pulses: PagePulses, notBefore: number, deadline: number): Promise<void> {
+    const frames = this.directory.frames(page.pageId).slice(0, 16), keys = new Set<string>();
+    let wake!: () => void;
+    const changed = new Promise<void>(resolve => { wake = resolve; });
+    for (const frame of frames) {
+      let binding: NodeBinding, route: string;
+      try { binding = this.directory.binding(frame, 1); route = this.directory.route(binding); } catch { continue; }
+      if (!this.diagnostics.isEnabled("network") && this.requests.claim(route)) void this.connection.wire.send("Network.enable", { maxTotalBufferSize: 1, maxResourceBufferSize: 1 }, route).catch(() => undefined);
+      const key = `${frame.frameId}:${frame.documentGeneration}`;
+      keys.add(key);
+      const known = pulses.frames.get(key);
+      const asked = pulses.pending.get(key) ?? (async () => {
+        const contextId = await this.readonlyWorlds.context(binding);
+        const reply = await this.connection.wire.send("Runtime.evaluate", { expression: pulseExpression(known?.count ?? -1, PULSE_MS), contextId, awaitPromise: true, returnByValue: true, silent: true }, route);
+        const pulse = object(object(reply.result).value) as Partial<FramePulse>;
+        if (typeof pulse.count !== "number" || typeof pulse.quietMs !== "number") return;
+        pulses.frames.set(key, pulse as FramePulse);
+      })().catch(() => undefined).finally(() => { pulses.pending.delete(key); });
+      pulses.pending.set(key, asked);
+      const count = known?.count;
+      void asked.then(() => { if (pulses.frames.get(key)?.count !== count) wake(); });
+    }
+    for (const key of pulses.frames.keys()) if (!keys.has(key)) pulses.frames.delete(key);
+    const until = Math.min(deadline, performance.now() + PULSE_MS + 50);
+    await context.read(() => Promise.race([changed, this.waitForCondition(context, context.deadline, Math.max(1, until - performance.now()))]));
+    while (performance.now() < Math.min(notBefore, deadline)) await this.waitForCondition(context, context.deadline, Math.max(1, Math.min(notBefore, deadline) - performance.now()));
+  }
+  /** Whether the page loaded and nothing in it changed, moved on or was being fetched for `ms`. */
+  private stillFor(page: EnginePageStamp, pulses: PagePulses, ms: number, spinners: boolean): boolean {
+    if (this.pendingNavigations.has(page.pageId) || this.pendingFrames.size || this.pendingAttachments.size || this.requests.idleMs(page.pageId) < ms) return false;
+    const frames = this.directory.frames(page.pageId);
+    if (frames.length > 16) return false;
+    return frames.every(frame => {
+      const pulse = pulses.frames.get(`${frame.frameId}:${frame.documentGeneration}`);
+      if (!pulse) return false;
+      // Tracking pixels and hidden helpers do not hold a page up.
+      if (pulse.small && frame.frameId !== page.frameId) return true;
+      return pulse.loaded && !pulse.working && !(spinners && pulse.running) && pulse.quietMs >= ms - (spinners ? 0 : 50);
+    });
+  }
+  /** The failure of a wait, with what the page shows instead beside it. */
+  private async unmet(context: CommandContext, page: EnginePageStamp, waitFor: EngineWaitFor, detail: string): Promise<EngineError> {
+    const target = waitFor.target && "name" in waitFor.target ? waitFor.target.name : undefined;
+    const wanted = waitFor.text ?? target;
+    const reading = (async () => {
+      const read = await this.readText(context, this.directory.stamp(page.pageId));
+      const text = "text" in read && typeof read.text === "string" ? read.text : "";
+      const lines = [...new Set(text.split("\n").map(line => line.replace(/\s+/gu, " ").trim()).filter(Boolean))];
+      const words = [...new Set((wanted ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 1))];
+      const nearest = words.length ? lines.map(line => { const lower = line.toLowerCase(); return { line, score: words.filter(word => lower.includes(word)).length / words.length }; })
+        .filter(item => item.score >= 0.5).sort((a, b) => b.score - a.score || a.line.length - b.line.length).slice(0, 3).map(item => item.line.slice(0, 120)) : [];
+      const current = this.directory.inventory().find(item => item.pageId === page.pageId);
+      this.stepFacts = { ...this.stepFacts, seen: { ...(current?.url ? { url: current.url.slice(0, 256) } : {}), ...(current?.title ? { title: current.title.slice(0, 128) } : {}),
+        ...(nearest.length ? { nearest } : {}), ...(lines.length ? { text: lines.join(" | ").slice(0, 400) } : {}) } };
+    })().catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([reading, new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(0, Math.min(1_500, context.deadline - performance.now() - 50))); })]);
+    clearTimeout(timer);
+    return new EngineError("timed_out", undefined, detail);
   }
 
   /** One read-only check with its own bound, so a read that never answers does not use up the whole wait. */
@@ -2316,7 +2397,7 @@ export class PageExecutor implements EngineExecutor {
     return observation;
   }
   async close(): Promise<void> {
-    this.closed = true; this.unsubscribe?.(); this.live.close(); this.diagnostics.close();
+    this.closed = true; this.unsubscribe?.(); this.live.close(); this.diagnostics.close(); this.requests.clear();
     for(const pending of this.pageAttachments.values())pending.controller.abort();
     for(const pending of this.routeAttachments.values())pending.abort();this.routeAttachments.clear();
     this.pageAttachments.clear();this.attachingPages.clear();
@@ -3052,6 +3133,13 @@ function urlMatches(url: string, pattern: string): boolean {
 
 /** A document still parsing after this long is stalled (a script that never loads): it returns as loading. */
 const WAIT_PROBE_MS = 2_000;
+/** How long a page stands still, loaded and with nothing in progress, before a wait for something on it ends. */
+const STILL_MS = 5_000;
+/** How long nothing changes on a settled page, and how long a wait for that lasts by default. */
+const SETTLED_MS = 500, SETTLE_WAIT_MS = 5_000;
+/** A wait looks at the page this often when the page announces nothing (a closed shadow root, a style rule). */
+const PULSE_MS = 1_000;
+type PagePulses = { frames: Map<string, FramePulse>; pending: Map<string, Promise<void>> };
 /** A wait's check that failed because the page moved under it, not because the request is wrong. */
 function retryableProbe(error: unknown): boolean {
   return !(error instanceof EngineError) || ["search_incomplete", "stale_target", "evidence_unavailable", "read_failed", "timed_out"].includes(error.code);

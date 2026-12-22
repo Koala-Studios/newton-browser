@@ -86,12 +86,15 @@ export type EngineTarget =
 /** An element is named with the same `target` as every action; `state` says what to wait for on it. */
 export type EngineWaitFor = Readonly<{
   url?: string; title?: string; text?: string; target?: EngineTarget; value?: string;
-  state?: "attached" | "detached" | "visible" | "hidden" | "enabled" | "disabled" | "checked" | "unchecked" | "value";
+  /** settled, with nothing else: the page loaded and stopped changing. */
+  state?: "attached" | "detached" | "visible" | "hidden" | "enabled" | "disabled" | "checked" | "unchecked" | "value" | "settled";
   timeoutMs?: number;
+  /** Wait the whole timeoutMs also on a page that stands still: for what comes from outside it, such as a job on a server. */
+  keepWaiting?: true;
   /** Only this long, with no condition. */
   ms?: number;
 }>;
-export const ENGINE_WAIT_STATES = ["attached", "detached", "visible", "hidden", "enabled", "disabled", "checked", "unchecked", "value"] as const;
+export const ENGINE_WAIT_STATES = ["attached", "detached", "visible", "hidden", "enabled", "disabled", "checked", "unchecked", "value", "settled"] as const;
 export type EngineFill = Readonly<{ kind: "fill"; target: EngineTarget; value: string }>;
 export type EngineType = Readonly<{ kind: "type"; target: EngineTarget; value: string }>;
 export type EngineClear = Readonly<{ kind: "clear"; target: EngineTarget }>;
@@ -149,6 +152,9 @@ export type EngineStepFacts = Readonly<{
   followed?: true;
   /** A point on a clipped screenshot: the clip, in page CSS pixels. The point was in pixels of that clip's image. */
   clip?: Readonly<{ x: number; y: number; width: number; height: number }>;
+  /** A wait that was not met: what the page shows instead. `nearest` are its lines closest to what was waited for
+   * (untrusted page content). */
+  seen?: Readonly<{ url?: string; title?: string; nearest?: readonly string[]; text?: string }>;
   /** click or click_at without waitFor started loading a document: the page's (with its url) or an embedded frame's
    * (inFrame). What a read shows next may still be the page before it; wait for what should appear. */
   navigation?: Readonly<{ state: "started"; url?: string; inFrame?: true }>;
@@ -311,12 +317,17 @@ function parseEdit(raw:unknown):EngineEdit {
     ...(value.occurrence===undefined?{}:{occurrence:boundedInteger(value.occurrence,1,65536)})});
 }
 function parseWaitFor(raw: unknown): EngineWaitFor {
-  const value = exactObject(raw, ["url", "title", "text", "target", "value", "state", "timeoutMs", "ms"]);
+  const value = exactObject(raw, ["url", "title", "text", "target", "value", "state", "timeoutMs", "ms", "keepWaiting"]);
   if (value.ms !== undefined) {
     exactObject(raw, ["ms"]);
     return Object.freeze({ ms: boundedInteger(value.ms, 1, 120_000) });
   }
-  const output: Record<string, unknown> = {};
+  if (value.state === "settled") {
+    exactObject(raw, ["state", "timeoutMs"]);
+    return Object.freeze({ state: "settled", ...(value.timeoutMs === undefined ? {} : { timeoutMs: boundedInteger(value.timeoutMs, 1, 120_000) }) });
+  }
+  if (value.keepWaiting !== undefined && typeof value.keepWaiting !== "boolean") throw new EngineError("invalid_arguments");
+  const output: Record<string, unknown> = value.keepWaiting === true ? { keepWaiting: true } : {};
   for (const key of ["url", "title", "text", "value"] as const) {
     if (value[key] !== undefined) output[key] = boundedString(value[key], 1024, key === "value");
   }
@@ -382,12 +393,12 @@ function parseHistory(raw: unknown): EngineHistory {
 }
 /** A wait is written like every other action: `{ kind: "wait_for", target, state }`, or with url, title or text. */
 function parseWait(raw: unknown): EngineWait {
-  const { kind, ...condition } = exactObject(raw, ["kind", "url", "title", "text", "target", "value", "state", "timeoutMs", "ms"]);
+  const { kind, ...condition } = exactObject(raw, ["kind", "url", "title", "text", "target", "value", "state", "timeoutMs", "ms", "keepWaiting"]);
   if (kind !== "wait_for") throw new EngineError("unsupported_capability");
   return Object.freeze({ kind: "wait_for", waitFor: parseWaitFor(condition) });
 }
 function parseInputAction(raw: unknown): EngineInputAction {
-  const value = exactObject(raw, ["kind", "target", "value", "waitFor", "state", "title", "timeoutMs", "ms", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at"]);
+  const value = exactObject(raw, ["kind", "target", "value", "waitFor", "state", "title", "timeoutMs", "ms", "keepWaiting", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at"]);
   if(value.kind==='resize'){
     exactObject(raw,['kind','width','height']);
     return Object.freeze({kind:'resize',width:boundedInteger(value.width,320,7680),height:boundedInteger(value.height,240,4320)});
@@ -431,7 +442,7 @@ function parseInputAction(raw: unknown): EngineInputAction {
 export function receiptBytes(steps: number): number { return 1536 + steps * 192; }
 export function parseEngineCommand(raw: unknown): EngineCommand {
   const input = exactObject(raw, ["commandId", "pageId", "action", "timeoutMs", "observe", "maxBytes", "afterPrevious"]);
-  const value = exactObject(input.action, ["kind", "target", "value", "steps", "waitFor", "state", "title", "timeoutMs", "ms", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at"]);
+  const value = exactObject(input.action, ["kind", "target", "value", "steps", "waitFor", "state", "title", "timeoutMs", "ms", "keepWaiting", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at"]);
   let action: EngineAction;
   if (value.kind === "sequence") {
     exactObject(value, ["kind", "steps"]);

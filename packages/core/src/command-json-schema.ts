@@ -19,19 +19,20 @@ const edit = {type:'object',description:'Replace an exact text match within one 
   properties:{kind:{const:'edit'},target,match:{type:'string',minLength:1,maxLength:4096},replacement:{type:'string',maxLength:65536},prefix:{type:'string',maxLength:4096},suffix:{type:'string',maxLength:4096},occurrence:{type:'integer',minimum:1,maximum:65536}},required:['kind','target','match','replacement'],additionalProperties:false};
 const waitFor = {
   type: "object", minProperties: 1, additionalProperties: false,
-  description: "Give url, title, text, or an element as target (the same target as actions) with an optional state; value needs state \"value\"; text with state \"hidden\" waits for that text to go away. ms alone waits that long; prefer a condition.",
+  description: "Give url, title, text, or an element as target (the same target as actions) with an optional state; value needs state \"value\"; text with state \"hidden\" waits for that text to go away. state \"settled\" alone waits until the page loaded and stopped changing; ms alone waits that long. A wait ends early, saying what the page shows, once the page has stood still for 5 s; keepWaiting waits the whole timeoutMs, for what comes from outside the page.",
   allOf: [
-    { anyOf: ["url", "title", "text", "target", "ms"].map(key => ({ required: [key] })) },
-    { if: { required: ["state"], not: { required: ["text"], properties: { state: { enum: ["hidden", "detached"] } } } }, then: { required: ["target"] } },
-    { if: { required: ["ms"] }, then: { not: { anyOf: ["url", "title", "text", "target", "state", "value", "timeoutMs"].map(key => ({ required: [key] })) } } },
+    { anyOf: ["url", "title", "text", "target", "ms", "state"].map(key => ({ required: [key] })) },
+    { if: { required: ["state"], not: { anyOf: [{ required: ["text"], properties: { state: { enum: ["hidden", "detached"] } } }, { properties: { state: { const: "settled" } } }] } }, then: { required: ["target"] } },
+    { if: { required: ["state"], properties: { state: { const: "settled" } } }, then: { not: { anyOf: ["url", "title", "text", "target", "value", "keepWaiting"].map(key => ({ required: [key] })) } } },
+    { if: { required: ["ms"] }, then: { not: { anyOf: ["url", "title", "text", "target", "state", "value", "timeoutMs", "keepWaiting"].map(key => ({ required: [key] })) } } },
     { if: { required: ["value"] }, then: { required: ["state"], properties: { state: { const: "value" } } } },
     { if: { required: ["state"], properties: { state: { const: "value" } } }, then: { required: ["value"] } },
   ],
   properties: {
     url: { type: "string", minLength: 1, maxLength: 1024 }, title: { type: "string", minLength: 1, maxLength: 1024 },
     text: { type: "string", minLength: 1, maxLength: 1024 }, target, value: { type: "string", maxLength: 1024 },
-    state: { enum: ["attached", "detached", "visible", "hidden", "enabled", "disabled", "checked", "unchecked", "value"] },
-    timeoutMs: { type: "integer", minimum: 1, maximum: 120000 }, ms: { type: "integer", minimum: 1, maximum: 120000 },
+    state: { enum: ["attached", "detached", "visible", "hidden", "enabled", "disabled", "checked", "unchecked", "value", "settled"] },
+    keepWaiting: { type: "boolean" }, timeoutMs: { type: "integer", minimum: 1, maximum: 120000 }, ms: { type: "integer", minimum: 1, maximum: 120000 },
   },
 };
 const click = { type: "object", properties: { kind: { const: "click" }, target, waitFor, button: { enum: ["left", "right", "middle"] }, clickCount: { type: "integer", minimum: 1, maximum: 3 } }, required: ["kind", "target"], additionalProperties: false };
@@ -51,7 +52,7 @@ const scroll = { type: "object", description: "Wheel by x/y pixels. Without targ
 const navigate = { type: "object", properties: { kind: { const: "navigate" }, url: { type: "string", minLength: 1, maxLength: 8192 } }, required: ["kind", "url"], additionalProperties: false };
 const history = { type: "object", properties: { kind: { enum: ["back", "forward", "reload"] } }, required: ["kind"], additionalProperties: false };
 // A wait action carries the condition fields itself, so it reads like every other action.
-const wait = { type: "object", description: "Wait for url, title or text, for target in a state, or ms.", properties: { kind: { const: "wait_for" }, ...waitFor.properties }, required: ["kind"],
+const wait = { type: "object", description: "Wait for url, title or text, for target in a state, for the page to be settled, or ms.", properties: { kind: { const: "wait_for" }, ...waitFor.properties }, required: ["kind"],
   allOf: waitFor.allOf, additionalProperties: false };
 const dialogAccept = { type: "object", properties: { kind: { const: "dialog_accept" }, dialogId: { type: "string", minLength: 1, maxLength: 120, description: "Optional when the page has one open dialog." }, promptText: { type: "string", maxLength: 65536 } }, required: ["kind"], additionalProperties: false };
 const dialogDismiss = { type: "object", properties: { kind: { const: "dialog_dismiss" }, dialogId: { type: "string", minLength: 1, maxLength: 120, description: "Optional when the page has one open dialog." } }, required: ["kind"], additionalProperties: false };

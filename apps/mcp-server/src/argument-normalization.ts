@@ -9,7 +9,7 @@ const isObject = (value: unknown): value is Value => !!value && typeof value ===
 const ACTION_KINDS = new Set(["fill", "type", "clear", "edit", "click", "check", "uncheck", "hover", "drag", "click_at", "move", "select", "press", "scroll", "navigate", "back", "forward",
   "reload", "wait_for", "dialog_accept", "dialog_dismiss", "resize", "set_files", "sequence"]);
 const WAIT_STATES = new Set<string>(ENGINE_WAIT_STATES);
-const WAIT_FIELDS = ["target", "state", "url", "title", "text", "value", "timeoutMs", "ms"] as string[];
+const WAIT_FIELDS = ["target", "state", "url", "title", "text", "value", "timeoutMs", "ms", "keepWaiting"] as string[];
 const COMMAND_FIELDS = ["commandId", "pageId", "action", "timeoutMs", "observe", "maxBytes", "afterPrevious"] as const;
 const REF = /^e\d{1,9}$/u;
 /** Actions whose own `waitFor` waits after them; any other action followed by a wait becomes a sequence. */
@@ -28,6 +28,9 @@ const KIND_ALIASES: Readonly<Record<string, string>> = {
   batch: "sequence", steps: "sequence", actions: "sequence", tick: "check", untick: "uncheck", sleep: "wait_for", pause: "wait_for",
   scroll_into_view: "scroll", scroll_into_view_if_needed: "scroll", scroll_to: "scroll", scroll_to_element: "scroll",
 };
+/** Waits for the page itself, by other tools' names. */
+const SETTLE_KINDS = new Set(["wait_for_load", "wait_for_load_state", "wait_for_navigation", "wait_for_network_idle", "wait_for_idle", "wait_for_settled", "settle"]);
+const SETTLE_STATES = new Set(["load", "loaded", "complete", "ready", "idle", "networkidle", "network_idle", "networkidle0", "networkidle2", "domcontentloaded", "stable", "still"]);
 /** Names that also say which button or how many clicks. */
 const CLICK_ALIASES: Readonly<Record<string, Value>> = { double_click: { clickCount: 2 }, doubleclick: { clickCount: 2 }, dblclick: { clickCount: 2 }, triple_click: { clickCount: 3 },
   right_click: { button: "right" }, rightclick: { button: "right" }, context_click: { button: "right" }, middle_click: { button: "middle" } };
@@ -139,7 +142,7 @@ const plainName = (name: string): string => name.replace(/([a-z])([A-Z])/gu, "$1
 /** The contract's kind for an action name written another way. */
 function knownKind(given: string): string | undefined {
   const name = plainName(given);
-  return Object.hasOwn(CLICK_ALIASES, name) ? "click" : Object.hasOwn(KIND_ALIASES, name) ? KIND_ALIASES[name] : ACTION_KINDS.has(name) ? name : undefined;
+  return Object.hasOwn(CLICK_ALIASES, name) ? "click" : Object.hasOwn(KIND_ALIASES, name) ? KIND_ALIASES[name] : SETTLE_KINDS.has(name) ? "wait_for" : ACTION_KINDS.has(name) ? name : undefined;
 }
 
 function normalizeAction(action: Value, path: string, note: (text: string) => void): void {
@@ -155,7 +158,9 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
   }
   if (typeof action.kind === "string" && !ACTION_KINDS.has(action.kind)) {
     const given = action.kind, click = CLICK_ALIASES[plainName(given)], kind = knownKind(given);
-    if (kind) { action.kind = kind; for (const key of Object.keys(click ?? {})) action[key] ??= click![key]; note(`${path}.kind "${given}" → "${kind}"`); }
+    if (kind) { action.kind = kind; for (const key of Object.keys(click ?? {})) action[key] ??= click![key];
+      if (SETTLE_KINDS.has(plainName(given)) && !WAIT_FIELDS.some(key => key !== "timeoutMs" && action[key] !== undefined)) action.state = "settled";
+      note(`${path}.kind "${given}" → "${kind}"`); }
   }
   if (action.kind === "sequence") {
     for (const key of ["actions", "commands"]) if (action.steps === undefined && Array.isArray(action[key])) { action.steps = action[key]; delete action[key]; note(`${path}.${key} → ${path}.steps`); }
@@ -222,6 +227,7 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
     // The condition is written on the wait itself. A nested waitFor, or a flat ref/selector/role, is lifted
     // and cleaned like any waitFor; a field given in both places is left for the strict check to refuse.
     if (isObject(action.condition) && action.waitFor === undefined) { action.waitFor = action.condition; delete action.condition; note(`${path}.condition → ${path}`); }
+    settle(action, path, note);
     pause(action, path, note);
     const nested = isObject(action.waitFor) ? action.waitFor : {};
     const condition: Value = { ...nested };
@@ -244,6 +250,14 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
     return;
   }
   if (isObject(action.waitFor)) normalizeWaitFor(action.waitFor, `${path}.waitFor`, note);
+}
+
+/** A wait for the page to load, go idle or stop changing, and for nothing on it. */
+function settle(wait: Value, path: string, note: (text: string) => void): void {
+  const given = typeof wait.state === "string" ? wait.state.toLowerCase() : undefined;
+  if (given === undefined || !SETTLE_STATES.has(given)) return;
+  if (["url", "title", "text", "target", "value", "ref", "selector", "role", "name", "waitFor"].some(key => wait[key] !== undefined)) return;
+  note(`${path}.state "${wait.state as string}" → "settled"`); wait.state = "settled"; delete wait.keepWaiting;
 }
 
 /** A wait given only as a length of time. */
@@ -270,7 +284,7 @@ function pointClick(action: Value, path: string, note: (text: string) => void): 
 }
 
 function normalizeWaitFor(waitFor: Value, path: string, note: (text: string) => void): void {
-  pause(waitFor, path, note);
+  settle(waitFor, path, note); pause(waitFor, path, note);
   if (waitFor.timeoutMs === undefined && typeof waitFor.timeout === "number") { waitFor.timeoutMs = waitFor.timeout; delete waitFor.timeout; note(`${path}.timeout → ${path}.timeoutMs`); }
   // `kind` used for the state (`{ kind: "visible", target }`), or for a target written flat (`{ kind: "ref", ref }`).
   if (typeof waitFor.kind === "string") {
