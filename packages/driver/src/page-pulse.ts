@@ -30,18 +30,23 @@ export const pulseExpression = (since: number, ms: number): string => `(async(si
   // A spinner turns without changing the document: something running for good in view, or marked as in progress, is work.
   const running=()=>document.getAnimations().slice(0,200).some(item=>item.playState==='running'&&item.effect?.target&&item.effect.getComputedTiming().endTime===Infinity&&shown(item.effect.target));
   const working=()=>[...document.querySelectorAll('[aria-busy=true],[role=progressbar],progress')].slice(0,50).some(shown);
-  return {count:pulse.count,quietMs:performance.now()-pulse.at,loaded:document.readyState==='complete',working:working(),running:running(),small:innerWidth<60||innerHeight<60};
+  return {count:pulse.count,ageMs:performance.now(),quietMs:performance.now()-pulse.at,loaded:document.readyState==='complete',working:working(),running:running(),small:innerWidth<60||innerHeight<60};
 })(${since},${ms})`;
 
-export type FramePulse = Readonly<{ count: number; quietMs: number; loaded: boolean; working: boolean; running: boolean; small: boolean }>;
+export type FramePulse = Readonly<{ count: number; ageMs: number; quietMs: number; loaded: boolean; working: boolean; running: boolean; small: boolean }>;
 
 /** Requests a page has going, from the browser's network events. Beacons and streams that never end are not work. */
 export class RequestTracker {
-  private readonly open = new Map<string, { pageId: string; at: number }>();
+  private readonly open = new Map<string, { pageId: string; at: number; document: boolean; answered?: number }>();
   private readonly last = new Map<string, number>();
-  private readonly routes = new Set<string>();
+  private readonly routes = new Map<string, number>();
   /** Whether this route still has to be asked for its network events; true once per route. */
-  claim(route: string): boolean { if (this.routes.has(route)) return false; this.routes.add(route); return true; }
+  claim(route: string): boolean { if (this.routes.has(route)) return false; this.routes.set(route, performance.now()); return true; }
+  /** Whether the route's document, `ageMs` old, began before its requests were watched, so one still going may be unknown.
+   * Past 20 s none that matters is. */
+  missed(route: string, ageMs: number): boolean { return ageMs < 20_000 && performance.now() - ageMs < (this.routes.get(route) ?? Infinity); }
+  /** The page went to another document: what the old one was fetching is over, though Chromium may never say so. */
+  left(pageId: string): void { for (const [id, request] of this.open) if (request.pageId === pageId && !request.document) this.open.delete(id); }
   forget(route: string): void { this.routes.delete(route); }
   handle(method: string, params: Record<string, unknown>, pageId: string): void {
     const id = typeof params.requestId === "string" ? params.requestId : "";
@@ -49,15 +54,20 @@ export class RequestTracker {
     if (method === "Network.requestWillBeSent") {
       if (!["Document", "Script", "Stylesheet", "XHR", "Fetch"].includes(String(params.type))) return;
       if (this.open.size >= 2_000) this.open.delete(this.open.keys().next().value!);
-      this.open.set(id, { pageId, at: performance.now() }); this.last.set(pageId, performance.now());
+      this.open.set(id, { pageId, at: performance.now(), document: params.type === "Document" }); this.last.set(pageId, performance.now());
+    } else if (method === "Network.responseReceived" || method === "Network.dataReceived") {
+      const request = this.open.get(id);
+      if (request) request.answered = performance.now();
     } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
       if (this.open.delete(id)) this.last.set(pageId, performance.now());
     }
   }
-  /** How long nothing was being fetched for the page. A request open for 15 s is a stream or a long poll. */
+  /** How long nothing was being fetched for the page. A request open for 15 s is a stream or a long poll. One answered
+   * a second ago with nothing more coming is done, whatever its page does with the answer: Chromium reports the end only
+   * once the page read it, and analytics calls never do. */
   idleMs(pageId: string): number {
     const now = performance.now();
-    for (const [id, request] of this.open) { if (request.pageId !== pageId) continue; if (now - request.at < 15_000) return 0; this.open.delete(id); }
+    for (const [id, request] of this.open) { if (request.pageId !== pageId) continue; if (now - (request.answered ?? now) < 1_000 && now - request.at < 15_000) return 0; this.open.delete(id); if (request.answered !== undefined) this.last.set(pageId, Math.max(this.last.get(pageId) ?? 0, request.answered)); }
     return now - (this.last.get(pageId) ?? 0);
   }
   clear(): void { this.open.clear(); this.last.clear(); this.routes.clear(); }

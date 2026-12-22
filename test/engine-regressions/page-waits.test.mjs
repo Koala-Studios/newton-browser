@@ -21,6 +21,7 @@ const PAGES = {
   "/spinner": `<title>Busy</title><style>@keyframes s{to{transform:rotate(1turn)}}i{display:block;width:20px;height:20px;animation:s 1s linear infinite}</style><i></i><script>setTimeout(()=>document.body.append('Import done'),7000)</script>`,
   "/busy": `<title>Busy</title><div aria-busy="true" style="height:20px">Working</div><script>setTimeout(()=>document.body.append('Import done'),7000)</script>`,
   "/parts": `<title>Parts</title><ul></ul><script>let n=0;const t=setInterval(()=>{const li=document.createElement('li');li.textContent='Part '+ ++n;document.querySelector('ul').append(li);if(n===6)clearInterval(t)},200)</script>`,
+  "/answered": `<title>Answered</title><p>All here</p><script>fetch('/stream')</script>`,
   "/ticker": `<title>Ticker</title><b></b><script>setInterval(()=>document.querySelector('b').textContent=String(Math.random()),40)</script>`,
 };
 
@@ -33,6 +34,7 @@ async function withPage(run) {
   const fixture = http.createServer((request, response) => {
     response.setHeader("content-type", "text/html; charset=utf-8");
     if (request.url === "/hold") { setTimeout(() => response.end("Report total 42"), 7_000); return; }
+    if (request.url === "/stream") { response.write("ok"); return; }
     response.end(`<!doctype html>${PAGES[request.url] ?? ""}`);
   });
   await new Promise(resolve => fixture.listen(0, "127.0.0.1", resolve));
@@ -101,6 +103,13 @@ test("settled waits for the page itself", { timeout: 60_000 }, () => withPage(as
   const settled = await act({ kind: "wait_for", state: "settled" });
   assert.equal(settled.step.postcondition.condition, "settled", JSON.stringify(settled.receipt));
   assert.equal((await evaluate("document.querySelectorAll('li').length")).result.value, 6);
+  // Dec 22: an admin's analytics call was answered and never read, so Chromium never called it finished: every wait ran out.
+  await open("/answered");
+  const answered = await act({ kind: "wait_for", state: "settled" });
+  assert.equal(answered.step.postcondition.condition, "settled");
+  assert.ok(answered.ms < 6_000, `settled after ${answered.ms} ms`);
+  const gone = await act({ kind: "wait_for", text: "Not on this page", timeoutMs: 14_000 });
+  assert.match(gone.step.detail, /stood still/u, JSON.stringify(gone.step));
   await open("/ticker");
   const never = await act({ kind: "wait_for", state: "settled", timeoutMs: 1_500 });
   assert.equal(never.receipt.reason, "completed");

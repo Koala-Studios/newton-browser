@@ -463,6 +463,7 @@ export class PageExecutor implements EngineExecutor {
           this.lastFrameChange = performance.now();
           const pageId = this.routes.get(event.sessionId ?? "");
           if (pageId && object(event.params.frame).id === pageId) { this.pendingNavigations.delete(pageId); if (pageId === this.connection.rootTargetId) this.degraded = false; }
+          if (pageId && !object(event.params.frame).parentId) this.requests.left(pageId);
           if (pageId) this.frame(pageId, object(event.params.frame), event.sessionId!);
           this.wakeConditions();
         } else if (event.method === "Page.frameDetached") {
@@ -1257,7 +1258,7 @@ export class PageExecutor implements EngineExecutor {
     for (const frame of frames) {
       let binding: NodeBinding, route: string;
       try { binding = this.directory.binding(frame, 1); route = this.directory.route(binding); } catch { continue; }
-      if (!this.diagnostics.isEnabled("network") && this.requests.claim(route)) void this.connection.wire.send("Network.enable", { maxTotalBufferSize: 1, maxResourceBufferSize: 1 }, route).catch(() => undefined);
+      if (this.requests.claim(route) && !this.diagnostics.isEnabled("network")) void this.connection.wire.send("Network.enable", { maxTotalBufferSize: 1, maxResourceBufferSize: 1 }, route).catch(() => undefined);
       const key = `${frame.frameId}:${frame.documentGeneration}`;
       keys.add(key);
       const known = pulses.frames.get(key);
@@ -1279,8 +1280,12 @@ export class PageExecutor implements EngineExecutor {
   }
   /** Whether the page loaded and nothing in it changed, moved on or was being fetched for `ms`. */
   private stillFor(page: EnginePageStamp, pulses: PagePulses, ms: number, spinners: boolean): boolean {
-    if (this.pendingNavigations.has(page.pageId) || this.pendingFrames.size || this.pendingAttachments.size || this.requests.idleMs(page.pageId) < ms) return false;
+    if (this.pendingNavigations.has(page.pageId) || this.pendingFrames.size || this.pendingAttachments.size || this.requests.idleMs(page.pageId) < Math.min(ms, 1_000)) return false;
+    // A request that ended a second ago without the page changing brought nothing to see: analytics go out all the time.
     const frames = this.directory.frames(page.pageId);
+    // A tab's first wait may not know of a request already going, so there the page has to be still for longer.
+    const own = pulses.frames.get(`${page.frameId}:${this.directory.stamp(page.pageId).documentGeneration}`);
+    if (own && own.quietMs < ms * 2 && this.requests.missed(this.directory.route(this.directory.binding(this.directory.stamp(page.pageId), 1)), own.ageMs)) return false;
     if (frames.length > 16) return false;
     return frames.every(frame => {
       const pulse = pulses.frames.get(`${frame.frameId}:${frame.documentGeneration}`);
@@ -3152,7 +3157,7 @@ const WAIT_PROBE_MS = 2_000;
 /** How long a page stands still, loaded and with nothing in progress, before a wait for something on it ends. */
 const STILL_MS = 5_000;
 /** How long nothing changes on a settled page, and how long a wait for that lasts by default. */
-const SETTLED_MS = 500, SETTLE_WAIT_MS = 5_000;
+const SETTLED_MS = 500, SETTLE_WAIT_MS = 8_000;
 /** A wait looks at the page this often when the page announces nothing (a closed shadow root, a style rule). */
 const PULSE_MS = 1_000;
 type PagePulses = { frames: Map<string, FramePulse>; pending: Map<string, Promise<void>> };
