@@ -12,7 +12,8 @@ import { readAXControls } from "../../packages/driver/src/control-reader.ts";
 import { PageExecutor } from "../../packages/driver/src/page-executor.ts";
 import { SessionEngine } from "../../packages/driver/src/session-engine.ts";
 
-const churn = (host, port, ms) => `<script>setInterval(()=>{document.getElementById('churn')?.remove();const f=document.createElement('iframe');f.id='churn';f.src='http://${host}:${port}/tiny?'+Math.random();document.body.append(f);},${ms})</script>`;
+// Each frame is replaced soon after it loads, as a rotating ad is; on a busy machine a fixed clock would never let one load.
+const churn = (host, port, ms) => `<script>(function next(){document.getElementById('churn')?.remove();const f=document.createElement('iframe');f.id='churn';f.onload=()=>setTimeout(next,${ms});f.src='http://${host}:${port}/tiny?'+Math.random();document.body.append(f);})()</script>`;
 const LONG = `<!doctype html><title>Long</title><nav>${Array.from({ length: 40 }, (_, i) => `<a href="/nav/${i}">Nav ${i}</a>`).join("")}</nav>
 <main style="display:contents">${'<div role="group">'.repeat(8)}${Array.from({ length: 300 }, (_, i) => `<section><h2>Part ${i}</h2><p>Words <i>and</i> more words.</p></section>`).join("")}
 <a href="/deep">Deep link</a><button>Deep button</button><button hidden>Hidden button</button><div aria-hidden="true"><button>Unread button</button></div><div inert><button>Inert button</button></div>
@@ -24,6 +25,10 @@ const FORM = `<!doctype html><title>Form</title><h1>Form</h1><label><input type=
 <button id="b" onclick="document.title='Pressed'">Press</button><a href="/next">Next</a>
 <style>#late{opacity:0}#late.on{opacity:1;transition:opacity .2s}</style>`;
 
+// The page moves its button the first time the pointer is over it, as late content above a button does.
+const SHIFT = `<!doctype html><title>Shift</title><div id="late"></div><button id="b" onclick="window.hits=(window.hits||0)+1" onmouseover="document.getElementById('late').style.height='140px'">Buy</button>
+<div style="position:relative;margin-top:200px"><button>Under</button><div id="cover" style="position:absolute;inset:0;background:#fff">Notice</div></div>`;
+
 async function withPage(run) {
   const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });
   if (!browser) { test.skip("Chrome is unavailable"); return; }
@@ -34,9 +39,9 @@ async function withPage(run) {
     const url = new URL(request.url, "http://fixture"), port = fixture.address().port;
     response.setHeader("content-type", "text/html; charset=utf-8");
     if (url.pathname === "/file.csv") { response.setHeader("content-disposition", 'attachment; filename="prices.csv"'); response.end("a,b\n"); return; }
-    const app = `<title>App</title><button onclick="window.hits=(window.hits||0)+1">Customize</button><a href="/file.csv">Download prices</a>${churn("[::1]", port, 150)}`;
-    response.end(url.pathname === "/long" ? LONG : url.pathname === "/form" ? FORM : url.pathname === "/next" ? "<title>Next</title><h1>Next page</h1>" : url.pathname === "/tiny" ? "<button>tiny</button>" : url.pathname === "/app" ? app
-      : `<title>Admin</title><button>Save</button>${churn("localhost", port, 130)}<iframe style="width:600px;height:300px" src="http://localhost:${port}/app"></iframe>`);
+    const app = `<title>App</title><button onclick="window.hits=(window.hits||0)+1">Customize</button><a href="/file.csv">Download prices</a>${churn("[::1]", port, 60)}`;
+    response.end(url.pathname === "/long" ? LONG : url.pathname === "/form" ? FORM : url.pathname === "/shift" ? SHIFT : url.pathname === "/next" ? "<title>Next</title><h1>Next page</h1>" : url.pathname === "/tiny" ? "<button>tiny</button>" : url.pathname === "/app" ? app
+      : `<title>Admin</title><button>Save</button>${churn("localhost", port, 50)}<iframe style="width:600px;height:300px" src="http://localhost:${port}/app"></iframe>`);
   });
   await new Promise(resolve => fixture.listen(0, "::", resolve));
   const owned = await ownedEngineConnection({ executablePath: browser.path, browserFamily: "chrome", profileStore: store, identityId: identity.id, ephemeralIdentity: true, downloadDirectory: `${root.root}/downloads` });
@@ -70,6 +75,18 @@ test("a click by name works while embedded frames keep coming and going, and a f
     const listed = () => executor.downloads.list(5).downloads;
     for (const deadline = Date.now() + 5000; Date.now() < deadline && listed()[0]?.state !== "completed";) await new Promise(resolve => setTimeout(resolve, 50));
     assert.deepEqual(listed().map(item => [item.filename, item.state]), [["prices.csv", "completed"]]);
+  });
+});
+
+test("a click follows a button the page moved under the pointer, and a covered one is refused at once", { timeout: 60_000 }, async () => {
+  await withPage(async ({ origin, act, evaluate }) => {
+    assert.equal((await act({ kind: "navigate", url: `${origin}/shift` })).reason, "completed");
+    const moved = await act({ kind: "click", target: button("Buy") });
+    assert.equal(moved.reason, "completed", JSON.stringify(moved));
+    assert.equal(await evaluate("window.hits"), 1, "pressed once, where the button went");
+    const covered = await act({ kind: "click", target: button("Under") });
+    assert.equal(covered.errorCode, "target_covered", JSON.stringify(covered));
+    assert.equal(covered.dispatch, "not_started");
   });
 });
 

@@ -10,10 +10,11 @@ function token(value:unknown,epoch:string):Token|undefined{
   const candidate=value as Token;
   if(candidate.epoch===epoch&&Number.isSafeInteger(candidate.tabId)&&candidate.tabId>0&&Number.isSafeInteger(candidate.generation)&&candidate.generation>0)return {tabId:candidate.tabId,epoch,generation:candidate.generation};
 }
+const frameLeft=()=>new EngineError('stale_target',undefined,'The frame left before it answered; look again before repeating an action.');
 /** One native owner, multiple explicitly owned debugger claims. Only the trusted
  * adapter's opener-attributed events can add a page; arbitrary target IDs cannot. */
 export function existingPageConnection(client:NativeClient,root:Token,initial:Value[]=[]):EngineConnection{
-  const claims=new Map<number,Token>([[root.tabId,root]]),routes=new Map<string,number>(),detachedReasons=new Map<number,string>();
+  const claims=new Map<number,Token>([[root.tabId,root]]),routes=new Map<string,number>(),routeEnds=new Map<string,AbortController>(),detachedReasons=new Map<number,string>();
   // Tabs Chrome detached the debugger from while they stayed open: closing the session still closes the ones it opened.
   const detachedClaims=new Map<number,Token>();
   const listeners=new Set<(event:Event)=>void|Promise<void>>(),queued:Event[]=[];
@@ -45,8 +46,12 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
       const route=event.params.sessionId;
       if((routes.has(route)&&routes.get(route)!==owned.tabId)||(!routes.has(route)&&routes.size>=256)){client.close();return;}
       routes.set(route,owned.tabId);
+      if(!routeEnds.has(route)){routeEnds.set(route,new AbortController());if(routeEnds.size>1024)for(const old of routeEnds.keys())if(!routes.has(old)){routeEnds.delete(old);break;}}
     }
-    if(event.method==='Target.detachedFromTarget'&&typeof event.params.sessionId==='string'&&routes.get(event.params.sessionId)===owned.tabId)routes.delete(event.params.sessionId);
+    if(event.method==='Target.detachedFromTarget'&&typeof event.params.sessionId==='string'&&routes.get(event.params.sessionId)===owned.tabId){
+      // Chrome never answers a request to a frame that left. Waiting for one ran into the call's own limit, which closes the connection.
+      routes.delete(event.params.sessionId);routeEnds.get(event.params.sessionId)?.abort(frameLeft());
+    }
     emit(event);
   };
   const unsubscribe=client.onEvent(receive);for(const event of initial)receive(event);
@@ -71,9 +76,11 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
           if(typeof params.targetId!=='string'||!/^tab_[1-9][0-9]*$/.test(params.targetId))throw new Error('foreign_target');
           const owned=resolve(params.targetId);return {sessionId:`tab_${owned.tabId}`};
         }
+        const end=sessionId?routeEnds.get(sessionId)?.signal:undefined;
+        if(end?.aborted)throw end.reason;
         const owned=resolve(sessionId),rootRoute=`tab_${owned.tabId}`;
         const readOnly=method.startsWith('Accessibility.')||method.startsWith('Runtime.')||method.startsWith('DOM.get')||method.startsWith('DOM.query')||['DOM.describeNode','DOM.resolveNode','DOM.pushNodesByBackendIdsToFrontend'].includes(method)||method.startsWith('Page.get')||method==='Page.captureScreenshot';
-        return client.call('command',{token:owned,method,params,...(sessionId&&sessionId!==rootRoute?{sessionId}:{})},readOnly);
+        return client.call('command',{token:owned,method,params,...(sessionId&&sessionId!==rootRoute?{sessionId}:{})},readOnly,end);
       },
       onEvent(listener){
         if(listeners.size>=16)throw new Error('native_listener_capacity');listeners.add(listener);

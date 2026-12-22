@@ -40,6 +40,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   It now waits up to 1.5 s for the frames to settle, then searches the frames that are ready. Test: fast-lane.
 - A wait gave up with `evidence_unavailable` when a frame was replaced during one of its checks, long before its own limit,
   and one check that never answered used up the whole wait. It keeps checking until its limit. Test: navigation-probe.
+- A request to an embedded frame that then left was never answered, so in a browser Newton Browser started the command
+  sat until its limit, and enough of them (256) would have refused every later request of the session. They now fail the
+  moment the frame leaves. A click whose frame left while the button was held no longer ends the session. Tests: cdp-pipe,
+  existing-page-family-route-capacity, fast-lane.
+- A button the page moved between measuring it and pointing at it was reported covered or moved. It is measured again
+  before anything is pressed; one that stayed put and is covered is still refused at once. Test: fast-lane.
 - A wait for text ignores case, so text a stylesheet capitalizes is found as it reads. Test: fast-lane.
 - The list of rewritten arguments was dropped from a result that carried a picture. Test: fast-lane.
 

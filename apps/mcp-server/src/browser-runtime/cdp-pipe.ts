@@ -1,5 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 
+import { EngineError } from "@newton-browser/core";
+
 export const DEFAULT_CDP_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_CDP_MAX_PENDING_REQUESTS = 256;
 // Modern production pages can emit several hundred Network/Target events while
@@ -63,9 +65,12 @@ export class CdpTransportError extends Error {
 
 type PendingRequest = Readonly<{
   method: string;
+  sessionId: string | null;
   resolve: (value: CdpParams) => void;
-  reject: (error: CdpTransportError) => void;
+  reject: (error: Error) => void;
 }>;
+/** Chrome never answers a request to a session that ended: it fails at once instead of holding its caller to a deadline. */
+const sessionLeft = (): Error => new EngineError("stale_target", undefined, "The frame or page left before it answered; look again before repeating an action.");
 
 export type CdpTransportOptions = Readonly<{
   maxMessageBytes?: number;
@@ -90,6 +95,9 @@ export class CdpPipeTransport implements PrivateCdpTransport {
   private readonly maxEventQueue: number;
   private readonly maxListeners: number;
   private readonly pending = new Map<number, PendingRequest>();
+  /** Ended sessions, and the requests that ended with them, whose late reply is not an unknown one. The newest are kept. */
+  private readonly endedSessions = new Set<string>();
+  private readonly endedRequests = new Set<number>();
   private readonly listeners = new Set<CdpEventListener>();
   private readonly eventQueue: CdpEvent[] = [];
   private eventProcessing = false;
@@ -140,6 +148,7 @@ export class CdpPipeTransport implements PrivateCdpTransport {
     if (!validMethod(method) || !plainRecord(params) || (sessionId !== null && !validSessionId(sessionId))) {
       return Promise.reject(new CdpTransportError("cdp_invalid_frame"));
     }
+    if (sessionId !== null && this.endedSessions.has(sessionId)) return Promise.reject(sessionLeft());
     if (this.pending.size >= this.maxPendingRequests) {
       return Promise.reject(new CdpTransportError("cdp_pending_limit"));
     }
@@ -158,7 +167,7 @@ export class CdpPipeTransport implements PrivateCdpTransport {
     }
 
     const result = new Promise<CdpParams>((resolve, reject) => {
-      this.pending.set(id, { method, resolve, reject });
+      this.pending.set(id, { method, sessionId, resolve, reject });
     });
     const write = this.writeTail.then(() => this.writePayload(payload));
     this.writeTail = write.catch(() => {});
@@ -243,6 +252,7 @@ export class CdpPipeTransport implements PrivateCdpTransport {
     if (Number.isSafeInteger(value.id) && Number(value.id) > 0) {
       const pending = this.pending.get(Number(value.id));
       if (!pending) {
+        if (this.endedRequests.delete(Number(value.id))) return;
         this.fail("cdp_invalid_frame");
         return;
       }
@@ -268,12 +278,22 @@ export class CdpPipeTransport implements PrivateCdpTransport {
       params: plainRecord(value.params) ? value.params : {},
       sessionId: typeof value.sessionId === "string" && validSessionId(value.sessionId) ? value.sessionId : null,
     };
+    if (event.method === "Target.detachedFromTarget" && typeof event.params.sessionId === "string") this.endSession(event.params.sessionId);
     if (this.eventQueue.length >= this.maxEventQueue) {
       this.fail("cdp_event_queue_overflow");
       return;
     }
     this.eventQueue.push(event);
     this.drainEvents();
+  }
+
+  private endSession(sessionId: string): void {
+    remember(this.endedSessions, sessionId);
+    for (const [id, request] of this.pending) {
+      if (request.sessionId !== sessionId) continue;
+      this.pending.delete(id); remember(this.endedRequests, id);
+      request.reject(sessionLeft());
+    }
   }
 
   private drainEvents(): void {
@@ -369,4 +389,9 @@ function validMethod(value: string): boolean {
 
 function validSessionId(value: string): boolean {
   return value.length > 0 && value.length <= 256 && /^[A-Za-z0-9._:-]+$/u.test(value);
+}
+
+function remember<T>(set: Set<T>, value: T): void {
+  set.add(value);
+  if (set.size > 1024) set.delete(set.values().next().value as T);
 }

@@ -41,6 +41,24 @@ test('EOF while draining an oversized observation rejects remaining work as inco
   assert.equal((await read).code,'cdp_message_too_large');assert.equal((await other).code,'cdp_incomplete_frame');assert.equal(transport.closed,true);
 });
 
+test("a session that ends fails what it still owed, takes no more, and its late reply is not an unknown one", async () => {
+  const fromBrowser = new PassThrough(), toBrowser = new PassThrough(); toBrowser.resume();
+  const transport = new CdpPipeTransport(fromBrowser, toBrowser, { maxPendingRequests: 2 });
+  const lost = transport.send("DOM.getDocument", {}, "frame-1").catch(error => error);
+  const other = transport.send("Runtime.evaluate", {}, "frame-2");
+  fromBrowser.write(frame({ method: "Target.detachedFromTarget", params: { sessionId: "frame-1" } }));
+  assert.equal((await lost).code, "stale_target");
+  assert.equal(transport.pendingRequestCount, 1, "a request nobody will answer no longer counts against the limit");
+  assert.equal((await transport.send("DOM.enable", {}, "frame-1").catch(error => error)).code, "stale_target");
+  fromBrowser.write(frame({ id: 1, result: {} }));
+  fromBrowser.write(frame({ id: 2, result: { value: 2 } }));
+  assert.deepEqual(await other, { value: 2 });
+  assert.equal(transport.closed, false);
+  fromBrowser.write(frame({ id: 1, result: {} }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(transport.closed, true, "a reply is excused once");
+});
+
 test("correlates split response frames and preserves child session routing", async () => {
   const fromBrowser = new PassThrough();
   const toBrowser = new PassThrough();

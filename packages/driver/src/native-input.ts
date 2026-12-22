@@ -127,7 +127,10 @@ export class NativeInput {
       // Start only narrowly authorized release operations; never block the session lane
       // indefinitely on a lost renderer acknowledgement.
       await Promise.race([
-        Promise.all(held.map(input => this.transport.release(input.route, input.method, input.params))),
+        // A frame that left took the key or button held in it along.
+        Promise.all(held.map(input => this.transport.release(input.route, input.method, input.params).catch((error: unknown) => {
+          if (!(error instanceof EngineError) || error.code !== 'stale_target') throw error;
+        }))),
         new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new EngineError('cleanup_uncertain')), 200); }),
       ]);
     } catch { throw new EngineError('cleanup_uncertain'); }

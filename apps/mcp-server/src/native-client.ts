@@ -11,7 +11,8 @@ export type NativeHello=Readonly<{epoch:string;digest:string;protocolMajor:1;cap
 export interface NativeClient {
   readonly hello:NativeHello;
   readonly signal:AbortSignal;
-  call(method:string,args:unknown,readOnly?:boolean):Promise<Value>;
+  /** `signal`: stop waiting for a reply that will not come. The connection stays; a late reply is dropped. */
+  call(method:string,args:unknown,readOnly?:boolean,signal?:AbortSignal):Promise<Value>;
   onEvent(listener:(message:Value)=>void):()=>void;
   close():void;
 }
@@ -68,15 +69,18 @@ export async function connectNative(advertisement:string,expectedInstanceId?:str
     await channel.send({type:'connect',token:info.token,protocolMajor:1});
     const hello=await greeting;
     return {hello,signal:controller.signal,
-      call(method,args,readOnly=false){
+      call(method,args,readOnly=false,signal){
         if(controller.signal.aborted)return Promise.reject(new Error('connection_lost'));
         if(pending.size>=64||nextId>=Number.MAX_SAFE_INTEGER)return Promise.reject(new Error('native_command_capacity'));
         const id=nextId++;
         const command=method==='command'&&args&&typeof args==='object'?(args as Value).method:method;
         const label=typeof command==='string'&&/^[a-zA-Z][a-zA-Z0-9._]{0,79}$/.test(command)?command:'unknown';
         return new Promise((resolve,reject)=>{
-          const timer=setTimeout(()=>{trace(id,label,'timeout');pending.delete(id);const error=new Error('native_command_timeout');reject(error);if(!readOnly)close(error);},10000);
-          pending.set(id,{resolve,reject,timer,method:label});trace(id,label,'sent');
+          const timer=setTimeout(()=>{trace(id,label,'timeout');settle();pending.delete(id);const error=new Error('native_command_timeout');reject(error);if(!readOnly)close(error);},10000);
+          const settle=()=>signal?.removeEventListener('abort',ended);
+          const ended=()=>{if(!pending.delete(id))return;clearTimeout(timer);trace(id,label,'ended');settle();reject(signal!.reason);};
+          pending.set(id,{resolve:value=>{settle();resolve(value);},reject:error=>{settle();reject(error);},timer,method:label});trace(id,label,'sent');
+          signal?.addEventListener('abort',ended,{once:true});
           void channel.send({type:'request',id,method,args}).catch(()=>close());
         });
       },

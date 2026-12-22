@@ -796,6 +796,31 @@ export class PageExecutor implements EngineExecutor {
     }
   }
   private async click(context: CommandContext, binding: NodeBinding, facts: Awaited<ReturnType<TargetResolver["inspect"]>>, waitFor?: EngineWaitFor, press?: { button: "left" | "right" | "middle"; count: number }): Promise<EnginePostcondition> {
+    const point = await this.pointAt(context, binding, facts, press);
+    const starts = this.navigationStarts;
+    if (press) {
+      await this.input!.click(binding, point.x, point.y, press.button, press.count, point.verify);
+      if (!waitFor) await this.noteNavigation(context, binding.pageId, starts);
+    }
+    if (waitFor) return this.waitFor(context, { pageId: binding.pageId, frameId: binding.frameId, documentGeneration: binding.documentGeneration }, waitFor);
+    return { state: "not_requested" };
+  }
+  /** Moves the pointer onto the element and checks it is what the point hits. An element the page shifted meanwhile (late
+   * content above it) is measured again before anything is pressed; one that stayed put and is covered is refused at once. */
+  private async pointAt(context: CommandContext, binding: NodeBinding, facts: TargetResolverFacts, press?: { count: number }): Promise<{ x: number; y: number; verify: () => Promise<void> }> {
+    for (let attempt = 1; ; attempt++) {
+      try { return await this.pointOnce(context, binding, facts, press); }
+      catch (error) {
+        if (attempt >= 5 || !(error instanceof EngineError) || (error.code !== "target_covered" && error.code !== "target_moved")) throw error;
+        const before = facts.bbox;
+        facts = await this.resolver.inspect(context, binding, { editable: false, pointer: true });
+        const after = facts.bbox;
+        if (error.code === "target_covered" && before && after && (["x", "y", "width", "height"] as const).every(key => Math.abs(before[key] - after[key]) < 1)) throw error;
+        if (attempt > 1) await this.waitForCondition(context, context.deadline, 50 * attempt);
+      }
+    }
+  }
+  private async pointOnce(context: CommandContext, binding: NodeBinding, facts: TargetResolverFacts, press?: { count: number }): Promise<{ x: number; y: number; verify: () => Promise<void> }> {
     context.ensureInputCapacity(1 + (press ? press.count * 2 : 0) + (facts.pointerInView === false ? 1 : 0));
     if (facts.pointerInView === false) {
       await context.input(() => this.send(binding,"DOM.scrollIntoViewIfNeeded",{backendNodeId:binding.backendNodeId}));
@@ -808,15 +833,9 @@ export class PageExecutor implements EngineExecutor {
     if (!facts.drawn) await this.verifyHit(context, binding, box.x + box.width / 2, box.y + box.height / 2);
     const { x, y } = await this.pointerPoint(context, binding);
     await context.input(() => this.send(binding, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", clickCount: 0 }));
-    const starts = this.navigationStarts;
-    if (press) {
-      const verify = async () => { const current = await this.pointerPoint(context, binding); if (current.x !== x || current.y !== y) throw new EngineError("target_moved", undefined, "The element moved while the pointer went to it; retry once it settles."); };
-      await verify();
-      await this.input!.click(binding, x, y, press.button, press.count, verify);
-      if (!waitFor) await this.noteNavigation(context, binding.pageId, starts);
-    }
-    if (waitFor) return this.waitFor(context, { pageId: binding.pageId, frameId: binding.frameId, documentGeneration: binding.documentGeneration }, waitFor);
-    return { state: "not_requested" };
+    const verify = async () => { const current = await this.pointerPoint(context, binding); if (current.x !== x || current.y !== y) throw new EngineError("target_moved", undefined, "The element moved while the pointer went to it; retry once it settles."); };
+    if (press) await verify();
+    return { x, y, verify };
   }
 
   /** Clicks only a control not already in the wanted state, then reads the state back. */

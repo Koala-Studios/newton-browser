@@ -50,3 +50,14 @@ test("a cross-tab route collision closes the client without transferring ownersh
   assert.equal(client.closed, true);
   assert.deepEqual(client.calls, []);
 });
+
+test("a frame that leaves ends the calls it still owed and the connection stays", async () => {
+  const { client, connection, emit } = fixture();
+  client.call = (_method, _args, _readOnly, signal) => new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  emit(routeEvent(rootToken, "frame-1"));
+  const lost = connection.wire.send("DOM.enable", {}, "frame-1").catch(error => error);
+  emit({ token: rootToken, event: { method: "Target.detachedFromTarget", params: { sessionId: "frame-1" } } });
+  assert.equal((await lost).code, "stale_target");
+  assert.equal((await connection.wire.send("DOM.enable", {}, "frame-1").catch(error => error)).code, "stale_target");
+  assert.equal(client.closed, false);
+});

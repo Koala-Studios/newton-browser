@@ -3777,6 +3777,12 @@ Not reproduced: a wait after a navigate matching the previous page's text.
 A download started by a link in the same cross-site frame was recorded once its click went through, so that report was
 the refused click, not a lost download event.
 
+The second release pass failed the new test 1.4 s in; repeated alone it failed 6 of 24 times, two ways. The button was
+"covered by body": late content moved it between the measurement and the hit test. And a command sat until its limit with
+one DOM.getDocument unanswered: Chromium never replies to a request to a session that detached, and 16 such requests were
+pending after a few seconds. After both fixes 24 of 24, and 60 of 60 on Linux. At a load of 110 it still failed 15 of 60,
+because a frame replaced on a fixed 130 ms clock never loads there; the fixture now replaces each frame once it loaded.
+
 ## A long page's controls took a second to read — 2026-12-22 (fixed in 0.7.49)
 
 An observation asked Chromium for 14 roles over the whole accessibility tree, and each query walks all of it: 0.6 to
