@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
 import {inflateSync} from 'node:zlib';
-import {temporaryRoot} from '../../scripts/prototypes/support.mjs';
+import {remoteFrame,temporaryRoot} from '../../scripts/prototypes/support.mjs';
 import {discoverBrowserExecutable} from '../../apps/mcp-server/src/browser-runtime/browser-discovery.ts';
 import {createNewtonIdentity,openProfileStore} from '../../apps/mcp-server/src/browser-runtime/profile-store.ts';
 import {ownedEngineConnection} from '../../apps/mcp-server/src/browser-runtime/engine-host.ts';
@@ -62,9 +62,7 @@ test('native DOM search can locate sensitive geometry inside closed shadow roots
       assert.ok(boxes.every(box=>box.width>0&&box.height>0));
       console.log('closed-shadow geometry evidence',JSON.stringify({count:search.resultCount,boxes,borderBoxes}));
     }finally{await send('DOM.discardSearchResults',{searchId:search.searchId});}
-    const frames=executor.directory.frames(page.pageId);
-    const rootRoute=executor.directory.route(binding);
-    const remote=frames.find(frame=>executor.directory.route(executor.directory.binding(frame,1))!==rootRoute);
+    const remote=(await remoteFrame(executor))?.frame;
     assert.ok(remote,'cross-site iframe must have an independent CDP route');
     const remoteBinding=executor.directory.binding(remote,1);
     const remoteSend=(method,params)=>connection.wire.send(method,params,executor.directory.route(remoteBinding));

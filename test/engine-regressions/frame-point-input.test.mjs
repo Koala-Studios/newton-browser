@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 
-import { temporaryRoot } from "../../scripts/prototypes/support.mjs";
+import { paintedShot, remoteFrame, temporaryRoot } from "../../scripts/prototypes/support.mjs";
 import { discoverBrowserExecutable } from "../../apps/mcp-server/src/browser-runtime/browser-discovery.ts";
 import { createNewtonIdentity, openProfileStore } from "../../apps/mcp-server/src/browser-runtime/profile-store.ts";
 import { ownedEngineConnection } from "../../apps/mcp-server/src/browser-runtime/engine-host.ts";
@@ -44,11 +44,11 @@ test("click_at and move over a cross-site frame in a background tab are dispatch
     const engine = new SessionEngine("frame-point-input", executor);
     let commandId = 0;
     const act = action => engine.submit({ commandId: ++commandId, action, timeoutMs: 8000, maxBytes: 16384, observe: "none" });
-    const page = executor.bindPage(), [main, app] = executor.directory.frames(page.pageId).map(frame => executor.directory.route(executor.directory.binding(frame, 1)));
+    const page = executor.bindPage(), main = executor.directory.route(executor.directory.binding(page, 1)), app = (await remoteFrame(executor))?.route;
     assert.ok(app && app !== main, "the app frame has its own renderer route");
     assert.equal((await owned.wire.send("Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true }, main)).result.value, "hidden", "the tab stays in the background");
     const text = async () => (await owned.wire.send("Runtime.evaluate", { expression: "document.getElementById('go').textContent", returnByValue: true }, app)).result.value;
-    const shot = await engine.screenshot({ maxBytes: 4_000_000, options: {} });
+    const shot = await paintedShot(engine);
     // The button's middle: frame at (200,150), button at (50,40) in it, 120x30.
     const clicked = await act({ kind: "click_at", captureId: shot.provenance.captureId, x: 310, y: 205 });
     assert.equal(clicked.reason, "completed", JSON.stringify(clicked.steps));

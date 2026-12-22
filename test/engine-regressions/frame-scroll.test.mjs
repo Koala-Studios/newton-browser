@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 
-import { temporaryRoot } from "../../scripts/prototypes/support.mjs";
+import { paintedShot, remoteFrame, temporaryRoot } from "../../scripts/prototypes/support.mjs";
 import { discoverBrowserExecutable } from "../../apps/mcp-server/src/browser-runtime/browser-discovery.ts";
 import { createNewtonIdentity, openProfileStore } from "../../apps/mcp-server/src/browser-runtime/profile-store.ts";
 import { ownedEngineConnection } from "../../apps/mcp-server/src/browser-runtime/engine-host.ts";
@@ -39,7 +39,7 @@ test("a frame element target and a screenshot point scroll a cross-site preview'
     let commandId = 0;
     const act = action => engine.submit({ commandId: ++commandId, action, timeoutMs: 8000, maxBytes: 16384, observe: "none" });
     const page = executor.bindPage();
-    const preview = executor.directory.frames(page.pageId).map(frame => executor.directory.route(executor.directory.binding(frame, 1))).find(route => route !== executor.directory.route(executor.directory.binding(page, 1)));
+    const preview = (await remoteFrame(executor))?.route;
     const offset = async () => (await owned.wire.send("Runtime.evaluate", { expression: "document.querySelector('.wrapper').scrollTop", returnByValue: true }, preview)).result.value;
     assert.ok(preview, "the preview frame has its own renderer route");
 
@@ -50,7 +50,7 @@ test("a frame element target and a screenshot point scroll a cross-site preview'
     const first = await offset();
     assert.ok(first > 0, "the preview's inner scroller moved");
 
-    const shot = await engine.screenshot({ maxBytes: 4_000_000, options: {} });
+    const shot = await paintedShot(engine);
     const atPoint = await act({ kind: "scroll", x: 0, y: 400, at: { captureId: shot.provenance.captureId, x: 500, y: 300 } });
     assert.deepEqual([atPoint.reason, atPoint.postcondition], ["completed", { state: "met", kind: "visible" }], JSON.stringify(atPoint.steps));
     assert.ok(await offset() > first, "a wheel at a screenshot point scrolls the frame under it");

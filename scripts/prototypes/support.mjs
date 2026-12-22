@@ -57,3 +57,31 @@ export async function readBoolean(page,expression) {
   assert.equal(typeof result.result?.value,'boolean');
   return result.result.value;
 }
+
+/** The page's first cross-site frame, once Chromium attached its renderer and its document loaded: a page counts as
+ * started before its frames do. Undefined when none came in time. */
+export async function remoteFrame(executor, timeoutMs = 5000) {
+  const page = executor.bindPage(), routeOf = frame => executor.directory.route(executor.directory.binding(frame, 1));
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline;) {
+    const frame = executor.directory.frames(page.pageId).find(item => routeOf(item) !== routeOf(page));
+    const loaded = frame && await executor.send(executor.directory.binding(frame, 1), "Runtime.evaluate",
+      { expression: "document.readyState==='complete'&&location.href!=='about:blank'", returnByValue: true }).then(reply => reply.result.value === true, () => false);
+    if (loaded) return { frame, route: routeOf(frame) };
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return undefined;
+}
+
+/** A screenshot once the page stopped painting: a frame can paint after it loaded, and a point is good only on a picture
+ * of what the page still shows. */
+export async function paintedShot(engine) {
+  const take = () => engine.screenshot({ maxBytes: 4_000_000, options: {} });
+  let shot = await take();
+  for (let tries = 0; tries < 20; tries++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const next = await take();
+    if (next.imageData && next.imageData === shot.imageData) return next;
+    shot = next;
+  }
+  return shot;
+}
