@@ -4,7 +4,7 @@ import {handleEngineMcp} from '../apps/mcp-server/src/engine-mcp.ts';
 
 test('screenshot MCP accepts automatic discovery with optional strictly validated extra zones',async()=>{
   const calls=[],context={signal:new AbortController().signal};
-  const host={session:()=>({nextCommandId:1}),screenshot:async(sessionId,options)=>{calls.push({sessionId,options});return {state:'unavailable',errorCode:'fixture'};}};
+  const host={session:()=>({nextCommandId:1,pictureHint:()=>undefined}),screenshot:async(sessionId,options)=>{calls.push({sessionId,options});return {state:'unavailable',errorCode:'fixture'};}};
   const call=args=>handleEngineMcp(host,{id:1,method:'tools/call',params:{name:'browser.screenshot',arguments:{sessionId:'s',...args}}},context);
   for(const args of [{},{sensitiveZones:[]},{sensitiveZones:[{kind:'selector',selector:'#custom'}]}]){
     const result=await call(args);assert.equal(result.error,undefined);assert.equal(result.result.isError,undefined);
@@ -22,7 +22,7 @@ test('screenshot MCP accepts automatic discovery with optional strictly validate
 test('screenshot image allowance delivers images above the text ceiling and enforces explicit limits',async()=>{
   const context={signal:new AbortController().signal},calls=[];
   const imageData=Buffer.alloc(100_000,42).toString('base64');
-  const host={session:()=>({nextCommandId:1}),screenshot:async(_id,options)=>{
+  const host={session:()=>({nextCommandId:1,pictureHint:()=>undefined}),screenshot:async(_id,options)=>{
     calls.push(options);
     return {state:'available',trust:'untrusted_page_content',scope:'page',nodes:[],imageData,mimeType:'image/png'};
   }};

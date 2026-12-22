@@ -79,7 +79,7 @@ function compactSchema(schema: unknown): unknown {
   if (Array.isArray(compact.allOf) && properties?.state && properties.url) {
     delete compact.allOf;
     compact.description = properties.kind?.const === "wait_for"
-      ? "Wait for url, title or text, or for target (named like any action target) in a state. Example: {\"kind\":\"wait_for\",\"target\":{\"kind\":\"ref\",\"ref\":\"e3\"},\"state\":\"enabled\"}. value needs state \"value\". text with state \"hidden\" waits for the text to go away."
+      ? "Wait for url, title or text, or for target (named like any action target) in a state. Example: {\"kind\":\"wait_for\",\"target\":{\"kind\":\"ref\",\"ref\":\"e3\"},\"state\":\"enabled\"}. value needs state \"value\". text with state \"hidden\" waits for the text to go away. state \"settled\" alone waits until the page stops changing. A wait ends early, saying what the page shows (seen), once the page stands still; keepWaiting true waits the full time."
       : "After the action, wait for url, title or text, or for target (named like any action target) in a state. Example: {\"target\":{\"kind\":\"ref\",\"ref\":\"e3\"},\"state\":\"visible\"}. value needs state \"value\". text with state \"hidden\" waits for the text to go away.";
   }
   if (properties?.kind?.const === "sequence" && properties.steps) {

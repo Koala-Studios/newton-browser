@@ -7,6 +7,32 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
+### Added
+
+- A click read from a screenshot follows its control. Each screenshot remembers the controls it showed, so a `click_at`
+  presses the same control after the page scrolled, moved, resized or rebuilt it, and the step says `followed`. One that
+  is gone or no longer unique is refused, with a fresh picture in the same answer. Test: followed-points.
+- `wait_for` takes `state: "settled"`: until the page stops changing. `wait_for_load_state` and `networkidle` mean the
+  same. Test: page-waits.
+- A session whose link to the browser broke goes on: it takes its own tab back by itself, or opens its page again.
+  Standalone server and bridge only. Test: session-comes-back; live: scripts/qa/existing-leftover-sessions.mjs.
+- A local call log, off by default: one line of facts per call and nothing from the page. Test: call-log.
+
+### Changed
+
+- Waits wake on the page's own changes instead of reading it four times a second. One whose page has stood still for
+  five seconds with nothing loading ends early and says what the page shows (`seen`); `keepWaiting: true` waits the full
+  time. Test: page-waits.
+- A session unused for 30 minutes gives its browser or tab back, and opens its page again at its next call: signed in as
+  before in its own browser, and later when a field holds something typed. An action is refused once with
+  `page_reopened`, so nothing is pressed on a page not looked at. Test: session-comes-back.
+- A tab opened for a session closes 20 seconds after its client is gone, unless a person has it in front. Needs the
+  updated tab add-on. Test: session-tab-leaving.
+- A scroll returns a picture to a caller that has been looking at pictures, and a screenshot taken right after an action
+  says once that `observe: "screenshot"` would have brought it. Test: pictures-with-actions.
+
 ## [0.7.50] - 2026-12-22
 
 ### Added
