@@ -166,7 +166,14 @@ export async function handleEngineMcp(host: EngineHost, message: ModernMcpReques
 
 async function answerEngineMcp(host: EngineHost, message: ModernMcpRequest, context: ModernMcpRequestContext, options: { rerouteTools?: boolean }): Promise<ModernMcpResponse | null> {
   let normalized: string[] = [];
-  const response = (result: unknown): ModernMcpResponse => ({ jsonrpc: "2.0", id: message.id, result: withNormalized(result, normalized) });
+  const response = (result: unknown): ModernMcpResponse => ({ jsonrpc: "2.0", id: message.id, result: withFields(result, { ...siteNote(result), ...(normalized.length ? { normalized } : {}) }) });
+  const siteNote = (result: unknown): Record<string, unknown> => {
+    if (!host.siteNotes || !toolArguments || toolName === "browser.session.stop") return {};
+    let sessionId = (toolArguments as Record<string, unknown>).sessionId;
+    if (toolName === "browser.session.start") try { sessionId = JSON.parse(String((result as { content: { text?: string }[] }).content.at(-1)?.text)).sessionId; } catch { return {}; }
+    const note = typeof sessionId === "string" ? host.siteNote(sessionId) : undefined;
+    return note ? { siteNote: note } : {};
+  };
   const wrap = encodeEngineResult;
   let toolName: unknown, toolArguments: unknown;
   try {
@@ -278,7 +285,12 @@ function startsAnew(command: unknown): boolean {
 
 /** Adds the list of rewritten arguments to a tool result's JSON text, so the agent sees the exact form next time. */
 export function withNormalized(result: unknown, normalized: readonly string[]): unknown {
-  if (!normalized.length || !result || typeof result !== "object") return result;
+  return normalized.length ? withFields(result, { normalized }) : result;
+}
+
+/** Adds fields to a tool result's JSON text. */
+function withFields(result: unknown, fields: Record<string, unknown>): unknown {
+  if (!Object.keys(fields).length || !result || typeof result !== "object") return result;
   const content = (result as { content?: unknown }).content;
   // A picture comes before the text.
   const index = Array.isArray(content) ? content.findIndex(part => (part as { type?: unknown } | null)?.type === "text") : -1;
@@ -287,5 +299,5 @@ export function withNormalized(result: unknown, normalized: readonly string[]): 
   let parsed: unknown;
   try { parsed = JSON.parse(first.text); } catch { return result; }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return result;
-  return { ...(result as object), content: (content as unknown[]).map((part, position) => position === index ? { ...first, text: JSON.stringify({ ...parsed, normalized }) } : part) };
+  return { ...(result as object), content: (content as unknown[]).map((part, position) => position === index ? { ...first, text: JSON.stringify({ ...parsed, ...fields }) } : part) };
 }

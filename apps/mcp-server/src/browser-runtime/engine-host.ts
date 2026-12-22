@@ -6,6 +6,7 @@ import type { EngineConnection } from "@newton-browser/driver/connection";
 import type { EngineFrame, EngineFrameOptions, EngineOperatorInput, EngineSessionEvent, EngineWebAuthnCredential } from "@newton-browser/driver/session-live";
 import { launchOwnedBrowserRuntime, type LaunchOwnedBrowserRuntimeOptions, type OwnedBrowserRuntime } from "./owned-browser-runtime.ts";
 import type {ExistingDiscovery} from '../existing-connection.ts';
+import type { SiteNotes } from "../site-notes.ts";
 import type { CallRecord } from "../call-log.ts";
 import { DEFAULT_BROWSER_DISPLAY, type BrowserDisplay } from "./chromium-process.ts";
 export type ExistingPageRequest={connectionId?:string;tabId?:number;instanceId:string};
@@ -72,6 +73,8 @@ export class EngineHost {
   watchDirectory: string | undefined;
   /** Told the facts of each tool call (see call-log.ts), when the operator turned the local call log on. */
   onCall: ((record: CallRecord) => void) | undefined;
+  /** The operator's notes about sites, given to a session once when it lands on one. */
+  siteNotes: SiteNotes | undefined;
   /** The connected client's name for that log. */
   clientName: string | undefined;
   constructor(connect: (sourceId?: string, display?: BrowserDisplay) => Promise<EngineConnection>, connectExisting?: (input: ExistingPageRequest) => Promise<EngineConnection>,discoverExisting?:()=>Promise<ExistingDiscovery>, maintenance?: LoginMaintenance) {
@@ -163,6 +166,10 @@ export class EngineHost {
     const executor = this.executors.get(sessionId);
     if (!executor) throw new EngineError("session_closed");
     return executor.pages();
+  }
+  /** The note for the site a session is on, the first time it is there. */
+  siteNote(sessionId: string): { site: string; note: string } | undefined {
+    return this.siteNotes?.take(sessionId, this.executors.get(sessionId)?.whereabouts()?.url);
   }
   list() {
     return [...this.sessions.keys()].map(sessionId => ({ sessionId, state: this.sessions.get(sessionId)!.state, nextCommandId: this.sessions.get(sessionId)!.nextCommandId }));

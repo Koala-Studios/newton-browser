@@ -7,6 +7,7 @@ import fs from "node:fs";
 import { LoginSource } from "./login-source.ts";
 import { startEgressProxy, type EgressProxy } from "./egress-proxy.ts";
 import { EngineHost, ownedEngineConnection, engineConnectionFromRuntime, type ExistingPageRequest, type LoginMaintenance } from "./engine-host.ts";
+import { SiteNotes } from "../site-notes.ts";
 import { callLogDirectory, openCallLog } from "../call-log.ts";
 import type { BrowserDisplay } from "./chromium-process.ts";
 import { connectExistingTab,createExistingTab,discoverExistingBrowser,discoverExistingDirectory,nativeAdvertisements,existingConnectionId } from "../existing-connection.ts";
@@ -70,6 +71,8 @@ export function createDefaultEngineHost(env: NodeJS.ProcessEnv = process.env): E
   const host = new EngineHost(connect,connectExisting,advertisement?()=>discoverExistingBrowser(advertisement):()=>discoverExistingDirectory(connectionsDirectory),maintenance);
   const calls = callLogDirectory(env, directory);
   if (calls) host.onCall = openCallLog(calls);
+  const notes = env.NEWTON_BROWSER_SITE_NOTES_DIR ?? path.join(directory, "sites");
+  if (path.isAbsolute(notes)) host.siteNotes = new SiteNotes(notes);
   return host;
 }
 

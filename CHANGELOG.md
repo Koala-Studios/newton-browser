@@ -18,6 +18,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   same. Test: page-waits.
 - A session whose link to the browser broke goes on: it takes its own tab back by itself, or opens its page again.
   Standalone server and bridge only. Test: session-comes-back; live: scripts/qa/existing-leftover-sessions.mjs.
+- Site notes: a Markdown file per host in the folder `sites` of Newton Browser's own folder is given to a session once,
+  when it first lands there (`siteNote`). None are shipped. Test: site-notes.
 - A local call log, off by default: one line of facts per call and nothing from the page. Test: call-log.
 
 ### Changed
