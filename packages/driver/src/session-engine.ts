@@ -40,7 +40,7 @@ export interface EngineExecutor {
   /** Must close the exact owned runtime, or revoke/detach a borrowed claim. Never await this queue. */
   close(): Promise<void>;
 }
-interface QueueItem { kind: "command"; command: EngineCommand; page: EnginePageStamp; record: CommandRecord; bytes: number; context: CommandContext; host?: EngineHostFill; }
+interface QueueItem { kind: "command"; command: EngineCommand; page: EnginePageStamp; record: CommandRecord; bytes: number; context: CommandContext; host?: EngineHostFill; picture?: boolean; }
 interface ReadItem { kind: "read"; page: EnginePageStamp; maxBytes: number; bytes: number; context: CommandContext; mode?: "document" | "screenshot" | "records" | "focus" | "geometry" | "text"; recordShape?:EngineRecordShape; cursor?: string; previousSnapshotId?: string; scope?: EngineTarget; query?: EngineControlQuery; options?: unknown; beforeRead?: () => void; complete(value: EngineObservation): void; }
 
 export class SessionEngine {
@@ -71,6 +71,16 @@ export class SessionEngine {
       ...(executor.onChange ? { onChange: (listener: () => void) => executor.onChange!(listener) } : {}),
     }, this.clock);
   }
+  /** Whether the caller's last look at the page was a picture, and whether its last call was an action that did not bring one. */
+  private looksAtPictures = false;
+  private actedBlind = false;
+  private pictureHints = 0;
+  /** Said once a session: a picture taken right after an action could have come with it. */
+  pictureHint(): string | undefined {
+    if (!this.actedBlind || this.pictureHints) return undefined;
+    this.pictureHints++;
+    return "To see what an action did, put observe: \"screenshot\" in its command: the picture comes with the receipt, without this call.";
+  }
   get nextCommandId(): number { return this.store.nextId; }
   get state(): string { return this.admission; }
   /** Nothing running or queued, no watch open and no person at the controls. */
@@ -92,7 +102,14 @@ export class SessionEngine {
     return this.store.get(id);
   }
   submit(raw: unknown): Promise<EngineReceipt> {
-    return this.admit(parseEngineCommand(raw)).result;
+    const command = parseEngineCommand(raw);
+    const last = command.action.kind === "sequence" ? command.action.steps.at(-1)! : command.action;
+    // A scroll is made to see what comes into view: a caller working from pictures gets the next one with it.
+    const picture = (raw as { observe?: unknown }).observe === undefined && last.kind === "scroll" && this.looksAtPictures;
+    const { result } = this.admit(command, undefined, picture);
+    this.actedBlind = !picture && command.observe !== "screenshot";
+    if (command.observe === "screenshot") this.looksAtPictures = true;
+    return result;
   }
   /** Host-only: fill a saved sign-in on the selected page. The command carries only targets, which are secret and the
    * site; the values stay beside it and are cleared once it ran. `results` fills in per field as the command runs. */
@@ -117,7 +134,7 @@ export class SessionEngine {
     this.signInResults.set(record, results);
     return { receipt: record.result, results };
   }
-  private admit(command: EngineCommand, host?: EngineHostFill): CommandRecord {
+  private admit(command: EngineCommand, host?: EngineHostFill, picture = false): CommandRecord {
     const existing = this.store.lookup(command);
     if (existing) return existing;
     // An operator has the page; model actions wait for resume. The ID is not consumed.
@@ -129,7 +146,7 @@ export class SessionEngine {
     const page = Object.freeze({ ...this.executor.bindPage(command.pageId) });
     const record = this.store.admit(command);
     const context = new CommandContext(command.timeoutMs, this.clock);
-    const item: QueueItem = { kind: "command", command, page, record, bytes, context, ...(host ? { host } : {}) };
+    const item: QueueItem = { kind: "command", command, page, record, bytes, context, ...(picture ? { picture } : {}), ...(host ? { host } : {}) };
     this.queue.push(item); this.bytes += bytes;
     void context.aborted.then(() => {
       const index = this.queue.indexOf(item);
@@ -146,6 +163,7 @@ export class SessionEngine {
     if(options.recordShape!==undefined&&(options.mode!=='records'||!['controls','links','table','form'].includes(options.recordShape)))throw new EngineError('invalid_arguments');
     if (this.admission !== "open") throw new EngineError("session_closed");
     if (this.queue.length + (this.active ? 1 : 0) >= ENGINE_LIMITS.queueItems) throw new EngineError("queue_full");
+    this.looksAtPictures = false; this.actedBlind = false;
     const maxBytes = boundedInteger(options.maxBytes ?? 8192, 2048, 65536);
     const page = this.executor.bindPage(options.pageId);
     const context = new CommandContext(boundedInteger(options.timeoutMs ?? 10000, 1, 120000), this.clock);
@@ -182,6 +200,7 @@ export class SessionEngine {
     this.pump(); return result;
   }
   screenshot(options: { pageId?: string; maxBytes?: number; timeoutMs?: number; options?: unknown } = {}): Promise<EngineObservation> {
+    this.looksAtPictures = true; this.actedBlind = false;
     if (this.admission !== "open") throw new EngineError("session_closed");
     if (this.queue.length + (this.active ? 1 : 0) >= ENGINE_LIMITS.queueItems) throw new EngineError("queue_full");
     const maxBytes = boundedInteger(options.maxBytes ?? ENGINE_LIMITS.defaultScreenshotBytes, 8192, ENGINE_LIMITS.maxScreenshotBytes);
@@ -263,7 +282,7 @@ export class SessionEngine {
       // A point the page no longer has needs a new picture before anything else can be done, so the refusal brings one.
       const failed = failure === "stale_target" ? actions[steps.length - 1] : undefined;
       const pointLost = failed?.kind === "click_at" || failed?.kind === "move";
-      if (!context.cancellation && (item.command.observe === "screenshot" || pointLost && this.executor.screenshotAfterAction) && failure !== "previous_failed") {
+      if (!context.cancellation && (item.command.observe === "screenshot" || (item.picture || pointLost) && this.executor.screenshotAfterAction) && failure !== "previous_failed") {
         try {
           if (!this.executor.screenshotAfterAction) throw new EngineError("unsupported_capability");
           observation = await this.executor.screenshotAfterAction(context, this.executor.bindPage(item.page.pageId));

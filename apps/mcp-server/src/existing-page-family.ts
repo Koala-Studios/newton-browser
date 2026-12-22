@@ -94,8 +94,8 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
       try{
         if(client.signal.aborted)return;
         // An adapter before 0.7.36 refuses these, and the tab may have closed since: neither fails the stop.
-        const detached=Promise.allSettled([...detachedClaims.values()].map(token=>client.call('release',{token,close:true,keepShown})));
-        const results=await Promise.allSettled([...claims.values()].map(token=>client.call('release',{token,close:true,keepShown})));
+        const detached=Promise.allSettled([...detachedClaims.values()].map(token=>client.call('release',{token,close:true,...(keepShown?{keepShown}:{})})));
+        const results=await Promise.allSettled([...claims.values()].map(token=>client.call('release',{token,close:true,...(keepShown?{keepShown}:{})})));
         await detached;
         const failed=results.find(result=>result.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
       }finally{claims.clear();detachedClaims.clear();routes.clear();client.close();}

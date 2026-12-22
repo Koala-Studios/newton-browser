@@ -66,7 +66,7 @@ test('browser.command carrying an action runs it as browser.act, and says so',as
 
 test('screenshot takes scale from 0.1 to 1',async()=>{
   const calls=[];
-  const host={session:()=>({nextCommandId:1}),screenshot:async(_id,options)=>{calls.push(options.options);return {state:'unavailable',errorCode:'fixture'};}};
+  const host={session:()=>({nextCommandId:1,pictureHint:()=>undefined}),screenshot:async(_id,options)=>{calls.push(options.options);return {state:'unavailable',errorCode:'fixture'};}};
   const call=args=>handleEngineMcp(host,{id:4,method:'tools/call',params:{name:'browser.screenshot',arguments:{sessionId:'s',...args}}},context);
   for(const scale of [0.5,0.1,1])assert.equal((await call({scale})).result.isError,undefined);
   assert.deepEqual(calls.map(options=>options.scale),[0.5,0.1,undefined]);
