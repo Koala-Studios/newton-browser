@@ -1,4 +1,14 @@
 # Newton Browser defect ledger
+## A followed click was refused on real pages — 2026-12-22 (fixed in 0.8.1)
+
+A worker's check of the 0.8.0 deploy clicked an encyclopedia link from a picture taken before a scroll and was refused every
+time: the site takes a link's `title` off when the pointer comes, and the second look compared it. The fixture had only
+plain buttons. Clicking twelve controls each on eight public sites, with the page's own reaction blocked, showed the rest:
+an invisible closed menu over a link, a header over a `main tabindex=-1`, a carousel of equal logos, a sticky header over
+the control after the scroll, and headers that slide longer than the 0.4 s the look lasted. 51 of 96 landed on 0.8.0 and
+91 of 96 now; the other five are covered, never stop moving or changed. None pressed another control on either version.
+The same check showed a wait running its full time where a decorative dot pulses for good.
+
 ## Reading a heavy page closed the browser link — 2026-12-22 (fixed in 0.8.0)
 
 An observation of an admin's settings page ended the session on every try, on 0.7.49 and earlier. The engine asks for up

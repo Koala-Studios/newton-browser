@@ -7,6 +7,18 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-22
+
+### Fixed
+
+- A click read from a screenshot was refused on many real pages after a scroll. It now presses the control when the page
+  takes its tooltip off, opens its menu or highlights it because the pointer came; when a closed menu lies over it or it
+  floats over something that can be pressed too; when several read the same and the one shown is still there; when it ends
+  up under a bar at the window's edge; and when it slides for up to a second. On eight public sites 91 of 96 such clicks
+  land, 51 on 0.8.0, and none on another control. Test: followed-points.
+- A wait on a page with a decoration that moves for good ran its whole time. One that has run for 15 seconds no longer
+  counts as loading. Test: page-waits.
+
 ## [0.8.0] - 2026-12-22
 
 ### Added

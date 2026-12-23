@@ -19,6 +19,7 @@ const PAGES = {
   "/open": `<title>Open</title><x-box></x-box><script>customElements.define('x-box',class extends HTMLElement{constructor(){super();const r=this.attachShadow({mode:'open'});r.innerHTML='<p>Old</p>';window.show=()=>{r.querySelector('p').textContent='Inside open'}}})</script>`,
   "/slow": `<title>Slow</title><p>Loading the report</p><script>setTimeout(()=>fetch('/hold').then(r=>r.text()).then(t=>document.body.append(t)),300)</script>`,
   "/spinner": `<title>Busy</title><style>@keyframes s{to{transform:rotate(1turn)}}i{display:block;width:20px;height:20px;animation:s 1s linear infinite}</style><i></i><script>setTimeout(()=>document.body.append('Import done'),7000)</script>`,
+  "/dot": `<title>Dot</title><style>@keyframes p{50%{opacity:.4}}i{display:block;width:12px;height:12px;background:#36c;animation:p 2s linear infinite}</style><i></i><p>All here</p><script>document.getAnimations()[0].currentTime=20000</script>`,
   "/busy": `<title>Busy</title><div aria-busy="true" style="height:20px">Working</div><script>setTimeout(()=>document.body.append('Import done'),7000)</script>`,
   "/parts": `<title>Parts</title><ul></ul><script>let n=0;const t=setInterval(()=>{const li=document.createElement('li');li.textContent='Part '+ ++n;document.querySelector('ul').append(li);if(n===6)clearInterval(t)},200)</script>`,
   "/answered": `<title>Answered</title><p>All here</p><script>fetch('/stream')</script>`,
@@ -91,6 +92,13 @@ test("a wait sees a change when it happens, wherever the page makes it", { timeo
 }));
 
 test("a page at work is not standing still", { timeout: 90_000, concurrency: 3 }, async t => {
+  // A dot that has pulsed since long before is decoration.
+  await t.test("/dot", () => withPage(async ({ act, open }) => {
+    await open("/dot");
+    const { step, ms } = await act({ kind: "wait_for", text: "Import done", timeoutMs: 30_000 });
+    assert.match(step.detail, /stood still/u, JSON.stringify(step));
+    assert.ok(ms < 20_000, `ended after ${ms} ms`);
+  }));
   await Promise.all([["/slow", "Report total 42"], ["/spinner", "Import done"], ["/busy", "Import done"]].map(([path, text]) => t.test(path, () => withPage(async ({ act, open }) => {
     await open(path);
     const met = await act({ kind: "wait_for", text, timeoutMs: 30_000 });

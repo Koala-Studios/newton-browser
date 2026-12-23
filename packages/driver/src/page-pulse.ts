@@ -28,7 +28,8 @@ export const pulseExpression = (since: number, ms: number): string => `(async(si
   pulse.leave=setTimeout(()=>{if(pulse.waiting.size)return;pulse.observer.disconnect();pulse.observer=undefined;for(const type of ['input','change','transitionend','animationend','load','resize'])pulse.unlisten(type);},${QUIET_AFTER_MS});
   const shown=element=>{const rect=element.getBoundingClientRect();return rect.width>0&&rect.height>0&&rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth&&(!element.checkVisibility||element.checkVisibility({opacityProperty:true,visibilityProperty:true}));};
   // A spinner turns without changing the document: something running for good in view, or marked as in progress, is work.
-  const running=()=>document.getAnimations().slice(0,200).some(item=>item.playState==='running'&&item.effect?.target&&item.effect.getComputedTiming().endTime===Infinity&&shown(item.effect.target));
+  // One that has run for a while already is decoration, or work long enough to ask for with keepWaiting.
+  const running=()=>document.getAnimations().slice(0,200).some(item=>item.playState==='running'&&!(item.currentTime>15000)&&item.effect?.target&&item.effect.getComputedTiming().endTime===Infinity&&shown(item.effect.target));
   const working=()=>[...document.querySelectorAll('[aria-busy=true],[role=progressbar],progress')].slice(0,50).some(shown);
   return {count:pulse.count,ageMs:performance.now(),quietMs:performance.now()-pulse.at,loaded:document.readyState==='complete',working:working(),running:running(),small:innerWidth<60||innerHeight<60};
 })(${since},${ms})`;

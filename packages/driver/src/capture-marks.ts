@@ -19,14 +19,16 @@ const SHARED = String.raw`
   const hash=text=>{let a=0xdeadbeef,b=0x41c6ce57;for(let i=0;i<text.length;i++){const c=text.charCodeAt(i);a=Math.imul(a^c,2654435761);b=Math.imul(b^c,1597334677);}a=Math.imul(a^a>>>16,2246822507)^Math.imul(b^b>>>13,3266489909);b=Math.imul(b^b>>>16,2246822507)^Math.imul(a^a>>>13,3266489909);return 4294967296*(2097151&b)+(a>>>0);};
   const isFrame=element=>/^I?FRAME$/.test(element.tagName);
   const field=element=>/^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName)&&!/^(button|submit|reset|image)$/.test(element.type||'')||element.isContentEditable;
-  // What the control is and the state a click would change. Never a field's value.
-  const signature=element=>{
+  // What the control is and the state a click would change. Never a field's value. A tooltip counts only where nothing
+  // else names the control. hovered: without what pages change because the pointer came (tooltip, open menu, highlight).
+  const signature=(element,hovered=false)=>{
     const get=name=>element.getAttribute(name)||'',typing=field(element);
     if(isFrame(element))return hash(['frame',get('id'),get('name'),get('title'),clean(get('src'),500)].join('\u0001'));
     const own=typing?'':clean(element.textContent,300);
-    const label=[get('aria-label'),get('title'),own,typing?[get('name'),get('id'),get('placeholder'),get('type')].join():element.tagName==='INPUT'?clean(element.value,100):''].join('\u0001');
-    const state=['aria-checked','aria-pressed','aria-selected','aria-expanded','aria-disabled'].map(get).join()+(element.checked===true)+(element.disabled===true);
-    const drawn=own||get('aria-label')||get('title')||typing?'':clean(element.innerHTML,1000);
+    const named=own||get('aria-label'),title=named||hovered?'':get('title');
+    const label=[get('aria-label'),title,own,typing?[get('name'),get('id'),get('placeholder'),get('type')].join():element.tagName==='INPUT'?clean(element.value,100):''].join('\u0001');
+    const state=['aria-checked','aria-pressed','aria-disabled',...(hovered?[]:['aria-selected','aria-expanded'])].map(get).join()+(element.checked===true)+(element.disabled===true);
+    const drawn=named||title||typing?'':clean(element.innerHTML,1000);
     return hash([element.tagName,get('role'),clean(get('href'),500),label,state,drawn].join('\u0001'));
   };
   // The text around a control: its nearest container that says more than it does. Tells one row's button from the next's.
@@ -39,6 +41,8 @@ const SHARED = String.raw`
     }
     return 0;
   };
+  // The text of everything around it, near to far: the same only for a control nothing around which was rewritten.
+  const wide=element=>{const parts=[];for(let node=parent(element),depth=0;node&&depth<10&&node!==document.body&&node!==document.documentElement;node=parent(node),depth++)parts.push(textOf(node));return hash(parts.join('\u0001'));};
   const walk=visit=>{
     const stack=[{node:document.documentElement,pointer:false}];let count=0;
     while(stack.length){
@@ -66,13 +70,18 @@ export const markExpression = (captureId: string): string => `${body("mark", "id
       const rect=element.getBoundingClientRect();
       if(rect.width>0&&rect.height>0){
         const boxes=[...element.getClientRects()].slice(0,4).map(box=>[box.left,box.top,box.width,box.height]);
-        const mark={ref:new WeakRef(element),x:rect.left,y:rect.top,width:rect.width,height:rect.height,boxes,frame,signature:signature(element),around:around(element),twins:0,shown:true,up:-1};
+        const mark={ref:new WeakRef(element),x:rect.left,y:rect.top,width:rect.width,height:rect.height,boxes,frame,signature:signature(element),around:around(element),wide:wide(element),twins:0,shown:true,absent:false,up:-1};
         if(rect.right>0&&rect.bottom>0&&rect.left<width&&rect.top<height){
           // A control something covers, even in part, is not what every point in its box shows.
-          for(const [left,topEdge,w,h] of boxes)for(const [fx,fy] of boxes.length>1?[[.5,.5]]:[[.5,.5],[.2,.3],[.8,.3],[.2,.7],[.8,.7]]){
+          // One that shows nowhere (a closed menu laid over the page) is not there at all.
+          let looked=0,seen=0;
+          for(const [left,topEdge,w,h] of boxes)[[.5,.5],[.2,.3],[.8,.3],[.2,.7],[.8,.7]].forEach(([fx,fy],part)=>{
             const x=left+w*fx,y=topEdge+h*fy;
-            if(x>=0&&y>=0&&x<width&&y<height&&!inside(top(x,y),element))mark.shown=false;
-          }
+            if(!(x>=0&&y>=0&&x<width&&y<height))return;
+            looked++;
+            if(inside(top(x,y),element))seen++;else if(!part||boxes.length===1)mark.shown=false;
+          });
+          mark.absent=looked>0&&!seen;
         }
         // Drawn content has no parts to tell apart: its pixels decide.
         if(!frame&&(/^(CANVAS|VIDEO|EMBED|OBJECT)$/.test(element.tagName)||element.querySelector('canvas,video,embed,object')))mark.shown=false;
@@ -110,10 +119,16 @@ export const findExpression = (captureId: string, x: number, y: number, keep = f
   const key=x+','+y;let kept=keep&&capture.kept&&capture.kept.key===key?capture.kept:undefined;
   if(!kept){
     const under=[];
-    capture.marks.forEach((mark,i)=>{if(mark.boxes.some(([left,topEdge,w,h])=>x>=left&&y>=topEdge&&x<=left+w&&y<=topEdge+h))under.push(i);});
+    capture.marks.forEach((mark,i)=>{if(!mark.absent&&mark.boxes.some(([left,topEdge,w,h])=>x>=left&&y>=topEdge&&x<=left+w&&y<=topEdge+h))under.push(i);});
     const outer=new Set();
     for(const i of under)for(let up=capture.marks[i].up;up>=0;up=capture.marks[up].up)outer.add(up);
-    const inner=under.filter(i=>!outer.has(i));
+    let inner=under.filter(i=>!outer.has(i));
+    // One control over another: it shows everywhere in its box, and the other's box reaches all around it.
+    if(inner.length>1){
+      const holds=(big,small)=>big.x<=small.x+1&&big.y<=small.y+1&&big.x+big.width>=small.x+small.width-1&&big.y+big.height>=small.y+small.height-1;
+      const over=inner.filter(i=>capture.marks[i].shown&&inner.every(j=>j===i||holds(capture.marks[j],capture.marks[i])));
+      if(over.length===1)inner=over;
+    }
     if(inner.length!==1)return {state:'none'};
     const mark=capture.marks[inner[0]];
     if(!mark.shown)return {state:'none'};
@@ -129,13 +144,14 @@ export const findExpression = (captureId: string, x: number, y: number, keep = f
     else{
       const matching=alike.filter(item=>around(item)===mark.around);
       if(!matching.length)return {state:'gone'};
-      if(matching.length>1)return {state:'unsure'};
-      element=matching[0];
+      // Alike in every way that can be read: the very one, while nothing around it was rewritten.
+      if(matching.length>1&&!(matching.includes(original)&&wide(original)===mark.wide))return {state:'unsure'};
+      element=matching.length>1?original:matching[0];
     }
-    kept=capture.kept={key,mark,element};
+    kept=capture.kept={key,mark,element,signature:signature(element,true)};
   }
   const {mark,element}=kept;
-  if(!element.isConnected||signature(element)!==mark.signature)return {state:'gone'};
+  if(!element.isConnected||signature(element,true)!==kept.signature)return {state:'gone'};
   const rect=element.getBoundingClientRect(),close=(a,b)=>Math.abs(a-b)<.5;
   if(!(rect.width>0&&rect.height>0))return {state:'gone'};
   const moved=!(close(rect.left,mark.x)&&close(rect.top,mark.y)&&close(rect.width,mark.width)&&close(rect.height,mark.height));

@@ -80,6 +80,25 @@ test("a point clicks the control the screenshot showed there, wherever the page 
     await clicks("rows were redrawn in another order", ".card:nth-child(2) button", "document.querySelectorAll('.card b').forEach((b,i)=>b.textContent=['Beta','Gamma','Alpha'][i])", ["edit Beta"]);
     await clicks("it moves away when the pointer comes", "#save", "$('save').addEventListener('mouseover',()=>banner(70),{once:true})", ["save"]);
 
+    await clicks("a closed menu lies over it", "#save", "banner(130)", ["save"], { before: "document.body.insertAdjacentHTML('beforeend','<div style=\"position:absolute;top:0;left:0;opacity:0;pointer-events:none\"><button style=\"width:400px;height:200px\" onclick=\"log(1)\">Random</button></div>')" });
+    await clicks("it floats over something that can be pressed too", "#save", "banner(130)", ["save"], { before: "document.body.insertAdjacentHTML('beforeend','<main tabindex=-1 style=\"position:absolute;top:0;left:0;width:600px;height:900px\"></main>');$('save').style.position='relative';$('save').style.zIndex=5" });
+    const alike = "$('cards').innerHTML='<p>'+'<span><button onclick=\"log(this.dataset.n)\" data-n=N>Logo</button> </span>'.repeat(3).replace(/N/g,(n=>()=>++n)(0))+'</p>'";
+    await clicks("one of several that read the same", "#cards span:nth-child(2) button", "banner(130)", ["2"], { before: alike });
+    const rows = "$('cards').innerHTML=['Alpha','Beta','Gamma'].map(n=>'<div class=card><b>'+n+'</b> <span><button onclick=\"log(1)\">Edit</button> <button>Delete</button></span></div>').join('')";
+    await refuses("rows with the same buttons were rewritten", ".card:nth-child(2) button", "document.querySelectorAll('.card b').forEach((b,i)=>b.textContent=['Beta','Gamma','Alpha'][i])", { before: rows });
+    await clicks("it scrolled under a bar at the top", "#save", "document.body.insertAdjacentHTML('beforeend','<header style=\"position:fixed;top:0;left:0;right:0;height:80px;background:#ccc\"></header>');scrollTo(0,250)", ["save"], { before: "banner(260)" });
+    await clicks("it slides for most of a second", "#save", "$('save').style.transition='transform .8s linear';$('save').getBoundingClientRect();$('save').style.transform='translateX(300px)'", ["save"]);
+    // What pages change on a control because the pointer came: its tooltip, its open menu, its highlight.
+    const onHover = change => `$('save').title='Save it';$('save').addEventListener('mouseover',()=>{${change}},{once:true})`;
+    await clicks("its tooltip text is taken off on hover", "#save", "banner(130)", ["save"], { before: onHover("$('save').removeAttribute('title')") });
+    await clicks("it has only a tooltip, taken off on hover", "#save", "banner(130)", ["save"], { before: `$('save').textContent='';${onHover("$('save').removeAttribute('title')")}` });
+    await clicks("its menu opens on hover", "#save", "banner(130)", ["save"], { before: `$('save').setAttribute('aria-expanded','false');${onHover("$('save').setAttribute('aria-expanded','true')")}` });
+    await clicks("it is highlighted on hover", "#save", "banner(130)", ["save"], { before: `$('save').setAttribute('aria-selected','false');${onHover("$('save').setAttribute('aria-selected','true')")}` });
+    await clicks("its tooltip came back since the picture", "#save", "$('save').title='Save it';banner(130)", ["save"]);
+    await refuses("it says something else on hover", "#save", "banner(130)", { before: onHover("$('save').textContent='Delete'") });
+    await refuses("it is switched off on hover", "#save", "banner(130)", { before: onHover("$('save').disabled=true") });
+    await refuses("the one with its tooltip is gone and another is left", "#save", "$('save').remove();banner(60)", { before: "$('save').textContent='';$('save').title='Edit';$('save').insertAdjacentHTML('afterend','<button title=Delete style=\"width:160px;height:40px\" onclick=\"log(1)\"></button>')" });
+
     await refuses("it says something else", "#save", "$('save').textContent='Delete'");
     await refuses("it is gone", "#save", "$('save').remove()");
     await refuses("its row is gone", ".card:nth-child(2) button", "document.querySelectorAll('.card')[1].remove()");

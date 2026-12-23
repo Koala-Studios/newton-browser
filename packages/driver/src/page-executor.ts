@@ -249,6 +249,8 @@ const WRITE_INDEXED_DB = `async function(data){
 const CAPTURE_POINT_RADIUS = 24;
 /** How long a capture waits for its frames to list their controls. */
 const MARK_MS = 400;
+/** How long a control read from a screenshot may keep moving: a header or panel that slides in or out ends within it. */
+const REST_MS = 1_200;
 /** How long a click without waitFor waits for Chrome to report a navigation it started. */
 const NAVIGATION_GRACE_MS = 60;
 /** Roles a click_at receipt names as what it hit, innermost first, before falling back to the nearest named node. */
@@ -2815,8 +2817,9 @@ export class PageExecutor implements EngineExecutor {
       catch (error) { if (context.cancellation) throw error; return undefined; }
     };
     const again = async (): Promise<MarkedControl> => {
-      let last = await find(true);
-      for (let look = 0; look < 20; look++) {
+      let last = await find(true), cleared = false;
+      const since = performance.now();
+      for (let look = 0; look < 4 || performance.now() - since < REST_MS; look++) {
         if (!last || "lost" in last) throw new EngineError("stale_target", undefined, last?.lost ?? "the control at this point left the page; take a new screenshot");
         if (!last.inView) {
           if (look > 3) throw new EngineError("target_not_editable", undefined, OUT_OF_VIEW);
@@ -2824,7 +2827,13 @@ export class PageExecutor implements EngineExecutor {
           await context.input(() => this.send(node, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node.backendNodeId }));
         } else if (look > 0) {
           const { covered } = last;
-          if (covered) throw new EngineError("target_covered", undefined, covered);
+          if (covered && cleared) throw new EngineError("target_covered", undefined, covered);
+          // Under a bar that stays at the window's edge, room around it brings it out; under a dialog nothing does.
+          if (covered) {
+            const { node } = last;
+            cleared = true;
+            await context.input(() => this.send(node, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node.backendNodeId, rect: { x: 0, y: -160, width: 1, height: 400 } }));
+          }
         }
         await this.waitForCondition(context, context.deadline, 16);
         const next = await find(true);
