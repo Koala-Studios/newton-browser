@@ -3886,3 +3886,6 @@ element whatever a frame turns out to hold, so past that moment the frames still
 
 A later round failed once in diagnostics: the test read the failed requests once another request had been answered, not
 the one it was about. With that answer held back the old test failed every time; it now waits, and holds it back itself.
+
+And one failed in background-tab-rendering with four other builds on the machine: it looked at the upload rows after a
+fixed four seconds. The server now says when both files came, and the stalled queue is read until its rows are final.

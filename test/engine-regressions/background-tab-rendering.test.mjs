@@ -99,9 +99,9 @@ test("a sidebar click scrolls a cross-site preview in a borrowed background tab"
 // A media-library upload dialog: files from the input are compressed (bitmap decode, canvas re-encode) by a queue
 // that advances on animation frames, then posted; a row stalled for 3 s turns failed with no message. Set from a
 // background tab, every row failed. While the session holds the tab, the queue runs between the model's calls.
-const UPLOAD = `<!doctype html><input id="files" type="file" multiple accept="image/*"><button onclick="run()">Upload all</button><ul id="rows"></ul>
+const UPLOAD = stallMs => `<!doctype html><input id="files" type="file" multiple accept="image/*"><button onclick="run()">Upload all</button><ul id="rows"></ul>
 <script>function run(){const rows=[...document.getElementById('files').files].map(file=>{const row=document.createElement('li');row.textContent=file.name+' queued';document.getElementById('rows').append(row);return {file,row,state:'queued',since:performance.now()};});
-setInterval(()=>{for(const item of rows)if(item.state!=='done'&&performance.now()-item.since>3000){item.state='failed';item.row.textContent=item.file.name+' failed';}},250);
+setInterval(()=>{for(const item of rows)if(item.state!=='done'&&performance.now()-item.since>${stallMs}){item.state='failed';item.row.textContent=item.file.name+' failed';}},250);
 const tick=async()=>{const item=rows.find(entry=>entry.state==='queued');if(!item)return;item.state='sending';
   const bitmap=await createImageBitmap(item.file),canvas=document.createElement('canvas');canvas.width=16;canvas.height=12;canvas.getContext('2d').drawImage(bitmap,0,0,16,12);
   const small=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.8));
@@ -118,7 +118,7 @@ function png(width, height) {
 }
 for (const keepRendering of [true, false]) test(`files set in a borrowed background tab ${keepRendering ? "upload through a frame-driven queue" : "without focus emulation stall in a frame-driven queue"}`, async t => {
   let received = 0;
-  const fixture = await borrowedFixture(t, { "/": UPLOAD, "/upload": (request, response) => { let bytes = 0; request.on("data", data => { bytes += data.length; }); request.on("end", () => { received++; response.end(String(bytes)); }); } }, { keepRendering });
+  const fixture = await borrowedFixture(t, { "/": UPLOAD(keepRendering ? 20_000 : 3_000), "/upload": (request, response) => { let bytes = 0; request.on("data", data => { bytes += data.length; }); request.on("end", () => { received++; response.end(String(bytes)); }); } }, { keepRendering });
   if (!fixture) return;
   const { executor, port, close, evaluate, routes } = fixture;
   const files = [`${fixture.directory}/one.png`, `${fixture.directory}/two.png`];
@@ -130,8 +130,12 @@ for (const keepRendering of [true, false]) test(`files set in a borrowed backgro
     const act = action => engine.submit({ commandId: ++commandId, action, timeoutMs: 8000, maxBytes: 16384, observe: "none" });
     assert.deepEqual((await act({ kind: "set_files", target: { kind: "selector", selector: "#files" }, files })).postcondition, { state: "met", kind: "files" });
     assert.equal((await act({ kind: "click", target: { kind: "semantic", role: "button", name: "Upload all", exact: true } })).reason, "completed");
-    await new Promise(resolve => setTimeout(resolve, 4000)); // The model reads nothing while the queue runs.
-    const rows = await evaluate(routes()[0], "[...document.querySelectorAll('li')].map(row=>row.textContent.replace(/ uploaded \\d+/,' uploaded'))");
+    // The model reads nothing while the queue runs: the server says when both files came. Without frames none does.
+    const until = async (check, ms) => { for (const end = Date.now() + ms; Date.now() < end && !await check();) await new Promise(resolve => setTimeout(resolve, 100)); };
+    if (keepRendering) await until(() => received === 2, 15_000); else await new Promise(resolve => setTimeout(resolve, 3_500));
+    const read = () => evaluate(routes()[0], "[...document.querySelectorAll('li')].map(row=>row.textContent.replace(/ uploaded \\d+/,' uploaded'))");
+    let rows;
+    await until(async () => (rows = await read()).every(row => !row.endsWith(" queued")), 15_000);
     if (keepRendering) { assert.deepEqual(rows, ["one.png uploaded", "two.png uploaded"]); assert.equal(received, 2); }
     else assert.deepEqual(rows, ["one.png failed", "two.png failed"], "a hidden tab runs no frames: the fixture reproduces the red rows");
   } finally { await close(); }
