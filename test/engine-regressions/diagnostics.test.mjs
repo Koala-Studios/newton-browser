@@ -11,7 +11,7 @@ fetch('/missing'); setTimeout(()=>{throw new Error('late boom')},0);</script>`;
 function server() {
   return http.createServer((req, res) => {
     if (req.url === '/api/items') { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ items: ['a', 'b'] })); return; }
-    if (req.url === '/missing') { res.statusCode = 404; res.end('nope'); return; }
+    if (req.url === '/missing') { setTimeout(() => { res.statusCode = 404; res.end('nope'); }, 200); return; }
     res.setHeader('content-type', 'text/html'); res.end(page);
   });
 }
@@ -38,7 +38,7 @@ test('console and network are recorded only once asked for, from the first load 
     const network = await until(async () => json(await engine.call('browser.network', { sessionId })).network, value => value.entries.some(entry => entry.url.endsWith('/api/items') && entry.status === 200));
     assert.ok(network.entries.some(entry => entry.url === `${origin}/` && entry.resourceType === 'Document'));
     assert.equal(JSON.stringify(network).includes('content-type'), false, 'no headers');
-    const failed = json(await engine.call('browser.network', { sessionId, failedOnly: true })).network.entries;
+    const failed = await until(async () => json(await engine.call('browser.network', { sessionId, failedOnly: true })).network.entries, entries => entries.length > 0);
     assert.deepEqual(failed.map(entry => [entry.url, entry.status]), [[`${origin}/missing`, 404]]);
     const api = network.entries.find(entry => entry.url.endsWith('/api/items'));
     const body = json(await engine.call('browser.network', { sessionId, requestId: api.requestId })).network.response;
@@ -49,6 +49,8 @@ test('console and network are recorded only once asked for, from the first load 
 
     // Not collected until the first read; a reload then records the load.
     const lazy = json(await engine.start({ url: `${origin}/` }));
+    // Its last request answered: a message about it would otherwise come after the clear below.
+    lazy.nextCommandId = json(await engine.call('browser.act', { sessionId: lazy.sessionId, command: { commandId: lazy.nextCommandId, action: { kind: 'wait_for', state: 'settled' } } })).nextCommandId;
     const first = json(await engine.call('browser.console', { sessionId: lazy.sessionId, clear: true })).console;
     assert.equal(first.collecting, 'started');
     // Chromium hands over the current document's earlier messages when recording starts.

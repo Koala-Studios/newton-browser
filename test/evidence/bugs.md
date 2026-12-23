@@ -3883,3 +3883,6 @@ The third release round failed once in focus-read: the first Tab after the page 
 `search_incomplete`. Repeated, 7 of 78 runs failed the same way. `focused()` refused whenever any frame was still
 attaching, while targets have been given up to 1.5 s since `locate`. 0.8.1 fails both new tests too. The focus is one
 element whatever a frame turns out to hold, so past that moment the frames still joining are left out.
+
+A later round failed once in diagnostics: the test read the failed requests once another request had been answered, not
+the one it was about. With that answer held back the old test failed every time; it now waits, and holds it back itself.
