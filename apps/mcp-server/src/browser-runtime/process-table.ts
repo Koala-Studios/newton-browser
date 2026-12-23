@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import type { ProcessTableEntry } from "./profile-closure.ts";
 import type { IdentityLeaseProcessTableEntry } from "./identity-lease-closure.ts";
 
 /** A scan is a fresh proof input. No negative-result cache survives a launch. */
@@ -33,7 +32,6 @@ export async function readProcessTable(options: { ownership: boolean; signal?: A
   return rows;
 }
 function validField(value: unknown): boolean { return value === null || typeof value === "string" && value.length <= 131072 && !value.includes("\0"); }
-export function asFamilyTable(rows: readonly IdentityLeaseProcessTableEntry[]): readonly ProcessTableEntry[] { return rows; }
 
 /** Bounded asynchronous helper; deadline kills only the child created here. */
 export function boundedProcessOutput(command: string, args: readonly string[], options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<string> {

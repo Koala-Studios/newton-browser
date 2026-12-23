@@ -253,29 +253,19 @@ function utilityHelp(): string {
 function parseUtilityFlags(
   args: readonly string[],
   allowed: ReadonlySet<string>,
-  repeated: ReadonlySet<string> = new Set(),
-): Readonly<{ single(name: string): string | undefined; many(name: string): readonly string[] }> {
+): Readonly<{ single(name: string): string | undefined }> {
   if (!Array.isArray(args) || args.length > 68 || args.length % 2 !== 0) throw utilityError("utility_invalid_arguments");
-  const values = new Map<string, string[]>();
+  const values = new Map<string, string>();
   for (let index = 0; index < args.length; index += 2) {
     const name = args[index];
     const value = args[index + 1];
     if (!name || !value || !allowed.has(name) || value.length > 32_768 || value.includes("\0")) {
       throw utilityError("utility_invalid_arguments");
     }
-    const current = values.get(name) ?? [];
-    if (current.length > 0 && !repeated.has(name)) throw utilityError("utility_invalid_arguments");
-    current.push(value);
-    values.set(name, current);
+    if (values.has(name)) throw utilityError("utility_invalid_arguments");
+    values.set(name, value);
   }
-  return Object.freeze({
-    single(name: string) {
-      const current = values.get(name) ?? [];
-      if (current.length > 1) throw utilityError("utility_invalid_arguments");
-      return current[0];
-    },
-    many(name: string) { return Object.freeze([...(values.get(name) ?? [])]); },
-  });
+  return Object.freeze({ single: (name: string) => values.get(name) });
 }
 
 /**

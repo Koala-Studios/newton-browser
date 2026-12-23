@@ -3,7 +3,6 @@ import type { Readable, Writable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { NativeAssembly, nativePackets } from "@newton-browser/core";
 
-export const NATIVE_PROTOCOL_MAJOR = 1;
 export const NATIVE_FRAME_LIMIT = 256 * 1024;
 export const NATIVE_MESSAGE_LIMIT = 4 * 1024 * 1024;
 /** Beyond this many messages waiting for a peer that stopped reading, the channel says so. */

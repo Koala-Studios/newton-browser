@@ -2,11 +2,9 @@
 
 Updated 2026-11-01. This is the authoritative current status; dated audit and worker reports are historical evidence, not competing completion claims. The consolidation is a development checkpoint, not a release.
 
-Continuation entry point: [in-depth worker handoff](implementation/CONTINUATION_HANDOFF.md), with the exact branch/checkpoint, source map, ordered batches, known traps, commands and completion criteria. It supersedes dated staffing instructions and missing-feature assumptions in older packet notes.
-
 ## Source and delivery boundary
 
-The replacement lives in the `421a` worktree, based on `f2ae1ee` (package version remains 0.6.4). The older `C:\DEV\newton-browser` checkout contains an earlier dirty copy and must not overwrite this implementation. The approved architecture is [SESSION_ENGINE_DESIGN.md](SESSION_ENGINE_DESIGN.md); the detailed remaining checklist is [final push.md](../final%20push.md). All implementation and QA are solo. Earlier worker handoff instructions are superseded.
+The replacement lives in the `421a` worktree, based on `f2ae1ee` (package version remains 0.6.4). The older `C:\DEV\newton-browser` checkout contains an earlier dirty copy and must not overwrite this implementation. The approved architecture is [SESSION_ENGINE_DESIGN.md](SESSION_ENGINE_DESIGN.md). All implementation and QA are solo. Earlier worker handoff instructions are superseded.
 
 The default MCP path now constructs `EngineHost` and uses `SessionEngine`/`PageExecutor`. Claims that it is still fill-only, accepts only an origin, or has not cut over are obsolete. The legacy direct runtime was retired on 2026-09-25 (audit D16): the engine is the only action, receipt and ref authority, and the CLI's setup and doctor run on it.
 
@@ -39,7 +37,6 @@ The default MCP path now constructs `EngineHost` and uses `SessionEngine`/`PageE
 - 2026-09-25 macOS audit: [AUDIT_2026-09-25.md](AUDIT_2026-09-25.md) records fixed defects M1–M8, open defects D1–D21 (including model-facing feedback, viewport, observation ranking, overlays, and a missing console/network regression) and the gaps for unattended worker use.
 
 - Source checkpoint from 2026-09-08: **841 passed, zero failures/skips**, plus typecheck. See [solo evidence](../test/evidence/astra-solo-foundations-2026-09-08.md).
-- Fresh consolidation checks and Git scope are recorded in [CONSOLIDATION_2026-09-25.md](implementation/CONSOLIDATION_2026-09-25.md). Historical counts are not substituted for fresh results.
 - Latest historical packed candidate is v53: 13 files, 329700 bytes, SHA-256 `038bb2482517f3bfcb6e543d08b217134a40c001eade78a772101164cacc18ad`. It predates subsequent feedback, precise-edit and platform changes. It does not certify this tree.
 - Historical v53 public scripted QA: Wikipedia, GitHub issues and W3C, 27 calls and no recorded recovery, 53304 output text tokens plus 4808 catalog tokens. This is not measured model reasoning cost or authenticated acceptance.
 - Historical MDN model run: seven public calls. Later source MDN checks improved the search-to-result oracle. Neither is matched ChatGPT parity evidence.

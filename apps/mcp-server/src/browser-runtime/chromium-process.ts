@@ -258,10 +258,6 @@ export function chromiumLaunchArgs(options: Pick<ChromiumLaunchOptions, "userDat
   return Object.freeze(args);
 }
 
-export function verifyBlankUserDataDir(directory: string): void {
-  if (inspectUserDataDir(directory) !== "empty") throw new ChromiumLaunchError("profile_validation");
-}
-
 export function inspectUserDataDir(directory: string): "empty" | "nonempty" {
   if (!path.isAbsolute(directory)) throw new ChromiumLaunchError("profile_validation");
   const stat = fs.lstatSync(directory);

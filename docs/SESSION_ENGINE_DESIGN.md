@@ -4,12 +4,6 @@ Status: proposal, 2026-09-07. This is the replacement design requested after the
 [adversarial audit](ADVERSARIAL_AUDIT_2026-09-07.md), grounded in production source
 `f2ae1ee` / 0.6.4. It is not an implemented feature list or a release claim.
 
-Execution detail: [granular implementation guide](IMPLEMENTATION_GUIDE.md), including
-the foundations recommended for implementation here before Spark work, ordered packets,
-executable teaching examples, and exact verification requirements. Its wire-contract
-details refine the illustrative examples in this document; no new runtime is implemented
-merely by writing that guide.
-
 The [Chrome-control comparison](CHROME_CONTROL_LESSONS.md) provides the evidence behind
 the reader, composition and editing requirements integrated below. The later operator
 request also proposes optional access to an existing Chrome profile through a thin
@@ -21,7 +15,7 @@ existing-tab control, verified from packed artifacts in disposable browsers. Dur
 public update/recovery now passes packed Windows Chrome transaction/recovery QA;
 cross-platform work and the remaining acceptance gates are unfinished. This is not a
 claim that the complete replacement has shipped. See
-[the execution checkpoint](implementation/ASTRA_EXECUTION.md) for current code and evidence.
+[the progress ledger](PROGRESS_LEDGER.md) for current code and evidence.
 
 The operator resolved the remaining product choices on 2026-09-07: default to a shared
 Newton login source with one headless browser and writable identity per worker; select
@@ -39,8 +33,7 @@ These source changes and packed adapter tests do not complete production setup:
 public installation/update/recovery, installed build expectations, multi-instance
 discovery and correct browser identity across reload remain unfinished. The
 development reload verifier uses a unique disposable host namespace; do not copy
-that assumption into a shared installation. See the current
-[execution checkpoint](implementation/ASTRA_EXECUTION.md) for exact artifact evidence.
+that assumption into a shared installation.
 
 Update continuity refinement (2026-09-08, 08:57 UTC): the candidate now proves an
 extension-scoped random ticket in a temporary inactive blank tab across reload.
@@ -937,9 +930,8 @@ machine with installed Chrome and Edge. It does not prove universal login portab
 
 ## 12. Feasibility evidence and remaining engineering work
 
-See [connection prototypes](CONNECTION_PROTOTYPES_2026-09-07.md) for reproducible commands,
-results and limits. These are bounded disposable experiments, excluded from the shipped
-package. The current candidate MCP entrypoint uses the shared session engine; legacy
+The connection prototypes of 2026-09-07 were bounded disposable experiments; their results are in
+`test/evidence/prototype-*.json`. The current candidate MCP entrypoint uses the shared session engine; legacy
 runtime retirement and production extension distribution remain unfinished. No prototype
 result replaces the integrated implementation and real-task acceptance gates.
 

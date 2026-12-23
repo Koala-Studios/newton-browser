@@ -1,6 +1,6 @@
 # Troubleshooting
 
-- Tools absent or the client sends `initialize`: the client does not support Newton's modern-only MCP `2026-07-28` contract. Upgrade the client; Newton has no compatibility mode.
+- Tools absent: check the client's version against [MCP clients](MCP_CLIENTS.md). Newton speaks MCP `2026-07-28` and also answers the classic `initialize` handshake.
 - Codex 0.147.0 or newer still uses the older MCP path when `features.mcp_2026_07_28` is disabled or the stdio server lacks `CODEX_MCP_PROTOCOL_VERSION=2026-07-28`. Run `install codex --force` instead of editing only the entrypoint.
 - `codex_mcp_candidate_incompatible`: the candidate did not complete stateless discovery, report its version, expose the browser tools and exit cleanly; the installer left the previous configuration untouched.
 - `newton_browser_registration_stale` on stderr: the client registration was made with an older package than the one installed at its path. The server runs the installed package; `install claude-code --force` / `install codex --force` refreshes the registration. `newton_browser_version_mismatch` with a closed connection is the same situation on 0.7.23 or earlier, where the server refused to start: rerun both installs with `--force`.

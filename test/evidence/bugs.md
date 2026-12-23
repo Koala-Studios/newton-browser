@@ -55,7 +55,7 @@ The authoritative current gaps are in [PROGRESS_LEDGER.md](../../docs/PROGRESS_L
 - Implemented with bounded coverage: exact-match native edit, selection verification, replacement/deletion and cancellation after selection without text mutation. Probe and range tests pass; real persisted editors, selection drift/sensitivity transitions and backend/platform matrix remain open.
 - Release integrity: candidate digest includes tracked/untracked source and rejects unsafe/unstable files. Five deterministic digest tests pass. Final harness and three-pass acceptance remain incomplete.
 - Newly reconfirmed gate gap: boundary lint flags planning/evidence names and walks local profile residue; it also requires legacy files scheduled for removal. Lint is failing, not waived.
-- Fresh checkpoint: build/typecheck pass; 841 tests pass with zero skips. See [consolidation](../../docs/implementation/CONSOLIDATION_2026-09-25.md) and [solo implementation evidence](astra-solo-foundations-2026-09-08.md).
+- Fresh checkpoint: build/typecheck pass; 841 tests pass with zero skips. See consolidation (removed in 0.8.2, in git history) and [solo implementation evidence](astra-solo-foundations-2026-09-08.md).
 
 
 ## Astra takeover regressions — 2026-09-08 (candidate fixes, release gate pending)
@@ -263,7 +263,7 @@ replace packed adapter QA, full architecture completion or the final three relea
 
 ## 2026-09-07 connection feasibility follow-up
 
-The [prototype report](../../docs/CONNECTION_PROTOTYPES_2026-09-07.md) records the accepted
+The prototype report (removed in 0.8.2, in git history) records the accepted
 connection model and passing disposable experiments. This is not a production bug-fix claim.
 The new login probe deterministically shows that the current family-wide closure verifier
 rejects a closed source while other workers run. Root cause:

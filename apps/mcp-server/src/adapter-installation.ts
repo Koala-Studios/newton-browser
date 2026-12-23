@@ -4,11 +4,6 @@ import { createHash, randomUUID } from "node:crypto";
 import type { AdapterInstallation } from "./adapter-update.ts";
 
 export type AdapterControl = Pick<AdapterInstallation, "quiesce" | "reload" | "waitBootstrap" | "smoke">;
-/** Single bundled code file: atomically replace it, leaving the stable manifest/ID/permissions intact. */
-export async function developmentAdapterInstallation(directory: string, staged: string, control: AdapterControl): Promise<AdapterInstallation> {
-  const {root,oldCode,newCode}=await readAdapterBuilds(directory,staged);
-  return adapterCodeInstallation(root,oldCode,newCode,control);
-}
 export async function readAdapterBuilds(directory:string,staged:string):Promise<{root:string;oldCode:Buffer;newCode:Buffer}>{
   const root = await checkedDirectory(directory), stage = await checkedDirectory(staged);
   const currentManifest = await checkedFile(path.join(root, "manifest.json"), 16 * 1024);

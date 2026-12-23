@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
+import { spawn as nodeSpawn } from "node:child_process";
 
 export type ProcessSupervisorState = "running" | "terminating" | "terminated" | "uncertain";
 export type ProcessCleanupPhase = "graceful_close" | "tree_kill" | "exit_confirmation";
@@ -153,5 +153,3 @@ function withinDeadline<T>(operation: Promise<T>, timeoutMs: number): Promise<T>
     );
   });
 }
-
-export type SpawnedChildProcess = ChildProcess;

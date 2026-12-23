@@ -7,6 +7,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-23
+
 ### Changed
 
 - A session's identifier is ten characters instead of 43. The model writes it out in every call, which cost it about 35
@@ -17,6 +19,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Our own browser goes to a phone's width. No Chrome window on macOS gets below 500, so a resize to 390 ran its whole
   time, left the page at 500, and a session started at 390 opened at 500. Test: call-cost.
 - An address wait takes a class of characters, as in `**/products/[0-9]*`; it could never match. Test: call-cost.
+
+### Removed
+
+- The September rebuild's plans, handoffs and superseded audits, its connection prototypes, and check scripts that neither
+  tests nor releases ran. Code in the product that nothing called.
 
 ## [0.8.1] - 2026-12-22
 

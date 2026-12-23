@@ -241,7 +241,7 @@ export function clientConfigTarget(
   }
 }
 
-export type InstallAction = "create" | "update" | "noop" | "conflict" | "manual";
+export type InstallAction = "create" | "update" | "conflict" | "manual";
 
 export type InstallPlan = {
   client: InstallClient;
@@ -350,13 +350,6 @@ export function runInstall(input: {
   const compatibility = input.client === "codex"
     ? (input.verifyCandidate ?? verifyCodexCandidate)(invocation)
     : null;
-  if (plan.action === "noop") {
-    return {
-      ...plan,
-      wrote: false,
-      ...(compatibility ? { candidateVersion: compatibility.version, compatibilityVerified: true as const } : {}),
-    };
-  }
   const targetDirectory = path.dirname(target.path);
   fs.mkdirSync(targetDirectory, { recursive: true, mode: 0o700 });
   ensureSafeConfigTarget(target.path);

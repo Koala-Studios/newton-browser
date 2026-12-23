@@ -1,6 +1,6 @@
 {
   "name": "newton-browser-workspace",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "license": "MIT",
   "private": true,
   "description": "Local-only MCP browser control using isolated owned Chrome or Edge processes over private CDP.",
@@ -29,9 +29,6 @@
     "eval": "pnpm build:driver && node --test test/frame-churn-fixture.test.mjs",
     "eval:real-sites": "node --experimental-strip-types scripts/smoke/packed-real-sites-live.mjs",
     "eval:agent-cost": "node scripts/measure-agent-cost.mjs --json",
-    "audit:guardian": "node scripts/audit-guardian-exit.mjs --assert-correct",
-    "prototype:login": "node scripts/prototype-login-source.mjs",
-    "prototype:connection": "node scripts/prototype-tab-connection.mjs",
     "build:tab-adapter": "node scripts/build-tab-adapter.mjs",
     "test:foundations": "pnpm build:driver && node --test packages/core/test/command-foundation.test.mjs packages/driver/test/engine-foundation.test.mjs test/process-table-foundation.test.mjs test/profile-transaction-recovery.test.mjs test/tab-foundation.test.mjs",
     "qa:foundation-engine": "node scripts/verify-engine-foundation.mjs",
