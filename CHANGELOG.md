@@ -7,6 +7,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-23
+
+### Fixed
+
+- A new tab in the operator's own browser opens when that browser has no window: it gets one behind the operator's work,
+  and the window closes with the session. It was refused at once with `connection_failed`. The add-on changed: run
+  `adapter update`. Tests: session-window, scripts/qa/existing-leftover-sessions.mjs.
+- A page at a phone's width is that wide where the system draws classic scrollbars (Linux, Windows): 390 was laid out at
+  375. A phone draws its scrollbar over the page. Test: call-cost.
+
 ## [0.8.2] - 2026-12-23
 
 ### Changed

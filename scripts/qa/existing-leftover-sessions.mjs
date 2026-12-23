@@ -111,6 +111,17 @@ try {
   await new Promise(resolve => setTimeout(resolve, 22_000));
   results.linkDied.stillOpenLater = await open('live');
   results.linkDied.stop = (await live.call('browser.session.stop', { sessionId: session.sessionId })).state; results.linkDied.tabsAfterStop = await open('live');
+
+  // Every window closed, as after closing the last one or a restart for an update: a session gets one, and takes it along.
+  const pages = async () => (await transport.send('Target.getTargets')).targetInfos.filter(target => target.type === 'page');
+  for (const page of await pages()) await transport.send('Target.closeTarget', { targetId: page.targetId }).catch(() => undefined);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  const windowless = { pages: (await pages()).length }, first = make(), one = { client: first, ...await first.start(`${base}/one`) };
+  windowless.action = (await act(one, 1, go)).reason;
+  const second = make(); await second.start(`${base}/two`);
+  await first.call('browser.session.stop', { sessionId: one.sessionId }); windowless.afterStop = [await open('one'), await open('two')];
+  second.child.stdin.end(); windowless.lastGoneAfterSeconds = await gone('two', 10_000); windowless.pagesLeft = (await pages()).length;
+  results.windowless = windowless;
 } catch (error) { results.failure = `${error.stack} ${error.phase ?? ''} ${error.cause ?? ''}`; }
 finally {
   for (const { child } of clients) child.kill('SIGKILL');
@@ -119,6 +130,7 @@ finally {
   server.closeAllConnections(); server.close(); temp.remove();
 }
 const pass = !results.failure && results.clientKilled.tabClosedAfterSeconds < 30 && results.clientClosed.tabClosedAfterSeconds < 5 && results.unused.tabClosedAfterSeconds !== undefined
-  && results.unused.firstAction === 'page_reopened' && results.unused.thenAction === 'completed' && results.linkDied.nextAction === 'completed' && results.linkDied.sameTab && results.linkDied.stillOpenLater === 1 && results.linkDied.tabsAfterStop === 0;
+  && results.unused.firstAction === 'page_reopened' && results.unused.thenAction === 'completed' && results.linkDied.nextAction === 'completed' && results.linkDied.sameTab && results.linkDied.stillOpenLater === 1 && results.linkDied.tabsAfterStop === 0
+  && results.windowless.pages === 0 && results.windowless.action === 'completed' && results.windowless.afterStop.join() === '0,1' && results.windowless.pagesLeft === 0;
 console.log(JSON.stringify({ version, pass, ...results }, null, 1));
 process.exit(pass ? 0 : 1);

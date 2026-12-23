@@ -3889,3 +3889,17 @@ the one it was about. With that answer held back the old test failed every time;
 
 And one failed in background-tab-rendering with four other builds on the machine: it looked at the upload rows after a
 fixed four seconds. The server now says when both files came, and the stalled queue is read until its rows are final.
+
+## A new tab was refused when the operator's browser had no window — 2026-12-23 (fixed in 0.8.3)
+
+Chrome ran with `--no-startup-window` and no page. Discovery said available, then a start with `new_tab` answered
+`connection_failed` in 5 ms on 0.8.1 and 0.8.2: the add-on's `tabs.create` needs a window. With one opened by hand the
+same start worked. In a throwaway Chrome with every page closed, the packed 0.8.2 fails the same way and 0.8.3 starts.
+The session now gets a window behind the operator's work. Its only tab is always the shown one, which was taken for a
+person looking at it and would have left the window behind; there, the window must also have the focus.
+
+## A phone's width lost the scrollbar's on Linux — 2026-12-23 (fixed in 0.8.3)
+
+A session started at 390 was laid out at 375. The size check allowed for a classic scrollbar, so nothing reported it.
+Scrollbars are hidden below 500 and come back above it. An add-on from before this refuses the command in a borrowed
+tab; the page then stays as it was.

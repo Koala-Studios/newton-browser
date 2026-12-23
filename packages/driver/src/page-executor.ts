@@ -334,6 +334,8 @@ export class PageExecutor implements EngineExecutor {
   private readonly pendingNavigations = new Map<string, string>();
   /** Pages of our own browser drawn narrower than its window goes. */
   private readonly narrowed = new Set<string>();
+  /** Pages at a phone's width: a phone draws its scrollbars over the page, so they take no width there. */
+  private readonly barless = new Set<string>();
   /** Document loads started in any frame, and the last one, so a click can say it started one. */
   private navigationStarts = 0;
   private lastNavigation: { pageId: string; top: boolean; url?: string } | undefined;
@@ -516,6 +518,8 @@ export class PageExecutor implements EngineExecutor {
         if (Number.isSafeInteger(window.windowId)) await this.connection.wire.send('Browser.setContentsSize', { windowId: window.windowId, ...options.viewport });
         // Drawn that narrow before the page loads, whatever width the window itself stops at.
         if (options.viewport.width < NARROW_WINDOW) {
+          this.barless.add(this.connection.rootTargetId);
+          await this.connection.wire.send('Emulation.setScrollbarsHidden', { hidden: true }, route);
           this.narrowed.add(this.connection.rootTargetId);
           await this.connection.wire.send('Emulation.setDeviceMetricsOverride', { ...options.viewport, deviceScaleFactor: 0, mobile: false }, route);
         }
@@ -843,7 +847,12 @@ export class PageExecutor implements EngineExecutor {
     }finally{for(const id of [objectId,inputId])if(id)void Promise.resolve().then(()=>this.send(binding,'Runtime.releaseObject',{objectId:id})).catch(()=>{});}
   }
   private async resize(context:CommandContext,page:EnginePageStamp,width:number,height:number):Promise<EnginePostcondition>{
-    const root=this.directory.binding(page,1);
+    const root=this.directory.binding(page,1),phone=width<NARROW_WINDOW;
+    if(phone!==this.barless.has(page.pageId)){
+      // An add-on from before this refuses it: the page is then as wide as its scrollbar leaves it, as it was.
+      await context.input(()=>this.send(root,'Emulation.setScrollbarsHidden',{hidden:phone}).catch(error=>{if(this.connection.ownsBrowser)throw error;}));
+      if(phone)this.barless.add(page.pageId);else this.barless.delete(page.pageId);
+    }
     if(!this.connection.ownsBrowser)return this.emulateWidth(context,page,root,width,height);
     const window=await context.read(()=>this.connection.wire.send('Browser.getWindowForTarget',{targetId:page.pageId}));
     if(!Number.isSafeInteger(window.windowId))throw new EngineError('unsupported_capability');

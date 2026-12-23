@@ -15,8 +15,9 @@ async function withHost(run) {
   const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });
   if (!browser) { test.skip("Chrome is unavailable"); return; }
   const root = temporaryRoot("call-cost"), store = openProfileStore(`${root.root}/identities`);
-  const page = http.createServer((_request, response) => {
+  const page = http.createServer((request, response) => {
     response.setHeader("content-type", "text/html");
+    if (request.url === "/long") return response.end(`<!doctype html><title>Long</title><style>::-webkit-scrollbar{width:15px}body{margin:0;height:4000px}</style><p id="first"></p><script>document.querySelector("#first").textContent="First drawn at "+document.documentElement.clientWidth</script>`);
     response.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Shop</title><style>#phone{display:none}@media(max-width:450px){#desk{display:none}#phone{display:block}}</style><h1 id="desk">Desk menu</h1><h1 id="phone">Phone menu</h1><p id="first"></p><script>document.querySelector('#first').textContent='First drawn at '+innerWidth</script>`);
   });
   await new Promise(resolve => page.listen(0, "127.0.0.1", resolve));
@@ -56,6 +57,19 @@ test("a session started at a phone's width draws the page that wide from the sta
   const { text } = (await call("browser.document.read", { sessionId })).observation;
   assert.match(text, /Phone menu/u);
   assert.match(text, /First drawn at 3[789]\d/u);
+}));
+
+test("a scrollbar takes no width from a page at a phone's width", { timeout: 60_000 }, () => withHost(async ({ call, url }) => {
+  // The page draws a classic 15-pixel scrollbar on every system, as Linux and Windows do by themselves.
+  const width = async sessionId => (await call("browser.screenshot", { sessionId })).observation.provenance.viewport.width;
+  const { sessionId } = await call("browser.session.start", { url: `${url}long`, viewport: { width: 390, height: 844 } });
+  assert.equal(await width(sessionId), 390);
+  assert.match((await call("browser.document.read", { sessionId })).observation.text, /First drawn at 390/u);
+  let commandId = 1;
+  const act = async action => assert.equal((await call("browser.act", { sessionId, command: { commandId: commandId++, action, timeoutMs: 8_000, observe: "none" } })).reason, "completed");
+  await act({ kind: "resize", width: 1280, height: 900 }); assert.equal(await width(sessionId), 1265, "a desktop window keeps its scrollbar");
+  await act({ kind: "resize", width: 390, height: 844 }); assert.equal(await width(sessionId), 390);
+  await act({ kind: "navigate", url: `${url.replace("127.0.0.1", "localhost")}long` }); assert.equal(await width(sessionId), 390, "after another site loads");
 }));
 
 test("an address pattern may name a class of characters", () => {
