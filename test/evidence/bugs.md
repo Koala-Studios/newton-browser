@@ -3863,3 +3863,16 @@ read. scripts/qa/compare-reads.mjs reads a page both ways: on 14 public sites no
 two corrections it showed (a `main` with `display: contents` counted as hidden; ancestors of links spent the expansion
 bound). The first version of its test passed on a page too shallow to use either path; it now asserts the pass ran.
 
+
+## What 32,000 calls spent their time on — 2026-12-23 (fixed in 0.8.2)
+
+Three weeks of real sessions on one Mac: the browser worked for 1,042 minutes and the model for 1,734 between calls.
+
+- A call with no arguments took the model 41 output tokens, one with only `sessionId` about 90, and each token 6.7 ms.
+  The identifier was `engine_` and a UUID, copied out in 31,272 of 32,262 calls: about two hours. It is now a letter and
+  nine digits, unique in its host; nothing read its form but one test.
+- 54 of 325 commands with a resize ran out of time, 15 minutes, half of them at a phone's width. In our own browser a
+  window on macOS stops at 500, so the page never measured 390, and later pictures were 500 wide without saying so. A
+  width under 500 is now drawn through device metrics, as in a borrowed tab, and before the first document at start.
+- 14 address waits held `[0-9]`, which was matched as those five characters. A class now matches one character of it,
+  unless the address has the characters themselves.

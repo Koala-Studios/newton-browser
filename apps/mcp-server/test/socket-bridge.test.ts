@@ -112,7 +112,7 @@ test("the bridge opens no TCP port, and a session started through it survives in
   const started = await call(directory, ["browser.session.start", JSON.stringify({ url })]);
   assert.equal(started.code, 0, started.stderr);
   const { sessionId, nextCommandId } = JSON.parse(started.stdout);
-  assert.match(sessionId, /^engine_/u);
+  assert.equal(typeof sessionId, "string");
   const listeners = tcpListeners(bridge.pid!);
   if (listeners === undefined) t.diagnostic("no way to list this platform's TCP listeners");
   else assert.deepEqual(listeners, [], "the bridge process listens on no TCP port, with a session running");

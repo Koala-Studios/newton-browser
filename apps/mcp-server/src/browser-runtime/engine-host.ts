@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { EngineError, boundedInteger, boundedString, exactObject, normalizeEngineUrl, signInSiteName } from "@newton-browser/core";
 import { SessionEngine } from "@newton-browser/driver/session-engine";
 import { PageExecutor, forgetSiteOnWire, type SignInAdoption, type SignInState } from "@newton-browser/driver/page-executor";
@@ -135,7 +135,7 @@ export class EngineHost {
         if (this.closing) throw new EngineError("session_closed");
         const observation = await executor.start(url, { timeoutMs, ...(host.authenticator ? { authenticator: host.authenticator } : {}), ...(display ? { viewport: { width: display.width, height: display.height } } : {}), ...(timezone ? { timezone } : {}), ...(collect.length ? { collect } : {}) });
         if (this.closing) throw new EngineError("session_closed");
-        const sessionId = `engine_${randomUUID()}`;
+        const sessionId = this.newSessionId();
         const engine = new SessionEngine(sessionId, executor);
         this.sessions.set(sessionId, engine);
         this.executors.set(sessionId, executor);
@@ -150,6 +150,11 @@ export class EngineHost {
     })();
     this.starts.add(start);
     try { return await start; } finally { this.starts.delete(start); }
+  }
+  /** Short, because the model writes it out in every call: a UUID here cost it about 35 tokens, a quarter of a second,
+   * each time. The letter keeps it a string. */
+  private newSessionId(): string {
+    for (;;) { const id = `s${randomInt(100_000_000, 1_000_000_000)}`; if (!this.sessions.has(id)) return id; }
   }
   session(id: unknown): SessionEngine {
     const session = this.sessions.get(boundedString(id, 120));

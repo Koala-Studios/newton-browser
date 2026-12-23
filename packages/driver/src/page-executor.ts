@@ -332,6 +332,8 @@ export class PageExecutor implements EngineExecutor {
   /** The back or forward under way, and whether the page moved within its document to that entry. */
   private historyMove: { pageId: string; url: string; arrived: boolean } | undefined;
   private readonly pendingNavigations = new Map<string, string>();
+  /** Pages of our own browser drawn narrower than its window goes. */
+  private readonly narrowed = new Set<string>();
   /** Document loads started in any frame, and the last one, so a click can say it started one. */
   private navigationStarts = 0;
   private lastNavigation: { pageId: string; top: boolean; url?: string } | undefined;
@@ -512,6 +514,11 @@ export class PageExecutor implements EngineExecutor {
         // The launch window size includes platform chrome; set the page area exactly.
         const window = await this.connection.wire.send('Browser.getWindowForTarget', { targetId: this.connection.rootTargetId });
         if (Number.isSafeInteger(window.windowId)) await this.connection.wire.send('Browser.setContentsSize', { windowId: window.windowId, ...options.viewport });
+        // Drawn that narrow before the page loads, whatever width the window itself stops at.
+        if (options.viewport.width < NARROW_WINDOW) {
+          this.narrowed.add(this.connection.rootTargetId);
+          await this.connection.wire.send('Emulation.setDeviceMetricsOverride', { ...options.viewport, deviceScaleFactor: 0, mobile: false }, route);
+        }
       }
       if (url) {
         const before = this.directory.stamp(this.connection.rootTargetId).documentGeneration;
@@ -841,7 +848,9 @@ export class PageExecutor implements EngineExecutor {
     const window=await context.read(()=>this.connection.wire.send('Browser.getWindowForTarget',{targetId:page.pageId}));
     if(!Number.isSafeInteger(window.windowId))throw new EngineError('unsupported_capability');
     this.directory.route(root);
+    if(this.narrowed.delete(page.pageId))await context.input(()=>this.send(root,'Emulation.clearDeviceMetricsOverride',{}));
     await context.input(()=>this.dialogAware(this.connection.wire.send('Browser.setContentsSize',{windowId:window.windowId,width,height}),page.pageId));
+    const asked=performance.now();
     // Real window sizing, with observed renderer dimensions; never device emulation.
     for(;;){
       const current=this.directory.binding(this.directory.stamp(page.pageId),1);
@@ -849,7 +858,12 @@ export class PageExecutor implements EngineExecutor {
       const viewport=object(metrics.cssLayoutViewport);
       // A classic scrollbar (Linux, Windows) takes its width out of the layout viewport: 390 wide reads as 380.
       if(fitsViewport(viewport.clientWidth,width)&&fitsViewport(viewport.clientHeight,height))return {state:'met',kind:'viewport'};
-      await this.waitForCondition(context,context.deadline);
+      // A Chrome window has a narrowest width (500 on macOS), so a phone's is drawn as in the operator's own tab.
+      if(width<NARROW_WINDOW&&Number(viewport.clientWidth)>width&&performance.now()-asked>200){
+        this.narrowed.add(page.pageId);
+        return this.emulateWidth(context,page,current,width,height);
+      }
+      await this.waitForCondition(context,context.deadline,width<NARROW_WINDOW?50:undefined);
     }
   }
   // The operator's own window is never resized: the tab renders at the requested size through
@@ -3157,8 +3171,36 @@ export class PageExecutor implements EngineExecutor {
   }
 }
 
-/** A URL wait matches part of the URL; `*` (or `**`, as agents write globs) matches any run of characters. */
-function urlMatches(url: string, pattern: string): boolean {
+/** Narrower than any window this asks Chrome for by itself; macOS stops at 500. */
+const NARROW_WINDOW = 500;
+/** One character of a glob's class, as in `[0-9]` or `[!a-z]`. */
+function classHas(set: string, char: string): boolean {
+  const not = /^[!^]/u.test(set), body = not ? set.slice(1) : set;
+  let has = false;
+  for (let at = 0; at < body.length; at++) {
+    if (body[at + 1] === "-" && at + 2 < body.length) { has ||= char >= body[at]! && char <= body[at + 2]!; at += 2; } else has ||= char === body[at];
+  }
+  return has !== not;
+}
+/** The glob with classes, somewhere in the URL: each step keeps every place the pattern may have reached. */
+function globMatches(url: string, pattern: string): boolean {
+  const parts = pattern.match(/\*+|\[[!^]?[^\]]+\]|[\s\S]/gu) ?? [];
+  let places = new Set(Array.from({ length: url.length + 1 }, (_, at) => at));
+  for (const part of parts) {
+    if (part.startsWith("*")) { const first = Math.min(...places); places = new Set(Array.from({ length: url.length + 1 - first }, (_, at) => first + at)); continue; }
+    const next = new Set<number>(), set = part.length > 2 ? part.slice(1, -1) : undefined;
+    for (const at of places) if (at < url.length && (set === undefined ? url[at] === part : classHas(set, url[at]!))) next.add(at + 1);
+    if (!next.size) return false;
+    places = next;
+  }
+  return true;
+}
+/** A URL wait matches part of the URL; `*` (or `**`, as agents write globs) matches any run of characters, and `[0-9]`
+ * one of a class unless the URL has those very characters. */
+export function urlMatches(url: string, pattern: string): boolean {
+  return literalPieces(url, pattern) || (/\[[^\]]+\]/u.test(pattern) && pattern.length <= 500 && url.length <= 4_000 && globMatches(url, pattern));
+}
+function literalPieces(url: string, pattern: string): boolean {
   if (!pattern.includes("*")) return url.includes(pattern);
   // Each fixed piece in order, searched left to right: linear, with no pattern compiled from agent input.
   let from = 0;
