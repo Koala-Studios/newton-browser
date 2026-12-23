@@ -18,6 +18,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Our own browser goes to a phone's width. No Chrome window on macOS gets below 500, so a resize to 390 ran its whole
   time, left the page at 500, and a session started at 390 opened at 500. Test: call-cost.
+- Keys sent to whatever has the focus, and the focus read, give an embedded frame that is still joining a moment instead
+  of refusing at once, as clicks do. Test: focus-read.
 - An address wait takes a class of characters, as in `**/products/[0-9]*`; it could never match. Test: call-cost.
 
 ### Removed

@@ -449,7 +449,6 @@ export class TargetResolver {
   }
   async focused(context: CommandContext, page: EnginePageStamp, inspection: { editable?: boolean; actionable?: boolean; allowSensitive?: boolean } = { editable: false }): Promise<NodeBinding> {
     this.directory.binding(page, 1);
-    if (this.isSearchIncomplete()) throw new EngineError("search_incomplete");
     const matches: NodeBinding[] = [];
     for (const frame of this.directory.frames(page.pageId)) {
       const base = this.directory.binding(frame, 1);

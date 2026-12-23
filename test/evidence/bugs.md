@@ -3876,3 +3876,10 @@ Three weeks of real sessions on one Mac: the browser worked for 1,042 minutes an
   width under 500 is now drawn through device metrics, as in a borrowed tab, and before the first document at start.
 - 14 address waits held `[0-9]`, which was matched as those five characters. A class now matches one character of it,
   unless the address has the characters themselves.
+
+## A key pressed while a frame was joining was refused — 2026-12-23 (fixed in 0.8.2)
+
+The third release round failed once in focus-read: the first Tab after the page opened answered `rejected`,
+`search_incomplete`. Repeated, 7 of 78 runs failed the same way. `focused()` refused whenever any frame was still
+attaching, while targets have been given up to 1.5 s since `locate`. 0.8.1 fails both new tests too. The focus is one
+element whatever a frame turns out to hold, so past that moment the frames still joining are left out.

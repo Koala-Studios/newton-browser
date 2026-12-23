@@ -56,3 +56,33 @@ test("observe focus follows Tab across a shadow root and a cross-site frame with
     assert.equal(clicked.reason, "completed", "the focus read's ref is actionable");
   } finally { await executor.close(); server.close(); root.remove(); }
 });
+
+// A frame still joining made a key press and the focus read refuse at once, while a click gave it a moment.
+for (const [frame, state, atLeast] of [["/slow", "answers a moment later", 0], ["/never", "never answers", 1_400]]) test(`keys and the focus read work while an embedded frame ${state}`, async t => {
+  const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });
+  if (!browser) { t.skip("Chrome is unavailable"); return; }
+  const root = temporaryRoot("focus-joining");
+  const server = http.createServer((request, response) => {
+    response.setHeader("content-type", "text/html; charset=utf-8");
+    if (request.url === "/never") return;
+    if (request.url === "/slow") { setTimeout(() => response.end("<button>Framed</button>"), 600); return; }
+    response.end(`<!doctype html><title>Joining</title><input aria-label="Email"><button onclick="document.querySelector('input').focus();const f=document.createElement('iframe');f.src='${frame}';document.body.append(f)">Join</button>`);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const store = openProfileStore(`${root.root}/identities`);
+  const executor = new PageExecutor(await ownedEngineConnection({ executablePath: browser.path, browserFamily: "chrome", profileStore: store, identityId: createNewtonIdentity(store, { browserFamily: "chrome" }).id, ephemeralIdentity: true }));
+  try {
+    await executor.start(`http://127.0.0.1:${server.address().port}/`, { timeoutMs: 15_000 });
+    const engine = new SessionEngine("focus-joining", executor);
+    const act = action => engine.submit({ commandId: engine.nextCommandId, action, timeoutMs: 6_000, maxBytes: 8192, observe: "none" });
+    assert.equal((await act({ kind: "click", target: { kind: "semantic", role: "button", name: "Join" } })).reason, "completed");
+    const from = performance.now(), typed = await act({ kind: "press", text: "ab" }), took = performance.now() - from;
+    assert.equal(typed.reason, "completed", JSON.stringify(typed));
+    assert.ok(took >= atLeast && took < 4_000, `took ${took} ms`);
+    const view = await engine.observe({ mode: "focus", maxBytes: 8192 });
+    assert.equal(view.focus?.found, true, JSON.stringify(view));
+    assert.equal(view.nodes[0].name, "Email");
+    const value = await executor.send(executor.directory.binding(executor.bindPage(), 1), "Runtime.evaluate", { expression: "document.querySelector('input').value", returnByValue: true });
+    assert.equal(value.result.value, "ab");
+  } finally { await executor.close(); server.closeAllConnections(); server.close(); root.remove(); }
+});

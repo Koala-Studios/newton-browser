@@ -957,9 +957,16 @@ export class PageExecutor implements EngineExecutor {
     }
   }
 
+  /** What has the focus. Frames still joining get the moment `locate` gives them; past it they are left out, as the focus
+   * is one element, or none, whatever they turn out to hold. Nothing was dispatched yet. */
+  private async focused(context: CommandContext, page: EnginePageStamp, inspection?: { editable?: boolean; actionable?: boolean; allowSensitive?: boolean }): Promise<NodeBinding> {
+    const started = performance.now();
+    while (this.resolver.isSearchIncomplete() && performance.now() - started < SETTLE_MS && context.deadline - performance.now() >= 100) await this.waitForCondition(context, context.deadline, 50);
+    return this.resolver.focused(context, page, inspection);
+  }
   private async pressGlobal(context: CommandContext, page: EnginePageStamp, keys: readonly string[] | undefined, text: string | undefined): Promise<EnginePostcondition> {
     let binding: NodeBinding;
-    try { binding = await this.resolver.focused(context, page); }
+    try { binding = await this.focused(context, page); }
     catch (error) {
       // Nothing has focus (after a click on empty space): keys go to the page, as from a keyboard,
       // so Tab reaches the first control. Text still needs a focused field.
@@ -2043,7 +2050,7 @@ export class PageExecutor implements EngineExecutor {
     await this.renderHidden(context, page);
     if (this.pendingAttachments.size) await context.read(() => Promise.all([...this.pendingAttachments]));
     let binding: NodeBinding;
-    try { binding = await this.resolver.focused(context, page, { editable: false, actionable: false, allowSensitive: true }); }
+    try { binding = await this.focused(context, page, { editable: false, actionable: false, allowSensitive: true }); }
     catch (error) { if (error instanceof EngineError && error.code === "not_found") return { state: "available", trust: "untrusted_page_content", scope: "target", page, nodes: [], focus: { found: false } }; throw error; }
     const tree = await context.read(() => this.send(binding, "Accessibility.getPartialAXTree", { backendNodeId: binding.backendNodeId, fetchRelatives: false }));
     const raw = array(tree.nodes).find(node => node.backendDOMNodeId === binding.backendNodeId);
