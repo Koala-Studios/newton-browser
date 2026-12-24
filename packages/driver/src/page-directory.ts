@@ -16,7 +16,8 @@ export class PageDirectory {
   private readonly refs = new Map<string, NodeBinding>();
   private readonly snapshots: Snapshot[] = [];
   private readonly liveRefs = new Map<string, string>();
-  static readonly SNAPSHOTS = 8;
+  /** Each step's own feedback is a read too: a long form filled field by field from one read outlasted eight of them. */
+  static readonly SNAPSHOTS = 64;
   private nextRef = 1;
   private nextSnapshot = 1;
   private nextDocument = 1;
@@ -149,7 +150,7 @@ export class PageDirectory {
     const snapshot = snapshotId === undefined ? undefined : this.snapshots.find(item => item.id === snapshotId);
     if (snapshotId !== undefined && !snapshot) return `Snapshot ${snapshotId} expired: refs stay valid for the last ${PageDirectory.SNAPSHOTS} observations. Observe again.`;
     if (snapshot && !snapshot.refs.includes(ref)) return `Ref ${ref} is not in snapshot ${snapshotId}; observe again.`;
-    return `The element ${ref} named is gone: its page navigated or its frame went away. Observe again.`;
+    return `The element ${ref} named is gone: its page navigated${snapshotId === undefined ? ", its frame went away, or many reads have come since" : " or its frame went away"}. Observe again.`;
   }
   /** Call only for nodes that survived output selection. Private verification never publishes. */
   publish(bindings: readonly NodeBinding[]): { snapshotId: string; refs: readonly string[]; expiredSnapshots: readonly string[] } {
@@ -172,7 +173,8 @@ export class PageDirectory {
       snapshot.refs.push(ref);
     });
     this.snapshots.push(snapshot);
-    return { snapshotId: snapshot.id, refs: snapshot.refs, expiredSnapshots };
+    // The latest two say it: every one before them has expired too.
+    return { snapshotId: snapshot.id, refs: snapshot.refs, expiredSnapshots: expiredSnapshots.slice(-2) };
   }
   /** The ref an element already has from an observation still kept, without publishing a new snapshot. */
   knownRef(binding: NodeBinding): string | undefined {

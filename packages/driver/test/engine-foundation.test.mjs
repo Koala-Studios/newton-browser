@@ -154,6 +154,12 @@ test('per-step facts do not inherit previous acknowledgement or previous value v
   assert.equal(result.postcondition.state, 'unknown'); assert.equal(result.stoppedAt, 1);
 });
 
+test('a form read once can be filled field by field: each step publishes its own field and the later refs stay', () => {
+  const d = new PageDirectory('epoch'); d.addPage('p1'); d.registerRoute('a'); d.navigate('p1', { frameId: 'root', route: 'a', loaderId: 'l1' });
+  const fields = Array.from({ length: 40 }, (_, index) => d.binding(d.stamp(), index + 1)), { refs } = d.publish(fields);
+  for (const [index, ref] of refs.entries()) { assert.equal(d.resolve(ref, 'p1').backendNodeId, index + 1); d.publish([fields[index]]); }
+});
+
 test('document and snapshot generations are independent; late OOPIF detach is harmless', () => {
   const d = new PageDirectory('epoch'); d.addPage('p1');
   d.registerRoute('a'); d.registerRoute('b');
@@ -167,7 +173,7 @@ test('document and snapshot generations are independent; late OOPIF detach is ha
   assert.equal(d.route(binding),'b');
   const three = d.publish([binding]);
   assert.equal(three.refs[0], one.refs[0], 'the same live element keeps its ref');
-  for (let index = 0; index < 6; index++) d.publish([]);
+  for (let index = 0; index < PageDirectory.SNAPSHOTS - 2; index++) d.publish([]);
   const other = d.publish([d.binding(stamp, 8)]);
   assert.deepEqual(other.expiredSnapshots, [one.snapshotId]);
   assert.equal(d.route(d.resolve(one.refs[0], 'p1')), 'b', 'a ref lives while any retained snapshot lists it');

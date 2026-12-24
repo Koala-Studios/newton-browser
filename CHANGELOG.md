@@ -53,6 +53,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   has to be updated (`adapter update`). Test: tab-held-again, read-lost-before-input; `scripts/qa/existing-leftover-sessions.mjs`.
 - A page that asks whether to leave ("Leave site?") says so at once, in every read and picture. Reads said only that it was
   loading, for good; in the operator's own browser a `navigate` took its whole budget and then said completed. Test: leave-prompt.
+- A `ref` lasts for the last 64 reads, not 8. Each step's own feedback is a read, so a long form filled field by field from
+  one read lost its later refs. Test: engine-foundation.
 - Several servers starting at once on a new computer no longer fail on the identity store. Test: profile-store-first-start.
 - A click or move on something without a name tells the words in it or beside it (`near`), never a field's value, and an
   embedded frame that starts loading tells its address, without the query. Test: told-clicks.
