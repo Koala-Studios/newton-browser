@@ -29,6 +29,7 @@ import { EngineHost } from "./browser-runtime/engine-host.ts";
 import { createDefaultEngineHost } from "./browser-runtime/default-engine-host.ts";
 import { callBridge, startSocketBridge } from "./socket-bridge.ts";
 import { ENGINE_TOOL_CATALOG, toolNamed } from "./engine-mcp.ts";
+import { parsePictures, takePictures } from "./page-pictures.ts";
 
 export { NEWTON_BROWSER_VERSION };
 const MINIMUM_NODE_RANGE = PACKAGE_METADATA.nodeRange;
@@ -39,24 +40,26 @@ export async function handleUtilityCommand(args: string[]): Promise<boolean> {
   const command = args[0];
   // Names other servers give the same start.
   if (command === undefined || args.length === 1 && ["mcp", "serve", "server", "stdio"].includes(command)) return false;
+  // `screenshot` with an address or a file is Playwright's and Chrome's way to say it; with JSON or a session it is the tool.
+  if (/^(?:shots?|screenshots|capture)$/u.test(command) || command === "screenshot" && args.length > 1 && !args.slice(1).some(arg => /^\s*\{|^-$|^--session/u.test(arg))) args = ["shots", ...args.slice(1)];
   if (args.length > 1 && command !== "identity" && args.slice(1).some(arg => arg === "--help" || arg === "-h")) {
-    process.stdout.write(`${usageOf(command) || utilityHelp()}\n`);
+    process.stdout.write(`${usageOf(args[0]!) || utilityHelp()}\n`);
     return true;
   }
   try {
     // A tool named as the command (newton-browser screenshot '{…}') is a call of it.
-    if (await runUtilityCommand(!COMMANDS.has(command) && toolNamed(command) ? ["call", ...args] : args)) return true;
+    if (await runUtilityCommand(!COMMANDS.has(args[0]!) && toolNamed(args[0]!) ? ["call", ...args] : args)) return true;
   } catch (error) {
     // A refused command shows how it is written.
-    const usage = /_invalid_(?:arguments|json)$/u.test((error as { code?: string } | undefined)?.code ?? "") ? usageOf(command) : "";
+    const usage = /_invalid_(?:arguments|json)$/u.test((error as { code?: string } | undefined)?.code ?? "") ? usageOf(args[0]!) : "";
     if (usage) (error as Error).message += `\nUsage:\n${usage}`;
     throw error;
   }
   // Anything else used to start the MCP server, which waits on stdin and says nothing.
   throw Object.assign(new Error(`unknown_command: ${command.slice(0, 80)}\n\n${utilityHelp()}`), { code: "unknown_command" });
 }
-const COMMANDS = new Set(["adapter", "bridge", "call", "tools", "help", "setup", "doctor", "source", "identity", "install"]);
-const usageOf = (command: string): string => utilityHelp().split("\n").filter(line => line.startsWith(`  newton-browser ${command} `) || line === `  newton-browser ${command}`).join("\n");
+const COMMANDS = new Set(["adapter", "bridge", "call", "tools", "shots", "help", "setup", "doctor", "source", "identity", "install"]);
+const usageOf = (command: string): string => command === "shots" ? SHOTS_USAGE : utilityHelp().split("\n").filter(line => line.startsWith(`  newton-browser ${command} `) || line === `  newton-browser ${command}`).join("\n");
 
 async function runUtilityCommand(args: string[]): Promise<boolean> {
   if(args[0]==='adapter'){
@@ -138,6 +141,10 @@ async function runUtilityCommand(args: string[]): Promise<boolean> {
     const result = await callBridge({ directory, tool, args: toolArguments, out });
     process.stdout.write(`${JSON.stringify(result.output)}\n`);
     if (result.isError) process.exitCode = 1;
+    return true;
+  }
+  if (args[0] === "shots") {
+    if (!await takePictures(parsePictures(args.slice(1)), line => { process.stdout.write(`${line}\n`); })) process.exitCode = 1;
     return true;
   }
   if (args[0] === "tools" && args.length <= 2) {
@@ -251,6 +258,21 @@ function identityHelp(): string {
   ].join("\n");
 }
 
+const SHOTS_USAGE = [
+  "  newton-browser shots <address or HTML file>... [--width 390,1440] [--full-page] [--out DIRECTORY] [--sheet]",
+  "Pictures of pages at each width, four at a time, in a browser signed in nowhere. Prints each file and what went wrong on its page.",
+  "  /path                 a page of the site named before it (or with --base)",
+  "  --width 390,1440x800  widths or sizes, or phone, tablet, desktop; default 1440",
+  "  --full-page           the whole page, scrolled through first; --tiles: the same, one picture a screen",
+  "  --at 1700             a screen at that height, or at an element (--at '#prices'); repeat for more",
+  "  --selector '.card'    one element",
+  "  --wait 1500           ms after loading; --wait-for '.done': until it shows",
+  "  --scale 2, --dark, --reduced-motion, --jpeg, --quality 80, --timeout 30000",
+  "  --out DIRECTORY or FILE.png",
+  "  --sheet [FILE]        all on one picture as well, with any image files given; --columns 4",
+  "  --root DIRECTORY      the folder served for HTML files; default the file's own",
+].join("\n");
+
 function utilityHelp(): string {
   return [
     `Newton Browser ${NEWTON_BROWSER_VERSION}`,
@@ -274,6 +296,9 @@ function utilityHelp(): string {
     "",
     "MCP client setup:",
     "  newton-browser install <codex|claude-code|generic> [--dry-run] [--force]",
+    "",
+    "Pictures of pages, saved to files (--help lists its options):",
+    SHOTS_USAGE.split("\n")[0]!,
     "",
     "Bridge, when an agent's MCP connection dropped (Unix socket in the data directory, bearer token):",
     "  newton-browser bridge",
