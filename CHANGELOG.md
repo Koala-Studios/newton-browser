@@ -7,6 +7,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+
+- A picture of a tab that is zoomed in or out shows the page, at the size it says. At 80% it was 56% larger than the page
+  with a third of it blank, above 100% the right and bottom edges were missing, and in both a password's mask was drawn
+  beside the password. Test: zoomed-tab.
+
 ## [0.8.3] - 2026-12-23
 
 ### Fixed
