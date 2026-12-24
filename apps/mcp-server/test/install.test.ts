@@ -48,25 +48,24 @@ test("serverInvocation pins one exact local Node entrypoint", () => {
 });
 
 test("clientConfigTarget edits only Codex and renders generic configuration", () => {
-  assert.deepEqual(clientConfigTarget("codex", ENV, "linux", INVOCATION), {
+  assert.deepEqual(clientConfigTarget("codex", ENV, INVOCATION), {
     kind: "file",
-    format: "toml",
     path: path.join("/home/tester", ".codex", "config.toml"),
   });
-  const generic = clientConfigTarget("generic", ENV, "linux", INVOCATION);
+  const generic = clientConfigTarget("generic", ENV, INVOCATION);
   assert.equal(generic.kind, "manual");
   assert.match(generic.command, new RegExp(escapeRegex(serializedString(INVOCATION.command))));
   assert.match(generic.command, new RegExp(escapeRegex(serializedString(INVOCATION.args[0]))));
   assert.equal(generic.command.includes("NEWTON_BROWSER_EXPECTED_VERSION"), false);
   assert.throws(
-    () => clientConfigTarget("retired-client" as never, ENV, "linux", INVOCATION),
+    () => clientConfigTarget("retired-client" as never, ENV, INVOCATION),
     /unsupported_install_client/u,
   );
 });
 
 test("Codex install appends, conflicts, and force-replaces one exact local table", () => {
   const existing = "[mcp_servers.other]\ncommand = \"node\"\n";
-  const created = planClientInstall({ client: "codex", existing, env: ENV, platform: "linux", invocation: INVOCATION });
+  const created = planClientInstall({ client: "codex", existing, env: ENV, invocation: INVOCATION });
   assert.equal(created.action, "create");
   assert.match(created.nextContent ?? "", /\[mcp_servers\.newton-browser\]/u);
   assert.match(created.nextContent ?? "", new RegExp(escapeRegex(serializedString(INVOCATION.command))));
@@ -76,13 +75,12 @@ test("Codex install appends, conflicts, and force-replaces one exact local table
   assert.match(created.nextContent ?? "", /CODEX_MCP_PROTOCOL_VERSION = "2026-07-28"/u);
   assert.match(created.nextContent ?? "", /\[features\]\nmcp_2026_07_28 = true/u);
 
-  const conflict = planClientInstall({ client: "codex", existing: created.nextContent, env: ENV, platform: "linux", invocation: INVOCATION });
+  const conflict = planClientInstall({ client: "codex", existing: created.nextContent, env: ENV, invocation: INVOCATION });
   assert.equal(conflict.action, "conflict");
   const forced = planClientInstall({
     client: "codex",
     existing: `${created.nextContent}[other]\nx = 1\n`,
     env: ENV,
-    platform: "linux",
     invocation: { command: INVOCATION.command, args: [path.resolve("fixtures", "replacement.js")], version: "9.8.8" },
     force: true,
   });
@@ -94,7 +92,6 @@ test("Codex install appends, conflicts, and force-replaces one exact local table
     client: "codex",
     existing: "[features]\nmcp_2026_07_28 = false\n\n[mcp_servers.other]\ncommand = \"node\"\n",
     env: ENV,
-    platform: "linux",
     invocation: INVOCATION,
   });
   assert.match(disabledFeature.nextContent ?? "", /\[features\]\nmcp_2026_07_28 = true/u);
@@ -108,7 +105,7 @@ test("the client's configuration is there at every moment of its replacement", (
   fs.mkdirSync(path.dirname(target)); fs.writeFileSync(target, "[mcp_servers.other]\ncommand = \"node\"\n");
   const rename = fs.renameSync, present: boolean[] = [];
   t.mock.method(fs, "renameSync", (from: string, to: string) => { rename(from, to); present.push(fs.existsSync(target)); });
-  runInstall({ client: "codex", env, platform: "linux", invocation: INVOCATION, verifyCandidate: VERIFIED });
+  runInstall({ client: "codex", env, invocation: INVOCATION, verifyCandidate: VERIFIED });
   assert.ok(present.length); assert.ok(present.every(Boolean), "a crash there would leave the person without it");
   assert.deepEqual(fs.readdirSync(path.dirname(target)).filter(name => !name.endsWith(".bak")), ["config.toml"]);
 });
@@ -120,18 +117,18 @@ test("runInstall writes a backup, while dry-run and generic mode do not write", 
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, "[mcp_servers.other]\ncommand = \"node\"\n", "utf8");
 
-  const dry = runInstall({ client: "codex", env, platform: "linux", dryRun: true, invocation: INVOCATION });
+  const dry = runInstall({ client: "codex", env, dryRun: true, invocation: INVOCATION });
   assert.equal(dry.wrote, false);
   assert.equal(fs.readFileSync(target, "utf8").includes("newton-browser"), false);
 
-  const applied = runInstall({ client: "codex", env, platform: "linux", invocation: INVOCATION, verifyCandidate: VERIFIED });
+  const applied = runInstall({ client: "codex", env, invocation: INVOCATION, verifyCandidate: VERIFIED });
   assert.equal(applied.wrote, true);
   assert.equal(applied.compatibilityVerified, true);
   assert.equal(applied.candidateVersion, "9.8.7");
   assert.ok(applied.backupPath && fs.existsSync(applied.backupPath));
   assert.match(fs.readFileSync(target, "utf8"), /\[mcp_servers\.newton-browser\]/u);
 
-  const generic = runInstall({ client: "generic", env, platform: "linux", invocation: INVOCATION });
+  const generic = runInstall({ client: "generic", env, invocation: INVOCATION });
   assert.equal(generic.wrote, false);
   assert.equal(generic.action, "manual");
   assert.match(generic.manualCommand ?? "", new RegExp(escapeRegex(serializedString(INVOCATION.command))));
@@ -195,7 +192,7 @@ test("runInstall refuses linked config targets", (context) => {
       }
       throw error;
     }
-    assert.throws(() => runInstall({ client: "codex", env, platform: "linux", invocation: INVOCATION }), /unsafe_client_config_path/u);
+    assert.throws(() => runInstall({ client: "codex", env, invocation: INVOCATION }), /unsafe_client_config_path/u);
     assert.equal(fs.readFileSync(outside, "utf8"), "preserve");
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

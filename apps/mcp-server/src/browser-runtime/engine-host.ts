@@ -47,9 +47,7 @@ type OpenedSession = { connection: EngineConnection; mode: unknown; connect: () 
   signIn?: SignInState;
   reopened?: { reason: "idle" | "connection_lost"; url?: string; fresh: boolean } };
 
-/** Injectable replacement host until the full catalog cutover. No legacy result translation. */
 export class EngineHost {
-  readonly kind = "session_engine";
   static START_STOP_BOUND_MS = 15_000;
   /** A client keeps its server running for days after its work ended. In one month's use 35 of 543 sessions were never
    * stopped, and 40 of 30,298 calls came more than half an hour after the one before; those find their page opened again. */
@@ -169,12 +167,7 @@ export class EngineHost {
   downloadRecords(id: unknown, options: Parameters<PageExecutor["downloadRecords"]>[0]) { return this.executor(id).downloadRecords(options); }
   /** Host-only: the saved file of a completed download. */
   downloadFile(id: unknown, downloadId: unknown) { return this.executor(id).downloadFile(boundedString(downloadId, 64)); }
-  pages(id: unknown) {
-    const sessionId = boundedString(id, 120);
-    const executor = this.executors.get(sessionId);
-    if (!executor) throw new EngineError("session_closed");
-    return executor.pages();
-  }
+  pages(id: unknown) { return this.executor(id).pages(); }
   /** The note for the site a session is on, the first time it is there. */
   siteNote(sessionId: string): { site: string; note: string } | undefined {
     return this.siteNotes?.take(sessionId, this.executors.get(sessionId)?.whereabouts()?.url);
@@ -290,8 +283,6 @@ export class EngineHost {
   }
   events(id: unknown, listener: (event: EngineSessionEvent) => void): () => void { return this.executor(id).subscribeEvents(listener); }
   frames(id: unknown, listener: (frame: EngineFrame) => void | Promise<void>, options: EngineFrameOptions & { pageId?: string } = {}) { return this.executor(id).subscribeFrames(listener, options); }
-  /** Operator takeover: model actions fail with operator_control until resume; the page and sign-in state stay. */
-  /** Carry a person's sign-in session's cookies into another running session and reload its page there. */
   /** Carries a person's sign-in (cookies, local and session storage, IndexedDB) from a sign-in session into a running one. */
   async adoptSignIn(fromId: unknown, toId: unknown): Promise<SignInAdoption> { return this.executor(toId).adoptSignIn(await this.executor(fromId).signInState()); }
   /** Host-only: a running session's sign-in for the host to keep across browser restarts, which drop session cookies
@@ -325,6 +316,7 @@ export class EngineHost {
     const published = await begun.finish(true);
     return { ...counts, ...(published ? { generation: published.generation } : {}) };
   }
+  /** Operator takeover: model actions fail with operator_control until resume; the page and sign-in state stay. */
   async pause(id: unknown, reason: string): Promise<void> { await this.session(id).pause(reason); }
   resume(id: unknown): void { this.session(id).resume(); }
   async operatorInput(id: unknown, input: EngineOperatorInput, pageId?: string): Promise<void> {
@@ -341,12 +333,9 @@ export class EngineHost {
     const status=await this.existingStatus();return {...status,state:status.available?'ready':'not_ready'};
   }
   async select(id: unknown, pageId: unknown) {
-    const sessionId = boundedString(id, 120);
-    const executor = this.executors.get(sessionId);
-    if (!executor) throw new EngineError("session_closed");
-    const page = boundedString(pageId, 120);
+    const executor = this.executor(id), page = boundedString(pageId, 120);
     // Selection changes in the session lane, after actions queued before it.
-    return this.sessions.get(sessionId)!.observe({ pageId: page, maxBytes: 8192, timeoutMs: 10000, beforeRead: () => executor.directory.select(page) });
+    return this.session(id).observe({ pageId: page, maxBytes: 8192, timeoutMs: 10000, beforeRead: () => executor.directory.select(page) });
   }
   screenshot(id: unknown, options: { pageId?: string; maxBytes?: number; timeoutMs?: number; options?: unknown }) {
     return this.session(id).screenshot(options);

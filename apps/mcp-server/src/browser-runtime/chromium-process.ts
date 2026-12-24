@@ -70,7 +70,6 @@ export class ChromiumProcess {
   readonly transport: PrivateCdpTransport;
   readonly supervisor: ProcessSupervisor;
   readonly pid: number;
-  readonly args: readonly string[];
   readonly rootTargetId: string;
   readonly exited: Promise<void>;
   readonly guardianManagedProfileCleanup: boolean;
@@ -80,7 +79,6 @@ export class ChromiumProcess {
     transport: PrivateCdpTransport;
     supervisor: ProcessSupervisor;
     pid: number;
-    args: readonly string[];
     rootTargetId: string;
     exitState: ProcessExitState;
     guardianManagedProfileCleanup: boolean;
@@ -88,7 +86,6 @@ export class ChromiumProcess {
     this.transport = input.transport;
     this.supervisor = input.supervisor;
     this.pid = input.pid;
-    this.args = input.args;
     this.rootTargetId = input.rootTargetId;
     this.exitState = input.exitState;
     this.exited = input.exitState.promise;
@@ -163,7 +160,7 @@ export async function launchChromium(options: ChromiumLaunchOptions): Promise<Ch
   });
   try {
     const rootTargetId = await protocolReadyWhileRunning(transport, child, boundedReadyDeadline(options.readyDeadlineMs));
-    return new ChromiumProcess({ transport, supervisor, pid: Number(pid), args, rootTargetId, exitState, guardianManagedProfileCleanup: options.spawn === undefined });
+    return new ChromiumProcess({ transport, supervisor, pid: Number(pid), rootTargetId, exitState, guardianManagedProfileCleanup: options.spawn === undefined });
   } catch {
     let uncertain = false;
     try { await supervisor.terminate(); } catch { uncertain = true; }
