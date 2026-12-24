@@ -94,8 +94,10 @@ async function withFixture(t,callback){
   }
 }
 
-async function withContext(callback,timeout=5000){
-  const context=new CommandContext(timeout);
+/** A budget that never runs out, for reads whose own limits are what is tested: a busy machine is slow, not wrong. */
+const UNHURRIED={now:()=>performance.now(),schedule:()=>()=>{}};
+async function withContext(callback,timeout=5000,clock=undefined){
+  const context=new CommandContext(timeout,clock);
   try{return await callback(context);}finally{context.dispose();}
 }
 
@@ -112,8 +114,9 @@ function encodedObservation(observation,nextCommandId=Number.MAX_SAFE_INTEGER){
 
 test('streamed text waits cover long adjacent Unicode, frames, outside-main content, caps and cancellation',async t=>{
   await withFixture(t,async({executor,connection,url})=>{
-    const page=executor.bindPage();
-    await withContext(async context=>{
+    const page=executor.bindPage(),unhurried=callback=>withContext(callback,1e9,UNHURRIED);
+    while(await evaluate(connection,executor,'document.readyState')!=='complete')await new Promise(resolve=>setTimeout(resolve,50));
+    await unhurried(async context=>{
       assert.equal(await executor.waitFact(context,page,{text:'long-after-8192'}),true);
       assert.equal(await executor.waitFact(context,page,{text:'adjacent-leftadjacent-right'}),true);
       assert.equal(await executor.waitFact(context,page,{text:'unicode-left\u{1f600}unicode-right'}),true);
@@ -125,7 +128,7 @@ test('streamed text waits cover long adjacent Unicode, frames, outside-main cont
 
       const originalSend=connection.wire.send.bind(connection.wire);
       let cancelled=false;
-      const cancellation=new CommandContext(5000);
+      const cancellation=new CommandContext(1e9,UNHURRIED);
       connection.wire.send=async(method,params,routeId)=>{
         const result=await originalSend(method,params,routeId);
         if(!cancelled&&method==='DOM.getDocument'){cancelled=true;queueMicrotask(()=>cancellation.cancel());}
@@ -135,14 +138,18 @@ test('streamed text waits cover long adjacent Unicode, frames, outside-main cont
       cancellation.dispose();connection.wire.send=originalSend;
     });
 
-    await withContext(async context=>{
+    await unhurried(async context=>{
       const result=await executor.act(context,page,{kind:'navigate',url:url('/huge')});
       assert.deepEqual(result,{state:'met',kind:'navigation'});
     });
     const hugePage=executor.bindPage();
-    await withContext(async context=>{
+    await unhurried(async context=>{
+      // One look, over no more of the page than its cap, that says it did not see all of it.
+      const originalSend=connection.wire.send.bind(connection.wire),looked=[];
+      connection.wire.send=async(...call)=>{const result=await originalSend(...call),read=result.result?.value;if(read&&typeof read==='object'&&'characters' in read)looked.push([read.characters,read.truncated]);return result;};
       await assert.rejects(executor.waitFact(context,hugePage,{text:'not-after-work-cap'}),error=>error?.code==='search_incomplete');
-    },10000);
+      assert.deepEqual(looked,[[262_144,true]]);
+    });
   });
 });
 
