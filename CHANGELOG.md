@@ -24,6 +24,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A server that is already running takes up a newly installed version when its client next starts a session with none open.
   Clients keep a server for days: of 2,211 calls in the day after 0.8.3, 1,545 still ran 0.8.1. Test: installed-version.
 
+- `newton-browser shots` saves pictures of pages and local HTML files to disk: several pages, several widths, whole pages,
+  places or elements, screens, and one contact sheet. It takes the words of Playwright's and Chrome's own commands, needs no
+  session, bridge or setup, runs four pages side by side in a browser signed in nowhere, and prints each file, what went
+  wrong on its page (a missing file, a script error, sideways scrolling) and any page that failed. A local file's folder is
+  served on a loopback address, to this browser only, while the command runs. Test: page-pictures.
+
 ### Changed
 
 - The stdio server and the bridge answer shorter: no page stamps beyond the page's ID, nothing the picture already shows,
@@ -33,6 +39,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- A click or move on something without a name tells the words in it or beside it (`near`), never a field's value, and an
+  embedded frame that starts loading tells its address, without the query. Test: told-clicks.
+- A read that was under way when the browser's connection broke is made again on the page as it came back; it answered a bare
+  "cancelled". After an action, the answer says the connection broke. Test: session-comes-back.
+- Every read or call that gives nothing says why and what to do next, and a person's browser that is not connected is told
+  apart from one whose connections are all in use. Test: session-comes-back.
+- A sensitive zone that names something in an embedded frame is covered; the picture was refused. Test: frame-zones.
+- `waitFor: { kind: "text", text }`, `clean: true` for a session of its own, and a scroll `at` a point without its picture run
+  as meant; the refusal of such a scroll mixed up how far and where. Test: guessed-shapes.
 - A picture of a tab that is zoomed in or out shows the page, at the size it says. At 80% it was 56% larger than the page
   with a third of it blank, above 100% the right and bottom edges were missing, and in both a password's mask was drawn
   beside the password. Test: zoomed-tab.

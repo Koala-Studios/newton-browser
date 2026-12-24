@@ -3961,3 +3961,26 @@ Chrome on a loaded Mac (load 79 to 105).
   settled while it still counts.
 
 idle-frames fails all three of its tests on 0.8.3.
+
+## Answers that left a worker unsure, second look — 2026-12-24 (unreleased)
+
+From two days of real calls (2,510) and three weeks of Codex sessions (340 written calls):
+- 274 of 754 points hit something without a name (89 text and 88 number fields, 39 buttons), nearly all in embedded apps, and
+  149 receipts said that a frame had started loading, not what. After 47 of the first that returned nothing else, 36 next
+  calls were a picture. The hit now carries the nearest words, the step the frame's address without its query.
+- Three reads answered a bare "cancelled", each within eighteen seconds of a `navigate` that met a page asking whether to
+  leave. The page did not replace itself: the generation of its document started again at 1 afterwards, so the link to the
+  browser had broken, and taking the tab back stopped the old session under the read. Why the link broke there is not known.
+  Reproduced by breaking the link of a fixture browser during a read.
+- 26 answers gave a code without a word (timed_out, evidence_unavailable, connection_lost, adapter_unavailable and others),
+  as did seven of Codex's (session_closed, work_limit, evidence_unavailable, connection_lost); each now says what happened and what to call.
+- Codex named fields of an embedded app as sensitive zones; the picture was refused as unsupported_capability.
+
+Regressions: told-clicks, session-comes-back, frame-zones, guessed-shapes.
+
+## Workers wrote their own scripts for pictures — 2026-12-24 (unreleased)
+
+114 commands in two days left this tool for a browser script. All were read: about 23 only pictured pages and 11 did so among
+other things; the rest ran a project's own browser tests, clicked and dragged, or rendered art. Saved picture and sheet scripts
+were run hundreds of times more. `newton-browser shots` replaces the first kind. Not covered: PDF printing, frames of a video
+or animation, transparent backgrounds, Safari's engine, and pages that need a sign-in. Regression: page-pictures.
