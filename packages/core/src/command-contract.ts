@@ -151,8 +151,9 @@ export type EngineStepReceipt = Readonly<{
 /** What a pointer step met, for the agent to check it hit what it meant to. */
 export type EngineStepFacts = Readonly<{
   /** click_at and move: the element under the point, as an observation names it (untrusted page content). `ref` when
-   * the element already has one; `frame`, the embedded frame's origin, when the point is inside one. */
-  hit?: Readonly<{ role: string; name: string; ref?: string; frame?: string }>;
+   * the element already has one; `frame`, the embedded frame's origin, when the point is inside one; `near`, for an
+   * element without a name, the words in it or beside it. */
+  hit?: Readonly<{ role: string; name: string; near?: string; ref?: string; frame?: string }>;
   /** click_at and move: the control at the point had moved, resized or been rebuilt since the screenshot, and the point went with it. */
   followed?: true;
   /** A point on a clipped screenshot: the clip, in page CSS pixels. The point was in pixels of that clip's image. */
@@ -160,8 +161,8 @@ export type EngineStepFacts = Readonly<{
   /** A wait that was not met: what the page shows instead. `nearest` are its lines closest to what was waited for
    * (untrusted page content). */
   seen?: Readonly<{ url?: string; title?: string; nearest?: readonly string[]; text?: string }>;
-  /** click or click_at without waitFor started loading a document: the page's (with its url) or an embedded frame's
-   * (inFrame). What a read shows next may still be the page before it; wait for what should appear. */
+  /** click or click_at without waitFor started loading a document at url: the page's, or an embedded frame's (inFrame,
+   * its url without the query). What a read shows next may still be the page before it; wait for what should appear. */
   navigation?: Readonly<{ state: "started"; url?: string; inFrame?: true }>;
   /** set_files: the page was given the files, then replaced their field or emptied it, having taken or refused them. The
    * page says which; look before sending them again. */
