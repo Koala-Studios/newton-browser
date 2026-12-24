@@ -30,7 +30,8 @@ const PAGES = {
   "/ticker": `<title>Ticker</title><b></b><script>setInterval(()=>document.querySelector('b').textContent=String(Math.random()),40)</script>`,
 };
 
-async function withPage(run) {
+/** Runs each case in a tab and session of its own, side by side in one browser. */
+async function withPage(...cases) {
   const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });
   if (!browser) { test.skip("Chrome is unavailable"); return; }
   const root = temporaryRoot("page-waits");
@@ -43,21 +44,32 @@ async function withPage(run) {
     response.end(`<!doctype html>${PAGES[request.url] ?? ""}`);
   });
   await new Promise(resolve => fixture.listen(0, "127.0.0.1", resolve));
-  const executor = new PageExecutor(await ownedEngineConnection({ executablePath: browser.path, browserFamily: "chrome", profileStore: store, identityId: identity.id, ephemeralIdentity: true }));
+  const owned = await ownedEngineConnection({ executablePath: browser.path, browserFamily: "chrome", profileStore: store, identityId: identity.id, ephemeralIdentity: true });
   const origin = `http://127.0.0.1:${fixture.address().port}`;
+  const session = async (run, connection) => {
+    const executor = new PageExecutor(connection);
+    try {
+      await executor.start(`${origin}/still`, { timeoutMs: 15_000 });
+      const engine = new SessionEngine("page-waits", executor);
+      const act = async action => {
+        const from = performance.now();
+        const receipt = await engine.submit({ commandId: engine.nextCommandId, action, timeoutMs: 40_000, maxBytes: 8192, observe: "none" });
+        return { receipt, ms: performance.now() - from, step: receipt.steps[0] };
+      };
+      const open = async path => assert.equal((await act({ kind: "navigate", url: origin + path })).receipt.reason, "completed");
+      const evaluate = expression => executor.send(executor.directory.binding(executor.bindPage(), 1), "Runtime.evaluate", { expression, returnByValue: true });
+      await run({ act, open, evaluate, executor });
+    } finally { await executor.close().catch(() => undefined); }
+  };
   try {
-    await executor.start(`${origin}/still`, { timeoutMs: 15_000 });
-    const engine = new SessionEngine("page-waits", executor);
-    const act = async action => {
-      const from = performance.now();
-      const receipt = await engine.submit({ commandId: engine.nextCommandId, action, timeoutMs: 40_000, maxBytes: 8192, observe: "none" });
-      return { receipt, ms: performance.now() - from, step: receipt.steps[0] };
-    };
-    const open = async path => assert.equal((await act({ kind: "navigate", url: origin + path })).receipt.reason, "completed");
-    const evaluate = expression => executor.send(executor.directory.binding(executor.bindPage(), 1), "Runtime.evaluate", { expression, returnByValue: true });
-    await run({ act, open, evaluate, executor });
+    if (cases.length === 1) await session(cases[0], owned);
+    else {
+      const ended = await Promise.allSettled(cases.map(async run => session(run, { ...owned, ownsBrowser: false, borrowedTab: true, close: async () => {}, rootTargetId: (await owned.wire.send("Target.createTarget", { url: "about:blank" })).targetId })));
+      const failed = ended.filter(({ status }) => status === "rejected").map(({ reason }) => reason);
+      if (failed.length) throw failed.length === 1 ? failed[0] : new AggregateError(failed, failed.map(({ message }) => message).join("\n"));
+    }
   } finally {
-    await executor.close().catch(() => undefined);
+    await owned.close().catch(() => undefined);
     fixture.close(); fixture.closeAllConnections(); root.remove();
   }
 }
@@ -81,26 +93,26 @@ test("a wait ends once the page stands still, saying what it shows, and keepWait
 }));
 
 // Pauses of a set length were 17,441 of the 23,600 seconds actions took in one day, most of them on a page long done.
-test("a long pause ends once the page stands still and says so, and goes on while the page works", { timeout: 90_000 }, () => withPage(async ({ act, open, evaluate }) => {
+/** A wait of the given length that nothing may shorten. */
+const whole = (path, action) => async ({ act, open }) => {
+  await open(path);
+  const wait = await act(action);
+  assert.ok(wait.ms >= action.ms - 50, `${path} waited ${wait.ms} of ${action.ms} ms`);
+  assert.equal(wait.step.endedEarly, undefined, path);
+};
+test("a long pause ends once the page stands still and says so, and goes on while the page works", { timeout: 90_000 }, () => withPage(async ({ act, evaluate }) => {
   const early = await act({ kind: "wait_for", ms: 20_000 });
   assert.equal(early.receipt.reason, "completed", JSON.stringify(early.receipt));
   assert.ok(early.ms >= 4_900 && early.ms < 15_000, `ended after ${early.ms} ms`);
   assert.match(early.step.endedEarly, /^Waited [\d.]+ of 20 s: .*stood still.*keepWaiting: true/su);
   assert.match(JSON.stringify(compactResult(early.receipt)), /endedEarly/u, "the short answer keeps it");
-  // The page stood still before the next wait began, which says nothing about what was just set off.
+  // The page stood still before the next waits began, which says nothing about what was just set off.
+  const next = await act({ kind: "wait_for", ms: 5_500 });
+  assert.ok(next.ms >= 4_900, `ended after ${next.ms} ms`);
   await evaluate("void setTimeout(()=>document.body.append('Saved it'),1500)");
   assert.equal((await act({ kind: "wait_for", text: "Saved it" })).receipt.reason, "completed");
-  const whole = async (path, action) => {
-    await open(path);
-    const wait = await act(action);
-    assert.ok(wait.ms >= action.ms - 50, `${path} waited ${wait.ms} of ${action.ms} ms`);
-    assert.equal(wait.step.endedEarly, undefined, path);
-  };
-  await whole("/still", { kind: "wait_for", ms: 6_000, keepWaiting: true });
-  await whole("/steps", { kind: "wait_for", ms: 8_000 });
-  await whole("/turning", { kind: "wait_for", ms: 8_000 });
-  await whole("/slow", { kind: "wait_for", ms: 6_500 });
-}));
+}, whole("/still", { kind: "wait_for", ms: 6_000, keepWaiting: true }), whole("/steps", { kind: "wait_for", ms: 8_000 }),
+whole("/turning", { kind: "wait_for", ms: 8_000 }), whole("/slow", { kind: "wait_for", ms: 6_500 })));
 
 test("a pause before the caller leaves the page is whole: what it waits for is not on it", async () => {
   const seen = [];
@@ -131,20 +143,17 @@ test("a wait sees a change when it happens, wherever the page makes it", { timeo
   assert.equal((await act({ kind: "wait_for", text: "Inside now", timeoutMs: 20_000 })).receipt.reason, "completed", "a closed shadow root announces nothing, and is still seen");
 }));
 
-test("a page at work is not standing still", { timeout: 90_000, concurrency: 3 }, async t => {
+test("a page at work is not standing still", { timeout: 90_000 }, () => withPage(async ({ act, open }) => {
   // A dot that has pulsed since long before is decoration.
-  await t.test("/dot", () => withPage(async ({ act, open }) => {
-    await open("/dot");
-    const { step, ms } = await act({ kind: "wait_for", text: "Import done", timeoutMs: 30_000 });
-    assert.match(step.detail, /stood still/u, JSON.stringify(step));
-    assert.ok(ms < 20_000, `ended after ${ms} ms`);
-  }));
-  await Promise.all([["/slow", "Report total 42"], ["/spinner", "Import done"], ["/busy", "Import done"]].map(([path, text]) => t.test(path, () => withPage(async ({ act, open }) => {
-    await open(path);
-    const met = await act({ kind: "wait_for", text, timeoutMs: 30_000 });
-    assert.equal(met.receipt.reason, "completed", JSON.stringify(met.receipt));
-  }))));
-});
+  await open("/dot");
+  const { step, ms } = await act({ kind: "wait_for", text: "Import done", timeoutMs: 30_000 });
+  assert.match(step.detail, /stood still/u, JSON.stringify(step));
+  assert.ok(ms < 20_000, `ended after ${ms} ms`);
+}, ...[["/slow", "Report total 42"], ["/spinner", "Import done"], ["/busy", "Import done"]].map(([path, text]) => async ({ act, open }) => {
+  await open(path);
+  const met = await act({ kind: "wait_for", text, timeoutMs: 30_000 });
+  assert.equal(met.receipt.reason, "completed", `${path}: ${JSON.stringify(met.receipt)}`);
+})));
 
 // 97 of 121 settled waits in one day ran their whole eight seconds.
 test("a page with dozens of helper frames is settled once it stands still, and a frame that shows still counts", { timeout: 60_000 }, () => withPage(async ({ act, open, evaluate }) => {
