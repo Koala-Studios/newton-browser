@@ -236,15 +236,16 @@ export class SessionEngine {
     if (previous?.state === "finished" && previous.reason === "completed" && (previous.postcondition.state === "met" || previous.postcondition.state === "not_requested")) return;
     throw new EngineError("previous_failed");
   }
-  /** The step, its fixed wait made a whole one when what comes after it leaves the page: the caller then waits for something
-   * this page cannot show, such as a save to reach the site it opens next. */
+  /** The step, its fixed wait made a whole one when another step comes after it: that step runs without anyone seeing how
+   * the wait ended, and a control that was still due would then be missing. The last wait of a call may end early. */
   private wholeWait(actions: readonly EngineInputAction[], index: number): EngineInputAction {
     const action = actions[index]!, pause = (step: EngineInputAction) => "waitFor" in step && step.waitFor?.ms !== undefined ? step.waitFor : undefined;
     const waitFor = pause(action);
     if (!waitFor) return action;
     const queued = this.queue.flatMap(item => item.kind !== "command" ? [] : item.command.action.kind === "sequence" ? item.command.action.steps : [item.command.action]);
-    const next = [...actions.slice(index + 1), ...queued].find(step => step.kind !== "wait_for" || !pause(step));
-    return next && ["navigate", "reload", "back", "forward"].includes(next.kind) ? { ...action, waitFor: { ...waitFor, keepWaiting: true } } as EngineInputAction : action;
+    // A pause after a pause is one longer pause.
+    const acts = [...actions.slice(index + 1), ...queued].some(step => step.kind !== "wait_for" || !pause(step));
+    return acts ? { ...action, waitFor: { ...waitFor, keepWaiting: true } } as EngineInputAction : action;
   }
   private async run(item: QueueItem, context: CommandContext): Promise<void> {
     const steps: EngineStepReceipt[] = [];

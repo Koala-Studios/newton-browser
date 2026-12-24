@@ -114,15 +114,16 @@ test("a long pause ends once the page stands still and says so, and goes on whil
 }, whole("/still", { kind: "wait_for", ms: 6_000, keepWaiting: true }), whole("/steps", { kind: "wait_for", ms: 8_000 }),
 whole("/turning", { kind: "wait_for", ms: 8_000 }), whole("/slow", { kind: "wait_for", ms: 6_500 })));
 
-test("a pause before the caller leaves the page is whole: what it waits for is not on it", async () => {
+test("a pause before another step is whole: nobody saw that what the step needs was still due", async () => {
   const seen = [];
   const page = { pageId: "p", frameId: "p", documentGeneration: 1 };
   const engine = new SessionEngine("pauses", { bindPage: () => page, act: async (_context, _page, action) => { seen.push(action.waitFor?.keepWaiting === true); return { state: "met", kind: "condition" }; }, observe: async () => ({ state: "none" }), close: async () => {} });
   const wait = { kind: "wait_for", ms: 9_000 }, save = { kind: "click", target: { kind: "ref", ref: "e1" } }, go = { kind: "navigate", url: "https://example.com/" };
   const kept = async steps => { seen.length = 0; const { reason } = await engine.submit({ commandId: engine.nextCommandId, action: steps.length > 1 ? { kind: "sequence", steps } : steps[0], observe: "none" }); assert.equal(reason, "completed"); return seen.slice(); };
   assert.deepEqual(await kept([save, wait]), [false, false]);
-  assert.deepEqual(await kept([wait, save, go]), [false, false, false]);
-  assert.deepEqual(await kept([wait, { kind: "wait_for", text: "Saved" }, go]), [false, false, false]);
+  assert.deepEqual(await kept([wait, save]), [true, false], "the control it names may be due later");
+  assert.deepEqual(await kept([wait, { kind: "wait_for", text: "Saved" }]), [true, false]);
+  assert.deepEqual(await kept([wait, wait]), [false, false], "nothing acts after them");
   for (const leaving of [go, { kind: "reload" }, { kind: "back" }, { kind: "forward" }]) assert.deepEqual(await kept([save, wait, leaving]), [false, true, false], leaving.kind);
   assert.deepEqual(await kept([wait, wait, go]), [true, true, false], "a pause after a pause is one longer pause");
   assert.deepEqual(await kept([{ ...save, waitFor: { ms: 9_000 } }, go]), [true, false], "a click's own pause too");

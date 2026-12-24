@@ -47,8 +47,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   keeps every step. 1,567 real receipts are 52% shorter. An embedding host gets them whole, as before. Test:
   compact-results.
 - A pause of over five seconds ends once the page has stood still for five, and the step says how long of how much it
-  waited (`endedEarly`). It is whole when the page loads, fetches, turns a spinner or changes, when the next step leaves
-  the page, and with `keepWaiting: true`, which a pause now takes. Test: page-waits.
+  waited (`endedEarly`). It is whole when the page loads, fetches, turns a spinner or changes, when another step
+  follows it, and with `keepWaiting: true`, which a pause now takes. Test: page-waits.
 - The pause after a click that loads nothing ends once the page drew a frame, not after a fixed 60 ms. Test: own-pauses.
 - A picture is taken at once and checked, not after 300 ms without a frame changing, and its checks go out side by side.
   Tests: changing-frames, native-sensitive-regions.

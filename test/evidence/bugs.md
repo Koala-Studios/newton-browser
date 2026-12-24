@@ -4014,6 +4014,7 @@ the reads asked it to draw a frame first, or reported the navigation as pending 
 browser 10 s and "completed" on the old page (now 0.1 s and the dialog); in an owned one "pending" on every read. Every
 read now looks for a dialog before anything the renderer must answer. An answered dialog counted as open until its closed
 event came, a moment after the answer. leave-prompt fails on 0.8.3.
+
 ## The browser's own time and long pauses in a day of calls — 2026-12-24 (unreleased)
 
 From 2,510 real calls of one day. 2,890 of 3,107 waits were pauses of a set length, 17,450 s together; a replay by position
@@ -4033,4 +4034,14 @@ fixtures and public pages:
 - A settled wait gave up on a page of more than sixteen frames: 97 of 121 such waits in the day ended `still_changing`.
 - A key looked for the focus in every frame of the page, one message after another.
 
+Medians of six alternating runs, 0.8.3 against the fix, headless on a loaded Mac: a click that loads nothing 72 ms, now 32;
+with its picture 126, now 83; `click_at` 148, now 108; a key on a page of ten frames 18, now 6; the text of 1,500 parts
+936, now 17; an observe of 9,000 rows 1,133, now 449; settled with forty helper frames 8,002, now 654; a picture of a page
+replacing a frame every 250 ms 29,587, now 58; a pause of 8 s on a still page 8,001, now 6,066. A picture of a still page
+(50), a fill, a scroll and a stop take as long as before.
+
 page-waits, own-pauses, changing-frames, long-pages, focus-read and native-sensitive-regions each fail without their change.
+
+A review then found that ending such a pause early left the next step of the same call without a control that was still due:
+a 12 s pause ended at 6 s and the click on a button due at 9 s was `not_found`; 0.8.3 pressed it. Only the last pause of a
+call may end early now, where the caller sees it. page-waits fails without that.
