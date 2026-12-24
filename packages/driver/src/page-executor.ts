@@ -1,7 +1,7 @@
 import { pulseExpression, RequestTracker, type FramePulse } from "./page-pulse.ts";
 import { findExpression, keptExpression, keptShowsExpression, markExpression, type MarkedPoint } from "./capture-marks.ts";
 import { createHash } from "node:crypto";
-import { type EngineView, ENGINE_ERRORS, EngineError, detachedDetail, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
+import { type EngineView, ENGINE_ERRORS, EngineError, detachedDetail, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDragPath, type EnginePointer, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
 import { CommandContext } from "./command-context.ts";
 import type { EngineConnection, EngineWire } from "./connection.ts";
 import { PageDirectory, type NodeBinding } from "./page-directory.ts";
@@ -713,6 +713,8 @@ export class PageExecutor implements EngineExecutor {
     if (action.kind === "sign_in_fill") return this.signInFill(context, page, action, host);
     if (action.kind === "navigate") return this.navigate(context, page, action.url);
     if (action.kind === "click_at" || action.kind === "move") return this.clickAt(context, page, action);
+    if (action.kind === "close_page") return this.closePage(context, page);
+    if (action.kind === "drag" && "path" in action) return this.dragPath(context, page, action);
     if (action.kind === "back" || action.kind === "forward" || action.kind === "reload") return this.history(context, page, action.kind);
     if (action.kind === "scroll" && action.at) { const at = await this.capturePoint(context, page, action.at, undefined, false); if (at.clip) this.stepFacts = { clip: at.clip }; return this.wheelAt(context, page, await this.framePoint(context, this.directory.binding(page, 1), at.x, at.y), action.x, action.y); }
     if (action.kind === "scroll") return this.scroll(context, page, action.x, action.y, action.target);
@@ -744,7 +746,7 @@ export class PageExecutor implements EngineExecutor {
     if (!initial.focused && requiresEditable && action.kind !== "select") {
       await context.input(() => this.send(binding, "DOM.focus", { backendNodeId: binding.backendNodeId }));
     }
-    if (action.kind === "click" || action.kind === "hover") return this.click(context, binding, initial, action.waitFor, action.kind === "hover" ? undefined : { button: action.button ?? "left", count: action.clickCount ?? 1 });
+    if (action.kind === "click" || action.kind === "hover") return this.click(context, binding, initial, action.waitFor, action.kind === "hover" ? undefined : action);
     if (action.kind === "check" || action.kind === "uncheck") return this.setChecked(context, binding, initial, action.kind === "check");
     if (action.kind === "press") return this.press(context, binding, action.keys, action.text);
     if (action.kind === "select") return this.select(context, binding, initial, action.value);
@@ -850,7 +852,7 @@ export class PageExecutor implements EngineExecutor {
     try{
       await context.read(()=>this.send(binding,'Page.setInterceptFileChooserDialog',{enabled:true}));
       await this.preparePointerDocument(context,binding);
-      await this.click(context,binding,facts,undefined,{button:'left',count:1});
+      await this.click(context,binding,facts,undefined,{});
       // The page opens the chooser from the click's own handler; one bounded wait covers a handler that awaits first.
       if(!opened)await context.read(()=>new Promise<void>(resolve=>{wake=resolve;setTimeout(resolve,FILE_CHOOSER_MS);}));
     }finally{
@@ -922,11 +924,11 @@ export class PageExecutor implements EngineExecutor {
       await this.waitForCondition(context,context.deadline);
     }
   }
-  private async click(context: CommandContext, binding: NodeBinding, facts: Awaited<ReturnType<TargetResolver["inspect"]>>, waitFor?: EngineWaitFor, press?: { button: "left" | "right" | "middle"; count: number }): Promise<EnginePostcondition> {
+  private async click(context: CommandContext, binding: NodeBinding, facts: Awaited<ReturnType<TargetResolver["inspect"]>>, waitFor?: EngineWaitFor, press?: EnginePointer): Promise<EnginePostcondition> {
     const point = await this.pointAt(context, binding, facts, press);
     const starts = this.navigationStarts;
     if (press) {
-      await this.input!.click(binding, point.x, point.y, press.button, press.count, point.verify);
+      await this.input!.click(binding, point.x, point.y, press, point.verify);
       if (!waitFor) await this.noteNavigation(context, binding.pageId, starts);
     }
     if (waitFor) return this.waitFor(context, { pageId: binding.pageId, frameId: binding.frameId, documentGeneration: binding.documentGeneration }, waitFor);
@@ -934,7 +936,7 @@ export class PageExecutor implements EngineExecutor {
   }
   /** Moves the pointer onto the element and checks it is what the point hits. An element the page shifted meanwhile (late
    * content above it) is measured again before anything is pressed; one that stayed put and is covered is refused at once. */
-  private async pointAt(context: CommandContext, binding: NodeBinding, facts: TargetResolverFacts, press?: { count: number }): Promise<{ x: number; y: number; verify: () => Promise<void> }> {
+  private async pointAt(context: CommandContext, binding: NodeBinding, facts: TargetResolverFacts, press?: EnginePointer): Promise<{ x: number; y: number; verify: () => Promise<void> }> {
     for (let attempt = 1; ; attempt++) {
       try { return await this.pointOnce(context, binding, facts, press); }
       catch (error) {
@@ -947,8 +949,8 @@ export class PageExecutor implements EngineExecutor {
       }
     }
   }
-  private async pointOnce(context: CommandContext, binding: NodeBinding, facts: TargetResolverFacts, press?: { count: number }): Promise<{ x: number; y: number; verify: () => Promise<void> }> {
-    context.ensureInputCapacity(1 + (press ? press.count * 2 : 0) + (facts.pointerInView === false ? 1 : 0));
+  private async pointOnce(context: CommandContext, binding: NodeBinding, facts: TargetResolverFacts, press?: EnginePointer): Promise<{ x: number; y: number; verify: () => Promise<void> }> {
+    context.ensureInputCapacity(1 + (press ? (press.clickCount ?? 1) * 2 : 0) + (facts.pointerInView === false ? 1 : 0));
     if (facts.pointerInView === false) {
       await context.input(() => this.send(binding,"DOM.scrollIntoViewIfNeeded",{backendNodeId:binding.backendNodeId}));
       facts = await this.resolver.inspect(context,binding,{editable:false,pointer:true});
@@ -968,7 +970,7 @@ export class PageExecutor implements EngineExecutor {
   /** Clicks only a control not already in the wanted state, then reads the state back. */
   private async setChecked(context: CommandContext, binding: NodeBinding, facts: Awaited<ReturnType<TargetResolver["inspect"]>>, wanted: boolean): Promise<EnginePostcondition> {
     if (!facts.checkable) throw new EngineError("target_not_editable", undefined, "The element is not a checkbox, radio or switch; click it instead.");
-    if (facts.checked !== wanted) await this.click(context, binding, facts, undefined, { button: "left", count: 1 });
+    if (facts.checked !== wanted) await this.click(context, binding, facts, undefined, {});
     const until = Math.min(performance.now() + 1_000, context.deadline);
     for (;;) {
       const current = await this.resolver.inspect(context, binding, { editable: false, actionable: false });
@@ -2712,6 +2714,27 @@ export class PageExecutor implements EngineExecutor {
       await this.verifyHit(context, binding, box.x + box.width / 2, box.y + box.height / 2);
       points.push(await this.pointerPoint(context, binding));
     }
+    await this.dragAlong(context, source, points);
+    if (action.waitFor) return this.waitFor(context, page, action.waitFor);
+    return { state: "not_requested" };
+  }
+  private async dragPath(context: CommandContext, page: EnginePageStamp, action: EngineDragPath): Promise<EnginePostcondition> {
+    const points: { binding: NodeBinding; x: number; y: number }[] = [];
+    for (const [index, { x, y }] of action.path.entries()) {
+      // What is pressed must be as it was in the screenshot; the pointer only passes over the rest.
+      const at = await this.capturePoint(context, page, { captureId: action.captureId, x, y }, undefined, !index);
+      points.push(await this.framePoint(context, this.directory.binding(page, 1), at.x, at.y));
+    }
+    const { binding } = points[0]!, route = this.directory.route(binding);
+    if (points.some(point => this.directory.route(point.binding) !== route)) throw new EngineError("unsupported_structure", undefined, "The path leaves the embedded frame it starts in; keep all its points inside one frame.");
+    const hit = await this.pointHit(context, page, points[0]!);
+    if (hit) this.stepFacts = { hit };
+    await this.dragAlong(context, binding, points);
+    if (action.waitFor) return this.waitFor(context, page, action.waitFor);
+    return { state: "not_requested" };
+  }
+  private async dragAlong(context: CommandContext, source: NodeBinding, path: readonly { x: number; y: number }[]): Promise<void> {
+    const route = this.directory.route(source);
     let data: Record<string, unknown> | undefined;
     let wake: (() => void) | undefined;
     const unsubscribe = this.connection.wire.onEvent(event => {
@@ -2719,7 +2742,7 @@ export class PageExecutor implements EngineExecutor {
     });
     try {
       await context.read(() => this.send(source, "Input.setInterceptDrags", { enabled: true }));
-      await this.input!.drag(source, points[0]!, points[1]!, async () => {
+      await this.input!.drag(source, path, async () => {
         if (!data) await new Promise<void>(resolve => { wake = resolve; setTimeout(resolve, 250); });
         return data;
       });
@@ -2727,8 +2750,15 @@ export class PageExecutor implements EngineExecutor {
       unsubscribe();
       void this.send(source, "Input.setInterceptDrags", { enabled: false }).catch(() => undefined);
     }
-    if (action.waitFor) return this.waitFor(context, page, action.waitFor);
-    return { state: "not_requested" };
+  }
+  /** Closes a page the session's first one opened. Its last question (unsaved changes) shows as a dialog, and it stays. */
+  private async closePage(context: CommandContext, page: EnginePageStamp): Promise<EnginePostcondition> {
+    if (page.pageId === this.connection.rootTargetId) throw new EngineError("invalid_arguments", undefined, "This is the session's first page: browser.session.stop closes it. To close another, give its pageId from browser.pages.list as command.pageId.");
+    const gone = () => !this.directory.inventory().some(item => item.pageId === page.pageId);
+    await context.input(() => this.connection.wire.send("Target.closeTarget", { targetId: page.pageId }));
+    for (const until = performance.now() + 2_000; !gone() && performance.now() < until && ![...this.dialogs.values()].some(dialog => dialog.pageId === page.pageId);) await this.waitForCondition(context, Math.min(context.deadline, until), 100).catch(() => undefined);
+    context.checkpoint();
+    return { state: gone() ? "met" : "not_met", kind: "visible" };
   }
   private async clickAt(context: CommandContext, page: EnginePageStamp, action: EngineClickAt): Promise<EnginePostcondition> {
     // A move presses nothing: where the control it was on has changed, been covered or left, it goes to the point itself.
@@ -2757,7 +2787,7 @@ export class PageExecutor implements EngineExecutor {
         await move();
       }
     }
-    if (action.kind === "click_at") await this.input!.click(point.binding, point.x, point.y, "left", action.clickCount ?? 1, async () => {
+    if (action.kind === "click_at") await this.input!.click(point.binding, point.x, point.y, action, async () => {
       // A repeat lands only in the document that took the first click.
       if (this.directory.stamp(page.pageId).documentGeneration !== page.documentGeneration) throw new EngineError("target_moved");
     });

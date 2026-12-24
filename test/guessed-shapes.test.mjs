@@ -60,6 +60,14 @@ test('a key action presses its keys, and a duration is in seconds',()=>{
   for(const [given,key] of [['ctrl','Control'],['CMD','Meta'],['super','Meta'],['Page_Down','PageDown'],['BackSpace','Backspace'],['ESC','Escape'],['ARROWUP','ArrowUp'],['f5','F5'],['space','Space'],['A','A']])assert.equal(keyDescriptor(given).key,key,given);
 });
 
+test('held keys, the other buttons, drags along points and closing a tab run as other tools write them',()=>{
+  const path=[{x:1,y:2},{x:3,y:4}],drag={kind:'drag',captureId:'c3',path};
+  runs([[{action:'left_click',ref:'e12',text:'shift'},{...click,modifiers:['Shift']}],[{action:'left_click',ref:'e12',modifiers:'ctrl+shift'},{...click,modifiers:['Control','Shift']}],[{kind:'browser_click',target:'e12',modifiers:['Alt']},{...click,modifiers:['Alt']}],
+    [{type:'click',button:'right',x:10,y:20,keys:['CMD'],captureId:'c3'},{kind:'click_at',button:'right',modifiers:['Meta'],...at}],[{action:'right_click',coordinate:[10,20],captureId:'c3'},{kind:'click_at',button:'right',...at}],
+    [{action:'left_click_drag',start_coordinate:[1,2],coordinate:[3,4],captureId:'c3'},drag],[{type:'drag',path,captureId:'c3'},drag],[{type:'drag',path:[[1,2],[3,4]],captureId:'c3'},drag],[{kind:'browser_mouse_drag_xy',startX:1,startY:2,endX:3,endY:4,captureId:'c3'},drag],
+    [{kind:'close_tab'},{kind:'close_page'}]]);
+});
+
 // Refused five times on 2026-12-24, each time costing a turn.
 test('a pause takes keepWaiting, and never ends as timed out for its own length',()=>{
   runs([[{kind:'wait_for',ms:14000,keepWaiting:true},{kind:'wait_for',ms:14000}],[seq({kind:'reload'},{kind:'wait_for',ms:9000,keepWaiting:true}),seq({kind:'reload'},{kind:'wait_for',ms:9000})],[{kind:'wait_for',state:'settled',keepWaiting:true},{kind:'wait_for',state:'settled'}]]);
@@ -156,9 +164,9 @@ test('a guess with no single meaning is refused with the call to send',async()=>
     [{action:'left_click',coordinate:[10,20]},/captureId \(the latest is c9\): \{"kind":"click_at","captureId":"c9","x":10,"y":20\}/u],
     [{type:'scroll',x:10,y:20,scroll_x:0,scroll_y:500},/\{"kind":"scroll","x":0,"y":500,"at":\{"captureId":"c9","x":10,"y":20\}\}/u],
     [seq({kind:'reload'},{kind:'click',x:1,y:2}),/^Step 2: A point is read from a screenshot/u],
-    [{action:'left_click',ref:'e12',modifiers:'cmd'},/without modifiers/u],[{action:'left_click',ref:'e12',text:'shift'},/without text/u],
-    [{action:'left_click_drag',start_coordinate:[1,2],coordinate:[3,4]},/from one element to another/u],[{type:'drag',path:[{x:1,y:2}]},/from one element to another/u],
-    [{kind:'right_click',x:10,y:20,captureId:'c3'},/"button":"right"/u],[{kind:'browser_evaluate',function:'()=>1'},/No action runs page script/u],[{kind:'browser_tabs',action:'new'},/browser\.pages\.list/u],[{kind:'hold_key',text:'a',duration:1},/not held/u],
+    [{action:'left_click',ref:'e12',modifiers:'hyper'},/modifiers are keys held/u],[{action:'left_click',ref:'e12',text:'some words'},/modifiers are keys held/u],
+    [{action:'left_click_drag',start_coordinate:[1,2],coordinate:[3,4]},/needs that screenshot's captureId.*"path":\[\{"x":1,"y":2\},\{"x":3,"y":4\}\]/u],
+    [{kind:'browser_evaluate',function:'()=>1'},/No action runs page script/u],[{kind:'browser_tabs',action:'new'},/browser\.pages\.list/u],[{kind:'hold_key',text:'a',duration:1},/not held/u],
     [{kind:'click',element:'Save button'},/only describes/u],[{kind:'select',ref:'e12',values:['a','b']},/one option/u],[{kind:'navigate',url:'/cart'},/https:\/\/example\.com\/cart/u],
   ]){
     const {reached,answer}=await call('browser.act',command(action));

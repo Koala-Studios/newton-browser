@@ -76,6 +76,12 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
           if(typeof params.targetId!=='string'||!/^tab_[1-9][0-9]*$/.test(params.targetId))throw new Error('foreign_target');
           const owned=resolve(params.targetId);return {sessionId:`tab_${owned.tabId}`};
         }
+        if(method==='Target.closeTarget'){
+          const owned=resolve(typeof params.targetId==='string'?params.targetId:undefined);
+          await client.call('release',{token:owned,close:true});
+          receive({token:owned,event:{method:'Newton.pageClosed',params:{},sessionId:null}});
+          return {};
+        }
         const end=sessionId?routeEnds.get(sessionId)?.signal:undefined;
         if(end?.aborted)throw end.reason;
         const owned=resolve(sessionId),rootRoute=`tab_${owned.tabId}`;

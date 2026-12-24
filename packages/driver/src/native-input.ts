@@ -1,4 +1,4 @@
-import { EngineError } from '@newton-browser/core';
+import { EngineError, type EnginePointer } from '@newton-browser/core';
 import type { CommandContext } from './command-context.ts';
 import type { NodeBinding } from './page-directory.ts';
 import { keyDescriptor, normalizeKey } from './key-description.ts';
@@ -77,31 +77,34 @@ export class NativeInput {
       this.held.delete(`key:${descriptor.key}`);
     }
   }
-  async click(binding: NodeBinding, x: number, y: number, button: 'left' | 'right' | 'middle' = 'left', clickCount = 1, beforeRepeat?: () => Promise<void>): Promise<void> {
+  async click(binding: NodeBinding, x: number, y: number, { button = 'left', clickCount = 1, modifiers: keys = [] }: EnginePointer = {}, beforeRepeat?: () => Promise<void>): Promise<void> {
     if (!Number.isSafeInteger(clickCount) || clickCount < 1 || clickCount > 3 || !['left', 'right', 'middle'].includes(button)) throw new EngineError('invalid_arguments');
     this.context.ensureInputCapacity(2 * clickCount);
-    const route = this.transport.route(binding);
+    const route = this.transport.route(binding), mask = keys.reduce((sum, key) => sum | modifiers[key]!, 0);
     for (let count = 1; count <= clickCount; count++) {
       if (count > 1) await beforeRepeat?.();
       const id = `mouse:${button}`;
-      this.held.set(id, { route, method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: count } });
-      await this.context.input(() => this.transport.send(binding, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: button === 'left' ? 1 : button === 'right' ? 2 : 4, clickCount: count }));
+      this.held.set(id, { route, method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: count, modifiers: mask } });
+      await this.context.input(() => this.transport.send(binding, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: button === 'left' ? 1 : button === 'right' ? 2 : 4, clickCount: count, modifiers: mask }));
       const held = this.held.get(id)!;
       await this.context.input(() => this.transport.release(held.route, held.method, held.params));
       this.held.delete(id);
     }
   }
-  /** Press at `from`, move to `to` in steps and release there. When the browser intercepted a native
+  /** Press at the first point, move through the others in steps and release at the last. When the browser intercepted a native
    * HTML5 drag, `intercepted` returns its data and the drop is delivered at `to` before the release. */
-  async drag(binding: NodeBinding, from: { x: number; y: number }, to: { x: number; y: number }, intercepted: () => Promise<Params | undefined>): Promise<boolean> {
-    const steps = 8;
-    this.context.ensureInputCapacity(steps + 6);
+  async drag(binding: NodeBinding, path: readonly { x: number; y: number }[], intercepted: () => Promise<Params | undefined>): Promise<boolean> {
+    const from = path[0]!, to = path.at(-1)!, legs = path.length - 1, steps = Math.max(1, Math.ceil(8 / legs));
+    this.context.ensureInputCapacity(steps * legs + 6);
     const route = this.transport.route(binding);
     const move = (x: number, y: number, buttons: number) => this.context.input(() => this.transport.send(binding, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: buttons ? 'left' : 'none', buttons }));
     await move(from.x, from.y, 0);
     this.held.set('mouse:left', { route, method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1 } });
     await this.context.input(() => this.transport.send(binding, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1 }));
-    for (let step = 1; step <= steps; step++) await move(from.x + (to.x - from.x) * step / steps, from.y + (to.y - from.y) * step / steps, 1);
+    for (let leg = 1; leg <= legs; leg++) {
+      const start = path[leg - 1]!, end = path[leg]!;
+      for (let step = 1; step <= steps; step++) await move(start.x + (end.x - start.x) * step / steps, start.y + (end.y - start.y) * step / steps, 1);
+    }
     const data = await intercepted();
     if (data) for (const type of ['dragEnter', 'dragOver', 'drop']) await this.context.input(() => this.transport.send(binding, 'Input.dispatchDragEvent', { type, x: to.x, y: to.y, data, modifiers: 0 }));
     const held = this.held.get('mouse:left')!;

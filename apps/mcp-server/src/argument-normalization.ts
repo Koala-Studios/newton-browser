@@ -6,7 +6,7 @@ import { ENGINE_WAIT_STATES, receiptBytes } from "@newton-browser/core";
 import { camelFields, chord, CSS_TEXT, fullAddress, isObject, plainName, playwrightTarget, readFields, READS, translated } from "./guessed-shapes.ts";
 
 type Value = Record<string, unknown>;
-const ACTION_KINDS = new Set(["fill", "type", "clear", "edit", "click", "check", "uncheck", "hover", "drag", "click_at", "move", "select", "press", "scroll", "navigate", "back", "forward",
+const ACTION_KINDS = new Set(["fill", "type", "clear", "edit", "click", "check", "uncheck", "hover", "drag", "click_at", "move", "select", "press", "close_page", "scroll", "navigate", "back", "forward",
   "reload", "wait_for", "dialog_accept", "dialog_dismiss", "resize", "set_files", "sequence"]);
 const WAIT_STATES = new Set<string>(ENGINE_WAIT_STATES);
 const WAIT_FIELDS = ["target", "state", "url", "title", "text", "value", "timeoutMs", "ms", "keepWaiting"] as string[];
@@ -208,7 +208,7 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
     return;
   }
   pointClick(action, path, note);
-  if (typeof action.kind === "string" && TARGET_KINDS.has(action.kind) && action.target === undefined && action.at === undefined) flatTarget(action, path, note);
+  if (typeof action.kind === "string" && TARGET_KINDS.has(action.kind) && action.target === undefined && action.at === undefined && action.path === undefined) flatTarget(action, path, note);
   if (action.kind === "navigate" && action.url === undefined && typeof action.value === "string") { action.url = action.value; delete action.value; note(`${path}.value → ${path}.url`); }
   if (action.kind === "navigate") address(action, `${path}.url`, note);
   if (action.kind === "scroll") normalizeScroll(action, path, note);
@@ -340,9 +340,8 @@ function pointClick(action: Value, path: string, note: (text: string) => void): 
   const point = isObject(action.at) && action.target === undefined ? action.at : target && typeof target.x === "number" ? target
     : action.target === undefined && action.ref === undefined && action.selector === undefined && action.role === undefined && action.element === undefined ? action : undefined;
   if (!point || typeof point.x !== "number" || typeof point.y !== "number") return;
-  if (action.button !== undefined && action.button !== "left") return;
   const { captureId, x, y } = point, given = action.kind;
-  delete action.at; delete action.target; delete action.button;
+  delete action.at; delete action.target; if (action.button === "left" || given === "hover") delete action.button;
   Object.assign(action, { kind: given === "click" ? "click_at" : "move", ...(captureId === undefined ? {} : { captureId }), x, y });
   note(`${path} ${given} on a point → ${action.kind}`);
 }

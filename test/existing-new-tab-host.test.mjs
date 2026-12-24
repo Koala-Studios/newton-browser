@@ -62,3 +62,17 @@ test('with several browsers connected, or none, the start says which and opens n
     await assert.rejects(host.start({mode:'existing',url:'https://example.test/'}),error=>error.code==='invalid_arguments'&&/browser\.existing\.discover/u.test(error.detail));
   }finally{await host.close();temp.remove();}
 });
+
+test("closing one page of a session in the person's browser closes that tab and leaves the others", async () => {
+  const { existingPageConnection } = await import("../apps/mcp-server/src/existing-page-family.ts");
+  let receive; const calls = [], events = [];
+  const client = { hello: { capabilities: [] }, signal: new AbortController().signal, close() {}, onEvent(listener) { receive = listener; return () => {}; }, async call(method, args) { calls.push([method, args]); return {}; } };
+  const root = { tabId: 7, epoch: "epoch", generation: 1 }, child = { tabId: 8, epoch: "epoch", generation: 2 };
+  const { wire } = existingPageConnection(client, root, []);
+  wire.onEvent(event => { events.push([event.method, event.params.targetId]); });
+  receive({ type: "event", token: root, event: { method: "Newton.pageCreated", params: { token: child }, sessionId: null } });
+  await wire.send("Target.closeTarget", { targetId: "tab_8" });
+  assert.deepEqual(calls, [["release", { token: child, close: true }]]);
+  assert.deepEqual(events.at(-1), ["Target.targetDestroyed", "tab_8"]);
+  await assert.rejects(wire.send("Target.closeTarget", { targetId: "tab_8" }), /foreign_target/u);
+});

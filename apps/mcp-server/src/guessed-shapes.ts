@@ -14,7 +14,7 @@ export const plainName = (name: string): string => name.replace(/^mcp__.+?__/u, 
 /** Field names this contract or a shape below takes, for the same name written with underscores. */
 const CAMEL = new Set(["sessionId", "commandId", "pageId", "timeoutMs", "maxBytes", "afterPrevious", "waitFor", "keepWaiting", "captureId", "clickCount", "snapshotId", "dialogId", "promptText", "previousSnapshotId",
   "recordShape", "fullPage", "sensitiveZones", "urlPattern", "failedOnly", "requestId", "watchId", "endAfterMs", "connectionId", "instanceId", "sourceId",
-  "scrollX", "scrollY", "scrollDirection", "scrollAmount", "deltaX", "deltaY", "textGone", "actionSummary", "refId", "maxChars", "onlyErrors", "filePath", "doubleClick", "startRef", "endRef"]);
+  "scrollX", "scrollY", "scrollDirection", "scrollAmount", "deltaX", "deltaY", "textGone", "actionSummary", "refId", "maxChars", "onlyErrors", "filePath", "doubleClick", "startRef", "endRef", "startCoordinate", "endCoordinate", "startX", "startY", "endX", "endY"]);
 export function camelFields(value: Value, path: string, note: Note): void {
   for (const key of Object.keys(value)) {
     if (!key.includes("_")) continue;
@@ -61,6 +61,20 @@ function formValue(field: Value): Value {
 }
 
 const POINTED = /^(?:(?:left_|right_|middle_|double_|triple_)?click(?:_at|_xy)?|mouse_click_xy|mouse_move(?:_xy)?|move|hover|scroll|mouse_wheel|scroll_by)$/u;
+const HELD: Readonly<Record<string, string>> = { alt: "Alt", option: "Alt", opt: "Alt", control: "Control", ctrl: "Control", meta: "Meta", cmd: "Meta", command: "Meta", super: "Meta", win: "Meta", windows: "Meta", shift: "Shift", controlormeta: process.platform === "darwin" ? "Meta" : "Control" };
+/** Keys held during a click, by the names other tools give them; undefined when one is no modifier. */
+function heldKeys(value: unknown): string[] | undefined {
+  const parts = (Array.isArray(value) ? value : [value]).flatMap(part => typeof part === "string" ? part.split(/[+\s,]+/u) : [""]).map(part => HELD[part.toLowerCase()]);
+  return parts.length && parts.every(part => part !== undefined) ? [...new Set(parts as string[])] : undefined;
+}
+/** A drag between points of a screenshot: a path, or a start and an end, each a pair or two numbers. */
+function dragPath(step: Value): { x: number; y: number }[] | undefined {
+  const point = (value: unknown, x?: unknown, y?: unknown) => isPoint(value) ? { x: value[0], y: value[1] } : isObject(value) && numbered(value) ? { x: value.x as number, y: value.y as number } : typeof x === "number" && typeof y === "number" ? { x, y } : undefined;
+  const points = Array.isArray(step.path) ? step.path.map(item => point(item))
+    : [point(step.startCoordinate ?? step.start ?? step.from, step.startX, step.startY), point(step.coordinate ?? step.endCoordinate ?? step.end ?? step.to, step.endX ?? step.x, step.endY ?? step.y)];
+  return points.length > 1 && points.every(item => item !== undefined) ? points as { x: number; y: number }[] : undefined;
+}
+
 /** One step in another tool's shape as this contract's step or steps; the caller still makes each exact. `picture` is the
  * latest screenshot of the view, which is the one those tools' points are on. */
 export function translated(given: Value, path: string, note: Note, picture?: string): Value[] {
@@ -76,6 +90,18 @@ export function translated(given: Value, path: string, note: Note, picture?: str
   if (isObject(step.target) && step.target.kind === undefined && typeof step.target.type === "string") {
     const { type, ...target } = step.target;
     if (type === "ref" || type === "selector" || type === "coordinate") { step.target = target; note(`${path}.target.type dropped: its fields say it`); }
+  }
+  if (/drag/u.test(kind)) {
+    const points = dragPath(step), captureId = step.captureId ?? picture;
+    if (points && captureId !== undefined) {
+      note(`${path}: a drag along points → captureId and path`);
+      return [{ kind: "drag", captureId, path: points, ...(step.waitFor === undefined ? {} : { waitFor: step.waitFor }) }];
+    }
+  }
+  if (/^(?:close_tab|close_page|tab_close|tabs_close)$/u.test(kind) && step.kind !== "close_page") { note(`${path}.kind "${step.kind}" → "close_page"`); step.kind = "close_page"; }
+  if (/click/u.test(kind)) for (const key of ["modifiers", "text", "keys", "keypress"]) {
+    const held = step[key] === undefined || key !== "modifiers" && step.modifiers !== undefined ? undefined : heldKeys(step[key]);
+    if (held && (key !== "modifiers" || JSON.stringify(held) !== JSON.stringify(step[key]))) { note(`${path}.${key} → ${path}.modifiers`); delete step[key]; step.modifiers = held; }
   }
   if (isPoint(step.coordinate) && step.x === undefined && step.y === undefined) { [step.x, step.y] = step.coordinate; delete step.coordinate; note(`${path}.coordinate → ${path}.x and y`); }
   const place = isObject(step.target) ? step.target : step;
@@ -197,20 +223,19 @@ export function correctedCall(tool: unknown, args: unknown, lastCapture?: string
 function correctedStep(step: Value, lastCapture: string | undefined): string | undefined {
   const kind = typeof step.kind === "string" ? plainName(step.kind) : "";
   const point = isObject(step.target) && numbered(step.target) ? step.target : step;
-  const drags = /drag/u.test(kind);
-  if (drags && (step.path !== undefined || step.startCoordinate !== undefined || step.start_coordinate !== undefined || step.startX !== undefined || numbered(step)))
-    return `A drag goes from one element to another, not between points: ${json({ kind: "drag", target: { kind: "ref", ref: "e1" }, to: { kind: "ref", ref: "e2" } })}, with refs from browser.observe.`;
-  if (/^(?:evaluate|javascript|javascript_tool|javascript_exec|run_code|run_code_unsafe|execute_script|eval)$/u.test(kind)) return "No action runs page script. Read the page with browser.observe, browser.document.read, browser.console or browser.network, and act on it with click, fill and the other kinds.";
-  if (/^(?:hold_key|key_down|key_up|left_mouse_down|left_mouse_up|mouse_down|mouse_up)$/u.test(kind)) return "Keys and buttons are not held between steps: use press with a chord, or drag from element to element.";
-  if (/^(?:tabs|new_tab|open_tab|tabs_create|switch_tab|close_tab|list_tabs)$/u.test(kind)) return "browser.pages.list shows this session's pages, and command.pageId acts on one of them. For another address side by side, start another session with browser.session.start.";
-  if (Object.hasOwn(READS, kind)) return `A read is a call of its own, ${READS[kind]}; for a picture after the last step, give the command observe: "screenshot".`;
-  if (kind === "click" || kind === "click_at" || kind === "hover" || kind === "move" || kind === "scroll") {
-    const held = ["modifiers", "text", "keys", "keypress"].find(key => step[key] !== undefined);
-    if (held) return `No keys are held during a ${kind}: send it without ${held}.`;
+  if (/drag/u.test(kind)) {
+    const path = dragPath(step);
+    if (path && step.captureId === undefined) return `The points of a drag are read from a screenshot, so it needs that screenshot's captureId: ${json({ kind: "drag", captureId: lastCapture ?? "<captureId>", path })}.`;
   }
+  if (/^(?:evaluate|javascript|javascript_tool|javascript_exec|run_code|run_code_unsafe|execute_script|eval)$/u.test(kind)) return "No action runs page script. Read the page with browser.observe, browser.document.read, browser.console or browser.network, and act on it with click, fill and the other kinds.";
+  if (/^(?:hold_key|key_down|key_up|left_mouse_down|left_mouse_up|mouse_down|mouse_up)$/u.test(kind)) return "Keys and buttons are not held between steps: press takes a chord, click takes modifiers, and drag takes two elements or a path of points.";
+  if (/^(?:tabs|new_tab|open_tab|tabs_create|switch_tab|list_tabs)$/u.test(kind)) return "browser.pages.list shows this session's pages, and command.pageId acts on one of them. For another address side by side, start another session with browser.session.start.";
+  if (Object.hasOwn(READS, kind)) return `A read is a call of its own, ${READS[kind]}; for a picture after the last step, give the command observe: "screenshot".`;
+  const held = ["modifiers", "text", "keys", "keypress"].find(key => step[key] !== undefined);
+  if (held && (kind === "click" || kind === "click_at")) return `modifiers are keys held during the click, from "Alt", "Control", "Meta" and "Shift"; ${held} here names something else.`;
+  if (held && (kind === "hover" || kind === "move" || kind === "scroll")) return `No keys are held during a ${kind}: send it without ${held}.`;
   if (numbered(point) && ["click", "click_at", "hover", "move", "scroll", "mouse_click_xy"].includes(kind)) {
     const captureId = step.captureId ?? point.captureId, at = { captureId: captureId ?? lastCapture ?? "<captureId>", x: point.x, y: point.y };
-    if (kind !== "scroll" && step.button !== undefined && step.button !== "left") return `A point takes the left button only. For the ${String(step.button)} button name the element: ${json({ kind: "click", target: { kind: "ref", ref: "e1" }, button: step.button === "wheel" ? "middle" : step.button })}.`;
     if (captureId === undefined && step.ref === undefined && (!isObject(step.target) || point === step.target)) {
       const given = kind === "scroll" ? { x: step.deltaX ?? 0, y: step.deltaY ?? (step.direction === "up" ? -600 : 600), at } : at;
       return `A point is read from a screenshot, so it needs that screenshot's captureId${lastCapture ? ` (the latest is ${lastCapture})` : ""}: ${json({ kind: kind === "scroll" ? "scroll" : kind === "hover" || kind === "move" ? "move" : "click_at", ...given })}.`;

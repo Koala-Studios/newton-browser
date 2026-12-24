@@ -125,12 +125,16 @@ export function openProfileStore(storeRoot: string): ProfileStore {
   const parent = canonicalDirectory(path.dirname(requested), "profile_store_invalid");
   const absolute = path.join(parent, path.basename(requested));
   if (!fs.existsSync(absolute)) {
+    // Appears whole or not at all: servers started together on a new computer each see no store, and one makes it.
+    const stage = `${absolute}.${nonce().slice(0, 16)}`;
     try {
-      fs.mkdirSync(absolute, { mode: 0o700 });
+      fs.mkdirSync(stage, { mode: 0o700 });
+      writeMarker(stage, { version: 1, type: "store", nonce: nonce(), storeNonce: "", ...directoryIdentity(stage) });
+      fs.renameSync(stage, absolute);
     } catch {
-      fail("profile_store_create_failed");
+      fs.rmSync(stage, { recursive: true, force: true });
+      if (!fs.existsSync(absolute)) fail("profile_store_create_failed");
     }
-    writeMarker(absolute, { version: 1, type: "store", nonce: nonce(), storeNonce: "", ...directoryIdentity(absolute) });
   }
   assertPlainDirectory(absolute, "profile_store_invalid");
   try {

@@ -12,8 +12,8 @@ test('factored command schema keeps enclosing target and waitFor constraints wit
   assert.ok(sequence);
   assert.deepEqual(Object.keys(action.properties).sort(), ['target', 'waitFor']);
   assert.deepEqual(Object.keys(sequence.properties.steps.items.properties).sort(), ['target', 'waitFor']);
-  assert.equal(action.oneOf.length, 20);
-  assert.equal(sequence.properties.steps.items.oneOf.length, 19);
+  assert.equal(action.oneOf.length, 22);
+  assert.equal(sequence.properties.steps.items.oneOf.length, 21);
 
   for (const branch of [...action.oneOf.filter(branch => branch !== sequence), ...sequence.properties.steps.items.oneOf]) {
     assert.equal(branch.additionalProperties, false);
@@ -33,15 +33,15 @@ test('factored command schema reconstructs the expanded target and waitFor branc
   assert.equal(action.properties, undefined);
   assert.equal(sequence.properties.steps.items.properties, undefined);
   assert.equal(countEmptyPlaceholders(expanded), 0);
-  // 24 action targets plus the target inside each of the 10 waitFor copies.
-  assert.equal(countPropertySchema(expanded, 'target'), 34);
-  // click, hover, drag and click_at take waitFor, as actions and as sequence steps; wait_for carries its condition itself.
-  assert.equal(countPropertySchema(expanded, 'waitFor'), 8);
+  // 24 action targets plus the target inside each of the 12 waitFor copies.
+  assert.equal(countPropertySchema(expanded, 'target'), 36);
+  // click, hover, both drags and click_at take waitFor, as actions and as sequence steps; wait_for carries its condition itself.
+  assert.equal(countPropertySchema(expanded, 'waitFor'), 10);
 
   const primitiveKinds = action.oneOf.filter(branch => branch !== sequence).map(branch => branch.properties.kind.const ?? branch.properties.kind.enum);
   assert.deepEqual(primitiveKinds, [
-    'fill', 'type', 'clear', 'edit', 'click', ['check', 'uncheck'], 'hover', 'drag', ['click_at', 'move'], 'select', 'press', 'scroll',
-    'navigate', ['back', 'forward', 'reload'], 'wait_for', 'dialog_accept', 'dialog_dismiss', 'resize', 'set_files',
+    'fill', 'type', 'clear', 'edit', 'click', ['check', 'uncheck'], 'hover', 'drag', 'drag', ['click_at', 'move'], 'select', 'press', 'scroll',
+    'navigate', ['back', 'forward', 'reload'], 'wait_for', 'dialog_accept', 'dialog_dismiss', 'resize', 'set_files', 'close_page',
   ]);
   assert.equal(sequence.properties.steps.items.oneOf.every(branch => branch.additionalProperties === false), true);
 });
@@ -63,9 +63,17 @@ test('valid and adversarial command corpus agrees with the strict runtime contra
     {commandId: 22, action: {kind: 'click', target: refTarget, waitFor: {ms: 500}}},
     {commandId: 23, action: {kind: 'click_at', captureId: 'c1', x: 1, y: 2, clickCount: 2}},
     {commandId: 24, action: {kind: 'scroll', target: refTarget}},
+    {commandId: 26, action: {kind: 'click', target: refTarget, button: 'right', modifiers: ['Shift', 'Meta']}},
+    {commandId: 27, action: {kind: 'click_at', captureId: 'c1', x: 1, y: 2, button: 'middle', modifiers: ['Alt']}},
+    {commandId: 28, action: {kind: 'drag', captureId: 'c1', path: [{x: 1, y: 2}, {x: 3, y: 4}]}},
+    {commandId: 29, action: {kind: 'close_page'}},
     {commandId: 25, action: {kind: 'click', target: {kind: 'semantic', role: 'control', name: '', exact: false}}},
   ];
   const invalid = [
+    {commandId: 30, action: {kind: 'click', target: refTarget, modifiers: ['Hyper']}},
+    {commandId: 31, action: {kind: 'drag', captureId: 'c1', path: [{x: 1, y: 2}]}},
+    {commandId: 32, action: {kind: 'drag', captureId: 'c1', path: [{x: 1, y: 2}, {x: 3, y: 4}], target: refTarget}},
+    {commandId: 33, action: {kind: 'close_page', pageId: 'p'}},
     {commandId: 5, action: {kind: 'fill', target: {kind: 'ref', ref: 'e1', selector: '#mixed'}, value: 'x'}},
     {commandId: 6, action: {kind: 'wait_for', timeoutMs: 100}},
     {commandId: 26, action: {kind: 'wait_for', ms: 500, text: 'Saved'}},

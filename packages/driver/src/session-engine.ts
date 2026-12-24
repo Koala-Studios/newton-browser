@@ -286,15 +286,17 @@ export class SessionEngine {
       // A point the page no longer has needs a new picture before anything else can be done, so the refusal brings one.
       const failed = failure === "stale_target" ? actions[steps.length - 1] : undefined;
       const pointLost = failed?.kind === "click_at" || failed?.kind === "move";
+      // After its page closed, the session is on another.
+      const here = !failure && actions.at(-1)?.kind === "close_page" ? undefined : item.page.pageId;
       if (!context.cancellation && (item.command.observe === "screenshot" || (item.picture || pointLost) && this.executor.screenshotAfterAction) && failure !== "previous_failed") {
         try {
           if (!this.executor.screenshotAfterAction) throw new EngineError("unsupported_capability");
-          observation = await this.executor.screenshotAfterAction(context, this.executor.bindPage(item.page.pageId), item.command.view);
+          observation = await this.executor.screenshotAfterAction(context, this.executor.bindPage(here), item.command.view);
         } catch (error) { observation = { state: "unavailable", errorCode: engineErrorCode(error), ...(error instanceof EngineError && error.detail ? { detail: error.detail } : {}) }; }
       }
       else if (!context.cancellation && (item.command.observe === "local" || item.command.observe === "document") && failure !== "previous_failed") {
         try {
-          const page = this.executor.bindPage(item.page.pageId);
+          const page = this.executor.bindPage(here);
           // Bound the final receipt envelope, not an unrelated fixed node allowance.
           // Longest terminal variants reserve room if the optional read times out.
           const budget = receiptObservationBudget(item.command.maxBytes,{sessionId:this.sessionId,commandId:item.command.commandId,state:"finished",reason:"timed_out",dispatch:"acknowledged",postcondition:{state:"unknown",kind:"navigation"},nextCommandId:Number.MAX_SAFE_INTEGER,page:item.page,steps,errorCode:"unsupported_capability",detail:failureDetail??LONGEST_LATE_DETAIL,stoppedAt:steps.length});

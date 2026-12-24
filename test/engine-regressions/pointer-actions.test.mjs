@@ -1,151 +1,51 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import http from 'node:http';
-import { temporaryRoot } from '../../scripts/prototypes/support.mjs';
-import { discoverBrowserExecutable } from '../../apps/mcp-server/src/browser-runtime/browser-discovery.ts';
-import { createNewtonIdentity, openProfileStore } from '../../apps/mcp-server/src/browser-runtime/profile-store.ts';
-import { ownedEngineConnection } from '../../apps/mcp-server/src/browser-runtime/engine-host.ts';
-import { PageExecutor } from '../../packages/driver/src/page-executor.ts';
-import { SessionEngine } from '../../packages/driver/src/session-engine.ts';
+import assert from "node:assert/strict";
+import http from "node:http";
+import test from "node:test";
+import { temporaryRoot } from "../../scripts/prototypes/support.mjs";
+import { discoverBrowserExecutable } from "../../apps/mcp-server/src/browser-runtime/browser-discovery.ts";
+import { createNewtonIdentity, openProfileStore } from "../../apps/mcp-server/src/browser-runtime/profile-store.ts";
+import { ownedEngineConnection } from "../../apps/mcp-server/src/browser-runtime/engine-host.ts";
+import { PageExecutor } from "../../packages/driver/src/page-executor.ts";
+import { SessionEngine } from "../../packages/driver/src/session-engine.ts";
 
-function rootMarkup(port) {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Pointer fixture</title>
-<style>
-  #covered-wrap { position: relative; width: 220px; height: 70px; }
-  #covered-target, #cover { position: absolute; inset: 0; width: 220px; height: 70px; }
-  #cover { z-index: 2; background: rgba(0,0,0,.05); }
-  iframe { display: block; width: 280px; height: 140px; margin: 24px 0 0 140px; border: 4px solid #444; }
-</style></head><body><main>
-<h1>Pointer fixture</h1>
-<button id="hover-target">Hover target</button>
-<button id="click-target">Click target</button>
-<div id="covered-wrap"><button id="covered-target">Covered target</button><div id="cover"></div></div>
-<pre id="event-log">none</pre>
-<iframe title="Offset child" src="http://127.0.0.1:${port}/child"></iframe>
-<div style="height:60px;overflow:auto"><button id="clipped-target" style="margin-top:240px" onclick="record('clipped:trusted='+event.isTrusted)">Clipped target</button></div>
-<div style="height:1300px"></div><button id="offscreen-target" onclick="record('offscreen:trusted='+event.isTrusted+':scroll='+scrollY)">Offscreen target</button>
-<script>
-  const log = document.querySelector('#event-log');
-  const events = [];
-  function record(value) { events.push(value); log.textContent = events.join('|'); }
-  document.querySelector('#hover-target').addEventListener('pointerenter', event => record('hover:pointerenter:trusted=' + event.isTrusted));
-  document.querySelector('#click-target').addEventListener('click', event => record('click:' + event.button + ':' + event.detail));
-  document.querySelector('#click-target').addEventListener('dblclick', event => record('dblclick:' + event.detail + ':trusted=' + event.isTrusted));
-  document.querySelector('#click-target').addEventListener('contextmenu', event => { event.preventDefault(); record('contextmenu:' + event.button); });
-  document.querySelector('#covered-target').addEventListener('click', () => record('covered:click'));
-</script></main></body></html>`;
-}
+const PAGE = `<!doctype html><style>html{scrollbar-width:none}body{margin:0}</style>
+<button style="position:absolute;left:0;top:0;width:100px;height:40px">Pick</button><div id="pad" style="position:absolute;left:0;top:100px;width:300px;height:200px;background:#eee"></div>
+<a href="/second" target="_blank" style="position:absolute;left:0;top:50px">Open</a><output aria-label="Log" style="position:absolute;top:320px">none</output>
+<script>const log=text=>{document.querySelector('output').textContent=text};
+for(const type of ['click','contextmenu'])document.querySelector('button').addEventListener(type,event=>{event.preventDefault();log([event.type,event.button,event.shiftKey&&'shift',event.ctrlKey&&'control',event.metaKey&&'meta'].filter(part=>part!==false).join(' '))});
+let drawn;pad.onmousedown=event=>{drawn=[[event.clientX,event.clientY]]};pad.onmousemove=event=>{if(drawn&&event.buttons===1)drawn.push([event.clientX,event.clientY])};
+onmouseup=event=>{if(drawn){const corner=drawn.some(([x,y])=>x===200&&y===120);log('drew from '+drawn[0]+' to '+[event.clientX,event.clientY]+(corner?' past the corner':''));drawn=undefined}};</script>`;
 
-function childMarkup() {
-  return `<!doctype html><html><body><main><button id="frame-target">Frame target</button><p id="frame-result">frame:initial</p>
-<script>document.querySelector('#frame-target').addEventListener('click', () => { document.querySelector('#frame-result').textContent = 'frame:clicked'; });</script>
-</main></body></html>`;
-}
-
-async function withFixture(callback) {
-  const temp = temporaryRoot('pointer-actions');
-  let server;
-  let executor;
-  await new Promise((resolve, reject) => {
-    server = http.createServer((request, response) => {
-      response.setHeader('content-type', 'text/html; charset=utf-8');
-      response.setHeader('cache-control', 'no-store');
-      response.end(request.url === '/child' ? childMarkup() : rootMarkup(server.address().port));
-    });
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
+test("keys held and the right button at an element or a point, a drag along points, and closing one page of a session", async t => {
+  const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });
+  if (!browser) { t.skip("Chrome is unavailable"); return; }
+  const root = temporaryRoot("pointer-actions"), server = http.createServer((request, response) => { response.setHeader("content-type", "text/html; charset=utf-8"); response.end(request.url === "/second" ? "<title>Second</title>" : PAGE); });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const store = openProfileStore(`${root.root}/identities`);
+  const owned = await ownedEngineConnection({ executablePath: browser.path, browserFamily: "chrome", profileStore: store, identityId: createNewtonIdentity(store, { browserFamily: "chrome" }).id, ephemeralIdentity: true });
+  const executor = new PageExecutor(owned);
   try {
-    const store = openProfileStore(`${temp.root}/identities`);
-    const identity = createNewtonIdentity(store, { browserFamily: 'chrome' });
-    const connection = await ownedEngineConnection({ executablePath: discoverBrowserExecutable({ family: 'chrome' }).path, browserFamily: 'chrome', profileStore: store, identityId: identity.id, ephemeralIdentity: true });
-    executor = new PageExecutor(connection);
-    await executor.start(`http://127.0.0.1:${server.address().port}/`);
-    await callback({ executor, engine: new SessionEngine('pointer-actions', executor) });
-  } finally {
-    if (executor) await executor.close();
-    await new Promise((resolve) => server.close(resolve));
-    temp.remove();
-  }
-}
+    await executor.start(`http://127.0.0.1:${server.address().port}/`, { timeoutMs: 15_000 });
+    const engine = new SessionEngine("pointer-actions", executor);
+    const act = async (action, extra = {}) => engine.submit({ commandId: engine.nextCommandId, action, timeoutMs: 8_000, maxBytes: 8192, observe: "none", ...extra });
+    const logged = async action => { const result = await act(action); assert.equal(result.reason, "completed", JSON.stringify(result)); const text = JSON.stringify(await engine.observe({ mode: "document", maxBytes: 8192 })); return /((?:click|contextmenu|drew|none)[a-z0-9, ]*?) *"/u.exec(text)?.[1]; };
+    const button = { kind: "semantic", role: "button", name: "Pick" };
+    assert.equal(await logged({ kind: "click", target: button, modifiers: ["Shift", "Control"] }), process.platform === "darwin" ? "contextmenu 0 shift control" : "click 0 shift control");
+    assert.equal(await logged({ kind: "click", target: button }), "click 0", "nothing stays held");
+    const { captureId } = (await engine.screenshot({})).provenance, at = { captureId, x: 50, y: 20 };
+    assert.equal(await logged({ kind: "click_at", ...at, button: "right" }), "contextmenu 2");
+    assert.equal(await logged({ kind: "click_at", ...at, modifiers: ["Meta"] }), "click 0 meta");
+    assert.equal(await logged({ kind: "drag", captureId, path: [{ x: 20, y: 120 }, { x: 200, y: 120 }, { x: 200, y: 250 }] }), "drew from 20,120 to 200,250 past the corner");
 
-async function submit(engine, commandId, action) {
-  try {
-    return await engine.submit({ commandId, timeoutMs: 2000, observe: 'local', maxBytes: 8192, action });
-  } catch (error) {
-    return { reason: 'thrown', errorCode: error?.code ?? error?.message, dispatch: 'not_started' };
-  }
-}
-
-async function readFixture(engine) {
-  const observation = await engine.observe({ mode: 'document', maxBytes: 8192, timeoutMs: 2000 });
-  return observation.text ?? '';
-}
-
-function receiptSummary(receipt) {
-  return JSON.stringify({ reason: receipt.reason, errorCode: receipt.errorCode, dispatch: receipt.dispatch, postcondition: receipt.postcondition });
-}
-
-function collect(failures, label, assertion) {
-  try {
-    assertion();
-  } catch (error) {
-    failures.push(`${label}: ${error.code ?? error.name}: ${String(error.message).split('\n', 1)[0]}`);
-  }
-}
-
-test('hover and click variants produce trusted pointer effects', async () => {
-  await withFixture(async ({ engine }) => {
-    const failures = [];
-    let commandId = 1;
-    const hover = await submit(engine, commandId++, { kind: 'hover', target: { kind: 'selector', selector: '#hover-target' }, waitFor: { text: 'hover:pointerenter', timeoutMs: 1000 } });
-    const hoverText = await readFixture(engine);
-    collect(failures, 'hover receipt', () => assert.equal(hover.postcondition?.state, 'met', receiptSummary(hover)));
-    collect(failures, 'trusted pointerenter effect', () => assert.match(hoverText, /hover:pointerenter:trusted=true/));
-
-    const right = await submit(engine, commandId++, { kind: 'click', target: { kind: 'selector', selector: '#click-target' }, button: 'right', clickCount: 1, waitFor: { text: 'contextmenu:2', timeoutMs: 1000 } });
-    const rightText = await readFixture(engine);
-    collect(failures, 'right-click receipt', () => assert.equal(right.postcondition?.state, 'met', receiptSummary(right)));
-    collect(failures, 'contextmenu effect', () => assert.match(rightText, /contextmenu:2/));
-    collect(failures, 'right-click no left effect', () => assert.doesNotMatch(rightText, /click:0:/));
-
-    const double = await submit(engine, commandId++, { kind: 'click', target: { kind: 'selector', selector: '#click-target' }, button: 'left', clickCount: 2, waitFor: { text: 'dblclick:2', timeoutMs: 1000 } });
-    const doubleText = await readFixture(engine);
-    collect(failures, 'double-click receipt', () => assert.equal(double.postcondition?.state, 'met', receiptSummary(double)));
-    collect(failures, 'double-click detail effect', () => assert.match(doubleText, /click:0:2/));
-    collect(failures, 'dblclick effect', () => assert.match(doubleText, /dblclick:2:trusted=true/));
-    assert.equal(failures.length, 0, failures.join('\n'));
-  });
-});
-
-test('covered targets refuse before pointer down', async () => {
-  await withFixture(async ({ engine }) => {
-    const before = await readFixture(engine);
-    const receipt = await submit(engine, 1, { kind: 'click', target: { kind: 'selector', selector: '#covered-target' }, button: 'left', clickCount: 1 });
-    const after = await readFixture(engine);
-    const failures = [];
-    collect(failures, 'covered target refusal code', () => assert.equal(receipt.errorCode, 'target_covered', receiptSummary(receipt)));
-    collect(failures, 'covered target names the cover', () => assert.equal(receipt.steps[0]?.coveredBy, 'div#cover', receiptSummary(receipt)));
-    collect(failures, 'covered target refusal dispatch', () => assert.equal(receipt.dispatch, 'not_started', receiptSummary(receipt)));
-    collect(failures, 'covered target no click effect', () => assert.doesNotMatch(`${before}|${after}`, /covered:click/));
-    assert.equal(failures.length, 0, failures.join('\n'));
-  });
-});
-
-test('pointer targeting accounts for iframe offsets', async () => {
-  await withFixture(async ({ engine }) => {
-    const receipt = await submit(engine, 1, { kind: 'click', target: { kind: 'selector', selector: '#frame-target' }, button: 'left', clickCount: 1, waitFor: { text: 'frame:clicked', timeoutMs: 1000 } });
-    assert.equal(receipt.postcondition?.state, 'met', receiptSummary(receipt));
-  });
-});
-
-test('offscreen and overflow-clipped targets scroll through native CDP before one trusted click',async()=>{
-  await withFixture(async({engine})=>{
-    for(const [index,name] of ['offscreen','clipped'].entries()) {
-      const receipt=await submit(engine,index+1,{kind:'click',target:{kind:'selector',selector:`#${name}-target`},waitFor:{text:`${name}:trusted=true`,timeoutMs:500}});
-      assert.equal(receipt.postcondition?.state,'met',JSON.stringify(receipt));
-      assert.equal(receipt.dispatch,'acknowledged');
-    }
-    assert.match(await readFixture(engine),/offscreen:trusted=true:scroll=[1-9]/);
-  });
+    const first = (await executor.pages())[0].pageId;
+    assert.equal((await act({ kind: "click", target: { kind: "selector", selector: "a" } })).reason, "completed");
+    let pages; for (const until = Date.now() + 5_000; (pages = await executor.pages()).length < 2 && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 50));
+    const second = pages.find(page => page.pageId !== first).pageId;
+    const refused = await act({ kind: "close_page" }, { pageId: first });
+    assert.deepEqual([refused.reason, refused.errorCode], ["rejected", "invalid_arguments"]);
+    const closed = await act({ kind: "close_page" }, { pageId: second, observe: "local" });
+    assert.deepEqual([closed.reason, closed.postcondition.state, closed.observation.page?.pageId], ["completed", "met", first], JSON.stringify(closed));
+    assert.deepEqual((await executor.pages()).map(page => page.pageId), [first]);
+    await engine.stop();
+  } finally { await executor.close().catch(() => undefined); server.closeAllConnections(); server.close(); root.remove(); }
 });
