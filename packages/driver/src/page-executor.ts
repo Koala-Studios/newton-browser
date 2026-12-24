@@ -1,7 +1,7 @@
 import { pulseExpression, RequestTracker, type FramePulse } from "./page-pulse.ts";
 import { findExpression, keptExpression, keptShowsExpression, markExpression, type MarkedPoint } from "./capture-marks.ts";
 import { createHash } from "node:crypto";
-import { type EngineView, ENGINE_ERRORS, EngineError, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
+import { type EngineView, ENGINE_ERRORS, EngineError, detachedDetail, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
 import { CommandContext } from "./command-context.ts";
 import type { EngineConnection, EngineWire } from "./connection.ts";
 import { PageDirectory, type NodeBinding } from "./page-directory.ts";
@@ -515,7 +515,7 @@ export class PageExecutor implements EngineExecutor {
         } else if (event.method === "Target.targetDestroyed") {
           const pageId=string(event.params.targetId),reason=string(event.params.reason);
           // A tab connection names why Chrome ended the page (target_closed, canceled_by_user); keep it for the next act.
-          this.directory.removePage(pageId,/^[a-z_]{1,40}$/.test(reason)?`Chrome detached the debugger from this tab (${reason}).`:undefined);this.domRevisions.delete(pageId);this.attachingPages.delete(pageId);this.pendingNavigations.delete(pageId);
+          this.directory.removePage(pageId,/^[a-z_]{1,40}$/.test(reason)?detachedDetail(reason):undefined);this.domRevisions.delete(pageId);this.attachingPages.delete(pageId);this.pendingNavigations.delete(pageId);
           this.pageAttachments.get(pageId)?.controller.abort();
           for(const [route,owner] of this.routes)if(owner===pageId){this.directory.detachRoute(route);this.routes.delete(route);this.routeParents.delete(route);this.dialogs.delete(route);}
           this.wakeConditions();
@@ -659,19 +659,23 @@ export class PageExecutor implements EngineExecutor {
    * role or selector is found again then, under the same name when its text role changed (searchbox to combobox); keys for
    * the focused element go to the one that took the focus. Keys and `type` add to what is there, so they are repeated only
    * before any input; a fill or clear sets the whole value, and the element that took the first one is gone. A ref names
-   * one element and is never repeated. */
+   * one element and is never repeated. Any action whose reading of the page the browser failed before a first input
+   * starts over, twice at most: a frame left, or a borrowed tab was held again, halfway through it. */
   private async performSettled(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
     const whole = action.kind === "fill" || action.kind === "clear";
     const named = whole || action.kind === "type" || action.kind === "press" ? action.target?.kind !== "ref" : false;
     this.replacing = false;
     for (let attempt = 1; ; attempt++) {
       this.entered = false;
+      const sent = context.mark();
       const target = attempt > 1 && "target" in action && action.target?.kind === "semantic" ? await this.replacementField(context, page, action.target) : undefined;
       try { return await this.performAction(context, page, target ? { ...action, target } as EngineInputAction : action, host); }
       catch (error) {
         const replaced = !(error instanceof EngineError) || error.code === "stale_target" || (attempt > 1 && error.code === "not_found");
-        if (!named || !replaced || attempt >= 6 || context.cancellation || (this.entered && !whole)
+        const unread = !(error instanceof EngineError) && attempt < 3 && !this.closed && context.since(sent) === "not_started";
+        if ((!unread && (!named || !replaced || attempt >= 6 || (this.entered && !whole))) || context.cancellation
           || this.directory.stamp(page.pageId).documentGeneration !== page.documentGeneration) throw error;
+        if (unread && !named) continue;
         // A field that left for good (its dialog closed) hands the focus to nobody: the keys then go to the page.
         this.replacing = !(action.kind === "press" && !action.target && attempt >= 5);
         await this.waitForCondition(context, context.deadline, 50 * attempt);

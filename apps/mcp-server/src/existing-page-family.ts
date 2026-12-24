@@ -1,4 +1,4 @@
-import {EngineError} from '@newton-browser/core';
+import {EngineError,detachedDetail} from '@newton-browser/core';
 import type {NativeClient} from './native-client.ts';
 import type {EngineConnection,EngineWire} from '@newton-browser/driver/connection';
 
@@ -10,8 +10,6 @@ function token(value:unknown,epoch:string):Token|undefined{
   const candidate=value as Token;
   if(candidate.epoch===epoch&&Number.isSafeInteger(candidate.tabId)&&candidate.tabId>0&&Number.isSafeInteger(candidate.generation)&&candidate.generation>0)return {tabId:candidate.tabId,epoch,generation:candidate.generation};
 }
-/** Chrome lets no extension hold a tab showing another extension's frame, and lets go of it as one is added. */
-export const OTHER_EXTENSION='If the tab is still open, another browser extension put a frame in the page, as a password manager does on a text field: start a new session on the address, and ask the person to turn that in-page menu off if it happens again.';
 const frameLeft=()=>new EngineError('stale_target',undefined,'The frame left before it answered; look again before repeating an action.');
 /** One native owner, multiple explicitly owned debugger claims. Only the trusted
  * adapter's opener-attributed events can add a page; arbitrary target IDs cannot. */
@@ -64,7 +62,7 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
     if(!owned){
       // Chrome ended the debugger session on this tab; say so instead of a bare foreign target.
       const reason=tabId===undefined?undefined:detachedReasons.get(tabId);
-      if(reason)throw new EngineError('connection_lost',undefined,`Chrome detached the debugger from this tab (${reason}).${reason==='target_closed'?` ${OTHER_EXTENSION}`:''}`);
+      if(reason)throw new EngineError('connection_lost',undefined,detachedDetail(reason));
       throw new Error('foreign_target');
     }
     return owned;

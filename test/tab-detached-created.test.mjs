@@ -71,6 +71,6 @@ test("an act on a page Chrome detached fails connection_lost with the reason, no
     const started = await host.start({ mode: "existing", target: { kind: "new_tab", instanceId: "epoch", url: "https://login.example/" } });
     await emit({ method: "Target.targetDestroyed", params: { targetId: "tab_7", reason: "target_closed" }, sessionId: null });
     await assert.rejects(host.select(started.sessionId, "tab_7"),
-      (error) => error.code === "connection_lost" && error.detail === "Chrome detached the debugger from this tab (target_closed).");
+      (error) => error.code === "connection_lost" && error.detail.startsWith("Chrome detached the debugger from this tab (target_closed). If the tab is still open"));
   } finally { await host.close(); }
 });

@@ -18,6 +18,9 @@ export class EngineError extends Error {
   readonly detail: string | undefined;
   constructor(code: EngineErrorCode, phase?: string, detail?: string) { super(code); this.name = "EngineError"; this.code = code; this.phase = phase; this.detail = detail; }
 }
+/** Why a borrowed tab's page ended while the tab may still be open. Chrome gives a closed tab and one another extension put
+ * a frame in the same reason, and lets no extension hold a tab showing such a frame. */
+export const detachedDetail = (reason: string): string => `Chrome detached the debugger from this tab (${reason}).${reason === "target_closed" ? " If the tab is still open, another browser extension put a frame in the page, as a password manager does on a text field: start a new session on the address, and ask the person to turn that in-page menu off if it happens again." : ""}`;
 export function engineErrorCode(error: unknown): EngineErrorCode {
   return error instanceof EngineError ? error.code : "evidence_unavailable";
 }

@@ -1,6 +1,6 @@
 // Live check, existing mode, with the packed add-on and native host of this checkout in a private Chromium: what happens
 // to a session's tab when its client is killed, when its client closes, when Chrome's native host dies, and when nobody
-// uses it. Nothing of the operator's browser is touched.
+// uses it. And what a form does whose fields each open another extension's menu, as a password manager's do. Nothing of the operator's browser is touched.
 //   node --experimental-strip-types scripts/qa/existing-leftover-sessions.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -61,15 +61,21 @@ function client(idleMs) {
     return { sessionId: started.sessionId, tab: started.page.pageId };
   } };
 }
-const server = http.createServer((req, res) => { res.setHeader('content-type', 'text/html'); res.end(`<title>${req.url}</title><input aria-label="Note"><button onclick="document.title='pressed'">Go</button>`); });
+const server = http.createServer((req, res) => { res.setHeader('content-type', 'text/html'); res.end(`<title>${req.url}</title><input aria-label="Note"><input aria-label="Name"><button onclick="document.title='pressed'">Go</button>`); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+// A menu of another extension's own, opening anew at each field that gets the focus.
+const menu = path.join(temp.root, 'menu');
+await fs.mkdir(menu);
+await fs.writeFile(path.join(menu, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Menu', version: '1', content_scripts: [{ matches: ['http://127.0.0.1/form*'], js: ['menu.js'] }], web_accessible_resources: [{ resources: ['menu.html'], matches: ['<all_urls>'] }] }));
+await fs.writeFile(path.join(menu, 'menu.html'), 'menu');
+await fs.writeFile(path.join(menu, 'menu.js'), `document.addEventListener('focusin', event => { if (event.target.tagName !== 'INPUT') return; setTimeout(() => { document.querySelector('x-menu')?.remove(); const host = document.createElement('x-menu'); host.attachShadow({ mode: 'closed' }).innerHTML = '<iframe src="' + chrome.runtime.getURL('menu.html') + '"></iframe>'; document.documentElement.append(host); }, Number(location.search.slice(1))); });`);
 const base = `http://127.0.0.1:${server.address().port}`, results = {}, clients = [];
 let browser, extensionId;
 try {
   const prepared = await adapterCli('prepare'); extensionId = prepared.extensionId; await adapterCli('setup');
   const profile = path.join(temp.root, 'profile'); await fs.mkdir(profile); await mirror();
   browser = await launchChromium({ executablePath: await executable(), userDataDir: profile, browserFamily: 'chrome', headless: true,
-    spawn: (exe, args, options) => spawn(exe, [...args, ...flags, `--load-extension=${prepared.directory}`], { ...options, env: { ...(options?.env ?? process.env), HOME: home, XDG_CONFIG_HOME: undefined } }) });
+    spawn: (exe, args, options) => spawn(exe, [...args, ...flags, `--load-extension=${prepared.directory},${menu}`], { ...options, env: { ...(options?.env ?? process.env), HOME: home, XDG_CONFIG_HOME: undefined } }) });
   await mirror(profile);
   const { transport } = browser, blank = async () => pageConnection(transport, (await transport.send('Target.createTarget', { url: 'about:blank' })).targetId);
   const dev = await blank(); await navigate(dev, 'chrome://extensions/');
@@ -112,6 +118,15 @@ try {
   results.linkDied.stillOpenLater = await open('live');
   results.linkDied.stop = (await live.call('browser.session.stop', { sessionId: session.sessionId })).state; results.linkDied.tabsAfterStop = await open('live');
 
+  results.menus = {};
+  for (const ms of [0, 10, 60]) {
+    const form = { client: live, ...await live.start(`${base}/form?${ms}`) }, taken = performance.now();
+    const steps = Array.from({ length: 12 }, (_, index) => ({ kind: 'fill', target: { kind: 'semantic', role: 'textbox', name: index % 2 ? 'Note' : 'Name' }, value: `v${index}` }));
+    const filled = await act(form, 1, { kind: 'sequence', steps: [...steps, go] });
+    results.menus[ms] = { reason: filled.reason, ms: Math.round(performance.now() - taken), detail: filled.detail };
+    await live.call('browser.session.stop', { sessionId: form.sessionId });
+  }
+
   // Every window closed, as after closing the last one or a restart for an update: a session gets one, and takes it along.
   const pages = async () => (await transport.send('Target.getTargets')).targetInfos.filter(target => target.type === 'page');
   for (const page of await pages()) await transport.send('Target.closeTarget', { targetId: page.targetId }).catch(() => undefined);
@@ -131,6 +146,7 @@ finally {
 }
 const pass = !results.failure && results.clientKilled.tabClosedAfterSeconds < 30 && results.clientClosed.tabClosedAfterSeconds < 5 && results.unused.tabClosedAfterSeconds !== undefined
   && results.unused.firstAction === 'page_reopened' && results.unused.thenAction === 'completed' && results.linkDied.nextAction === 'completed' && results.linkDied.sameTab && results.linkDied.stillOpenLater === 1 && results.linkDied.tabsAfterStop === 0
+  && Object.values(results.menus).every(menu => menu.reason === 'completed')
   && results.windowless.pages === 0 && results.windowless.action === 'completed' && results.windowless.afterStop.join() === '0,1' && results.windowless.pagesLeft === 0;
 console.log(JSON.stringify({ version, pass, ...results }, null, 1));
 process.exit(pass ? 0 : 1);

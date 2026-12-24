@@ -1,5 +1,6 @@
 import { NativeAssembly, nativePackets } from "@newton-browser/core";
 import { chromeReason, TabClaims, type ClaimToken, type DebuggerApi } from "./claims.ts";
+import { framesOut, type PageScripts } from "./other-extensions.ts";
 import { sessionTabs, type BrowserWindows } from "./session-tabs.ts";
 import { UpdateBinding,type UpdateTabs } from './update-binding.ts';
 
@@ -17,12 +18,13 @@ declare const chrome: {
   tabs: UpdateTabs & { query(query: Record<string, unknown>): Promise<{ id?: number; url?: string; title?: string }[]>;
     onActivated: { addListener(fn: () => void): void }; onUpdated: { addListener(fn: () => void): void } };
   windows: BrowserWindows;
+  scripting?: PageScripts;
   webNavigation:{onCreatedNavigationTarget:{addListener(fn:(details:{tabId:number;sourceTabId:number})=>void):void}};
 };
 
 const epoch = crypto.randomUUID();
 const tabs = sessionTabs(chrome.tabs, chrome.windows);
-const authority = new TabClaims(chrome.debugger, epoch, { tabs });
+const authority = new TabClaims(chrome.debugger, epoch, { tabs, ...(chrome.scripting ? { frames: framesOut(chrome.scripting) } : {}) });
 const updateBinding=new UpdateBinding({ ...tabs, query: query => chrome.tabs.query(query), onUpdated: chrome.tabs.onUpdated, onRemoved: chrome.tabs.onRemoved },chrome.runtime.getURL('update.html'));
 const owners = new Map<string, object>();
 const ids = new Map<object, string>();
@@ -99,13 +101,14 @@ const receiveNative = (raw: unknown) => {
   } catch { void authority.quiesce().catch(() => undefined); }
 };
 connectHost();
-chrome.debugger.onEvent.addListener((source, method, params) => {
+const onEvent = (source: { tabId?: number; sessionId?: string }, method: string, params: Record<string, unknown>): void => {
   if (!source.tabId) return;
   const destination = authority.event(source.tabId, method, params, source.sessionId); if (!destination) return;
   const connectionId = ids.get(destination.owner); if (!connectionId) return;
   post({ connectionId, payload: { type: "event", token: destination.token,
     event: { method, params, sessionId: source.sessionId ?? `tab_${source.tabId}` } } });
-});
+};
+chrome.debugger.onEvent.addListener(onEvent);
 // reason: Chrome's detach reason (target_closed, canceled_by_user); none when the tab itself closed.
 const pageClosed=(tabId:number,reason?:string)=>{
   const destination=authority.event(tabId,'Newton.pageClosed',{});
@@ -114,7 +117,15 @@ const pageClosed=(tabId:number,reason?:string)=>{
   if(destination&&connectionId)post({connectionId,payload:{type:'event',token:destination.token,event:{method:'Newton.pageClosed',params,sessionId:null}}});
   authority.detached(tabId);
 };
-chrome.debugger.onDetach.addListener((source, reason) => { if (source.tabId) pageClosed(source.tabId, reason ?? "unknown"); });
+chrome.debugger.onDetach.addListener((source, reason) => {
+  const { tabId } = source;
+  if (!tabId) return;
+  // Chrome gives this reason for a closed tab, and for an open one another extension put a frame in.
+  const back = reason === "target_closed" ? authority.holdAgain(tabId, frameId => { onEvent({ tabId }, "Page.frameDetached", { frameId, reason: "remove" }); }) : undefined;
+  if (!back) { pageClosed(tabId, reason ?? "unknown"); return; }
+  for (const sessionId of authority.routes(tabId)) onEvent({ tabId }, "Target.detachedFromTarget", { sessionId });
+  void back.then(held => { if (!held) pageClosed(tabId, reason); });
+});
 chrome.tabs.onRemoved.addListener(tabId=>{pageClosed(tabId);authority.removed(tabId);});
 chrome.webNavigation.onCreatedNavigationTarget.addListener(details=>{
   void authority.claimPopup(details.tabId,details.sourceTabId).then(claim=>{

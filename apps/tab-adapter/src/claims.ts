@@ -1,12 +1,15 @@
+import type { FramesOut } from "./other-extensions.ts";
+
 export interface DebuggerApi {
   attach(target: { tabId: number }, version: string): Promise<void>;
   detach(target: { tabId: number }): Promise<void>;
   sendCommand(target: { tabId: number; sessionId?: string }, method: string, params: Record<string, unknown>): Promise<unknown>;
 }
 type Owner = object;
+type FrameTree = { frame: { id: string }; childFrames?: FrameTree[] };
 type HeldInput = { sessionId: string | undefined; method: string; params: Record<string, unknown> };
 type Claim = { owner: Owner; tabId: number; generation: number; state: "reserved" | "attached" | "closing" | "revoking" | "quarantined";
-  attachment: Promise<void>; active: Set<Promise<unknown>>; cancellations:Map<(error:Error)=>void,string|undefined>; routes: Map<string,object>; heldInputs: Map<string, HeldInput>;
+  attachment: Promise<void>; active: Set<Promise<unknown>>; cancellations:Map<(error:Error)=>void,string|undefined>; routes: Map<string,{frameId:string}>; heldInputs: Map<string, HeldInput>;
   /** Opened for the session (a new tab, or a popup of one of its tabs) rather than an operator tab it took over. */
   created?: boolean;
   /** Its session's connection ended without closing it: it closes at this timer unless a session claims it back. */
@@ -16,7 +19,16 @@ type Claim = { owner: Owner; tabId: number; generation: number; state: "reserved
   /** The browser reported the debugger gone (tab closed, DevTools opened): detach is proven. */
   browserDetached?: boolean;
   /** Screenshots in flight, and the turn the next input waits for. */
-  captures: Set<Promise<unknown>>; inputTurn: Promise<void>; heldTurns: number };
+  captures: Set<Promise<unknown>>; inputTurn: Promise<void>; heldTurns: number;
+  /** What the session turned on in this tab, to turn on again when the tab is held again. */
+  settings: Map<string, Record<string, unknown>>;
+  /** Chrome let go and the tab is being held again (true once it is); `lost`: it let go meanwhile; `losses`: how often since
+   * the page last answered an input; `whyLost`: commands waiting to hear why it let go. */
+  back?: Promise<boolean>; lost?: boolean; losses: number; whyLost: Set<() => void>;
+  /** The frames the session last heard of. One taken out while the tab was not held has to be told as gone. */
+  newFrames: Set<string>;
+  /** The page elements the session holds a reference to, and what each stands for: a reference ends with the hold. */
+  elements: Map<string, { of: Record<string, unknown>; loss: number; now: string }>; loss: number };
 /** What closing a session's own tab takes: `get` says whether a person has it in front. */
 export type ClosableTabs = { remove(tabId: number): Promise<void>; get?(tabId: number): Promise<{ active?: boolean }> };
 export type ClaimToken = Readonly<{ tabId: number; epoch: string; generation: number }>;
@@ -31,6 +43,16 @@ const methods = new Set([
   "DOM.performSearch", "DOM.getSearchResults", "DOM.discardSearchResults", "DOM.getBoxModel",
   "Emulation.setDeviceMetricsOverride", "Emulation.clearDeviceMetricsOverride", "Emulation.setFocusEmulationEnabled", "Emulation.setScrollbarsHidden", "Network.enable", "Network.getResponseBody", "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.releaseObject", "Runtime.getProperties", "Runtime.releaseObjectGroup", "Runtime.enable", "Log.enable", "Runtime.runIfWaitingForDebugger", "Input.dispatchKeyEvent", "Input.dispatchMouseEvent", "Input.insertText", "Input.setInterceptDrags", "Input.dispatchDragEvent", "Target.setAutoAttach",
 ]);
+
+const settings = new Set([
+  "Page.enable", "DOM.enable", "DOM.getDocument", "Accessibility.enable", "Overlay.enable", "Runtime.enable", "Log.enable", "Network.enable", "Page.setLifecycleEventsEnabled",
+  "Page.setInterceptFileChooserDialog", "Emulation.setDeviceMetricsOverride", "Emulation.setFocusEmulationEnabled", "Emulation.setScrollbarsHidden", "Input.setInterceptDrags", "Target.setAutoAttach",
+]);
+/** Given to the page before Chrome let go, which it did because of what the page did next. */
+const given = new Set(["DOM.focus", "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText"]);
+const rereadable = (method: string): boolean => settings.has(method) || /^(?:Accessibility\.|DOM\.(?:get|query|describe|resolve|push|scroll)|Page\.(?:get|capture|createIsolated)|Runtime\.(?:evaluate|callFunctionOn|getProperties|release))/u.test(method);
+/** Records Chrome sends once more as the console is turned on again. */
+const repeated = new Set(["Log.entryAdded", "Runtime.consoleAPICalled", "Runtime.exceptionThrown"]);
 
 /** Browser-local authority. Owner capabilities are created by bound native connections. */
 export class TabClaims {
@@ -50,8 +72,10 @@ export class TabClaims {
   private readonly inputHoldMs: number;
   private readonly tabs: ClosableTabs | undefined;
   private readonly leaveAfterMs: number;
+  private readonly frames: FramesOut | undefined;
   /** With `tabs`, a tab opened for a session whose connection ended is closed after `leaveAfterMs`. */
-  constructor(api: DebuggerApi, epoch: string, options: { closeLimitMs?: number; inputHoldMs?: number; tabs?: ClosableTabs; leaveAfterMs?: number } = {}) {
+  constructor(api: DebuggerApi, epoch: string, options: { closeLimitMs?: number; inputHoldMs?: number; tabs?: ClosableTabs; leaveAfterMs?: number; frames?: FramesOut } = {}) {
+    this.frames = options.frames;
     this.tabs = options.tabs; this.leaveAfterMs = options.leaveAfterMs ?? LEAVE_AFTER_MS;
     this.api = api; this.epoch = epoch; this.closeLimitMs = options.closeLimitMs ?? CLOSE_LIMIT_MS; this.inputHoldMs = options.inputHoldMs ?? INPUT_HOLD_MS;
   }
@@ -115,9 +139,9 @@ export class TabClaims {
     }
     if (this.claims.has(tabId)||this.closingCreatedTabs.has(tabId)) throw new Error("tab_owned");
     if (this.claims.size+this.creating+this.closingCreatedTabs.size >= 32) throw new Error("claim_capacity");
-    const claim: Claim = { owner, tabId, generation: this.nextGeneration++, state: "reserved", attachment: Promise.resolve(), active: new Set(), cancellations:new Map(), routes: new Map(), heldInputs: new Map(), captures: new Set(), inputTurn: Promise.resolve(), heldTurns: 0 };
+    const claim: Claim = { owner, tabId, generation: this.nextGeneration++, state: "reserved", attachment: Promise.resolve(), active: new Set(), cancellations:new Map(), routes: new Map(), heldInputs: new Map(), captures: new Set(), inputTurn: Promise.resolve(), heldTurns: 0, settings: new Map(), losses: 0, whyLost: new Set(), newFrames: new Set(), elements: new Map(), loss: 0 };
     this.claims.set(tabId, claim); // Reserve synchronously before attach can yield.
-    claim.attachment = Promise.resolve().then(() => this.api.attach({ tabId }, "1.3"));
+    claim.attachment = this.attach(tabId);
     try { await claim.attachment; }
     catch (error) {
       if (this.claims.get(tabId) === claim && claim.state === "reserved") this.claims.delete(tabId);
@@ -127,8 +151,53 @@ export class TabClaims {
     // A held tab renders as shown, whichever client holds it: a background tab runs no frames, so its embedded
     // cross-site frames get no input routed into them and frame-driven pages stall. Detach ends it.
     void Promise.resolve().then(() => this.api.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true })).catch(() => undefined);
+    claim.settings.set("Emulation.setFocusEmulationEnabled", { enabled: true });
     claim.state = "attached";
     return Object.freeze({ tabId, epoch: this.epoch, generation: claim.generation });
+  }
+  /** Attaches, first taking out another extension's frame where that is why Chrome refuses. */
+  private async attach(tabId: number): Promise<void> {
+    try { await this.api.attach({ tabId }, "1.3"); }
+    catch (error) {
+      if (!this.frames || !/of different extension/u.test(String((error as Error | undefined)?.message))) throw error;
+      await this.frames.out(tabId);
+      try { await this.api.attach({ tabId }, "1.3"); } finally { void this.frames.done(tabId); }
+    }
+  }
+  /** Chrome let go of a tab that is still open: hold it again, without the other extension's frame that was why, and as
+   * the session had it. Answers whether it is held; undefined when this end is not one to undo. */
+  holdAgain(tabId: number, frameGone: (frameId: string) => void): Promise<boolean> | undefined {
+    const claim = this.claims.get(tabId);
+    if (!claim || !this.frames || claim.state !== "attached" || claim.leaving !== undefined) return;
+    claim.lost = true;
+    const back = claim.back ??= this.hold(claim, this.frames).then(async held => {
+      if (held) for (const id of await this.framesGone(tabId).catch(() => [])) frameGone(id);
+      return held;
+    }).finally(() => { delete claim.back; });
+    for (const told of claim.whyLost) told();
+    claim.whyLost.clear();
+    return back;
+  }
+  /** Chrome fails the commands in flight just before it says why it let go. */
+  private async isBack(claim: Claim): Promise<boolean> {
+    if (!claim.back) await within(new Promise<void>(resolve => { claim.whyLost.add(resolve); }), 500).catch(() => undefined);
+    return await claim.back === true;
+  }
+  private async hold(claim: Claim, frames: FramesOut): Promise<boolean> {
+    const { tabId } = claim, held = () => this.claims.get(tabId) === claim && claim.state === "attached";
+    claim.leaveDialog = false;
+    while (claim.lost) {
+      // A frame that keeps coming back wins.
+      if (++claim.losses > LOSSES) return false;
+      claim.lost = false; claim.loss++;
+      await frames.out(tabId);
+      if (!held()) return false;
+      try { await this.api.attach({ tabId }, "1.3"); } catch { return false; }
+      if (!held()) { void this.api.detach({ tabId }).catch(() => undefined); return false; }
+      await Promise.allSettled([...claim.settings].map(async ([method, params]) => this.api.sendCommand({ tabId }, method, params)));
+      await frames.done(tabId);
+    }
+    return held();
   }
   async command(owner: Owner, token: ClaimToken, method: string, params: Record<string, unknown>, sessionId?: string): Promise<unknown> {
     const claim = this.require(owner, token);
@@ -153,8 +222,16 @@ export class TabClaims {
     const operation=new Promise<unknown>((resolve,reject)=>{
       cancel=(error)=>{ended=true;reject(error);};claim.cancellations.set(cancel,sessionId);
       const issue=()=>{
-        try{void this.api.sendCommand({tabId:claim.tabId,...(sessionId?{sessionId}:{})},method,params).then(resolve,reject);}
-        catch(error){reject(error);}
+        const send=async()=>this.api.sendCommand({tabId:claim.tabId,...(sessionId?{sessionId}:{})},method,sessionId||!claim.loss?params:await this.renewed(claim,params));
+        const {back}=claim;
+        void (back?back.then(send):send()).then(result=>{if(given.has(method))claim.losses=0;return result;}).catch(async error=>{
+          // Refused, it never reached the page; cut off, the page had it.
+          const said=String((error as Error|undefined)?.message),refused=/^(?:Debugger is not attached|Cannot access a chrome-extension)/u.test(said);
+          if(sessionId||!this.frames||!refused&&!/^Detached while/u.test(said)||!await this.isBack(claim))throw error;
+          if(!refused&&given.has(method))return {};
+          if(!refused&&!rereadable(method))throw error;
+          return send();
+        }).then(resolve,reject);
       };
       if(gatedInput.has(method))this.inputTurn(claim,()=>{if(!ended)issue();});else issue();
     });
@@ -164,6 +241,13 @@ export class TabClaims {
       const result=await operation;
       if(claim.state!=='attached'||this.claims.get(claim.tabId)!==claim)throw new Error('connection_lost');
       if(sessionId&&claim.routes.get(sessionId)!==route)throw new Error('route_lost');
+      if(!sessionId&&this.frames){
+        if(method==='DOM.resolveNode'){
+          const id=(result as {object?:{objectId?:unknown}}|undefined)?.object?.objectId;
+          if(typeof id==='string'){claim.elements.set(id,{of:params,loss:claim.loss,now:id});if(claim.elements.size>256)claim.elements.delete(claim.elements.keys().next().value!);}
+        }else if(method==='Runtime.releaseObject')claim.elements.delete(String(params.objectId));
+      }
+      if(!sessionId){if(settings.has(method))claim.settings.set(method,params);else if(method==='Emulation.clearDeviceMetricsOverride')claim.settings.delete('Emulation.setDeviceMetricsOverride');}
       if(inputId&&(params.type==='keyUp'||params.type==='mouseReleased'))claim.heldInputs.delete(inputId);
       return result;
     }finally{claim.active.delete(operation);claim.cancellations.delete(cancel);}
@@ -177,6 +261,13 @@ export class TabClaims {
       if (claim.state === "closing" && claim.leaveDialog) void this.answerLeaveDialog(claim, true);
     }
     if (!claim || claim.state !== "attached") return;
+    if (claim.back && repeated.has(method)) return;
+    if (!sessionId && method.startsWith("Page.") && typeof params.frameId === "string") {
+      claim.newFrames.delete(params.frameId);
+      // "swap": the frame lives on in a process of its own, with a session of its own.
+      if (method !== "Page.frameDetached" || params.reason === "swap") claim.newFrames.add(params.frameId);
+      if (claim.newFrames.size > 32) claim.newFrames.delete(claim.newFrames.values().next().value!);
+    }
     // A frame left out (below) stays out: its own events and its detach never reach the session.
     if (sessionId && !claim.routes.has(sessionId)) return;
     if (method === "Target.detachedFromTarget" && typeof params.sessionId === "string" && !claim.routes.has(params.sessionId)) return;
@@ -189,7 +280,7 @@ export class TabClaims {
         if (params.waitingForDebugger === true) void Promise.resolve().then(() => this.api.sendCommand({ tabId, sessionId: route }, "Runtime.runIfWaitingForDebugger", {})).catch(() => undefined);
         return;
       }
-      if(!claim.routes.has(params.sessionId))claim.routes.set(params.sessionId,{});
+      if(!claim.routes.has(params.sessionId))claim.routes.set(params.sessionId,{frameId:String((params.targetInfo as {targetId?:unknown}|undefined)?.targetId)});
     }
     if (method === "Target.detachedFromTarget" && typeof params.sessionId === "string") {
       claim.routes.delete(params.sessionId);
@@ -198,6 +289,31 @@ export class TabClaims {
     }
     return { owner: claim.owner, token: { tabId, epoch: this.epoch, generation: claim.generation } };
   }
+  /** A command with the references it carries as they are in this hold. */
+  private async renewed(claim: Claim, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const renew = async (id: unknown): Promise<unknown> => {
+      const element = typeof id === "string" ? claim.elements.get(id) : undefined;
+      if (!element) return id;
+      if (element.loss !== claim.loss) {
+        const { loss } = claim, fresh = await this.api.sendCommand({ tabId: claim.tabId }, "DOM.resolveNode", element.of) as { object: { objectId: string } };
+        element.now = fresh.object.objectId; element.loss = loss;
+      }
+      return element.now;
+    };
+    if (params.objectId === undefined && !Array.isArray(params.arguments)) return params;
+    return { ...params, ...(params.objectId === undefined ? {} : { objectId: await renew(params.objectId) }),
+      ...(Array.isArray(params.arguments) ? { arguments: await Promise.all(params.arguments.map(async (item: Record<string, unknown>) => item.objectId === undefined ? item : { ...item, objectId: await renew(item.objectId) })) } : {}) };
+  }
+  /** Of the frames the session was last told of, those the tab no longer has. */
+  private async framesGone(tabId: number): Promise<string[]> {
+    const claim = this.claims.get(tabId);
+    if (!claim?.newFrames.size) return [];
+    const here = new Set([...claim.routes.values()].map(route => route.frameId)), note = (tree: FrameTree): void => { here.add(tree.frame.id); for (const child of tree.childFrames ?? []) note(child); };
+    note((await this.api.sendCommand({ tabId }, "Page.getFrameTree", {}) as { frameTree: FrameTree }).frameTree);
+    return [...claim.newFrames].filter(id => !here.has(id));
+  }
+  /** The frame sessions of a tab, which end when Chrome lets go of it. */
+  routes(tabId: number): string[] { return [...this.claims.get(tabId)?.routes.keys() ?? []]; }
   detached(tabId: number): void {
     const claim = this.claims.get(tabId);
     if (!claim) return;
@@ -362,6 +478,8 @@ export class TabClaims {
 const CLOSE_LIMIT_MS = 4000;
 // Long enough for a session that lost its connection to come back, short of the 30 s after which Chrome may stop an idle worker.
 const LEAVE_AFTER_MS = 20_000;
+// One loss for each field focused is ordinary. This many with no input answered between them is a frame that comes straight back.
+const LOSSES = 8;
 const LEAVING: Owner = Object.freeze({});
 const INPUT_HOLD_MS = 2000;
 const gatedInput = new Set(["Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText", "Input.dispatchDragEvent"]);

@@ -66,7 +66,7 @@ export async function prepareAdapterDirectory(directory:string,artifacts:string)
   const source=await checkedRoot(artifacts);
   const buffers=await Promise.all(names.map(name=>checkedFile(source,name,name==='worker.js'?1024*1024:16384)));
   const manifest=JSON.parse(buffers[0]!.toString('utf8'));
-  if(!manifest||typeof manifest!=='object'||Array.isArray(manifest)||Object.keys(manifest).some(name=>!['manifest_version','name','version','permissions','background'].includes(name))||manifest.manifest_version!==3||manifest.background?.service_worker!=='worker.js'||manifest.background.type!=='module'||Object.keys(manifest.background).sort().join()!=='service_worker,type'||JSON.stringify(manifest.permissions)!==JSON.stringify(['debugger','tabs','nativeMessaging','webNavigation']))throw new Error('adapter_artifact_invalid');
+  if(!manifest||typeof manifest!=='object'||Array.isArray(manifest)||Object.keys(manifest).some(name=>!['manifest_version','name','version','permissions','host_permissions','background'].includes(name))||manifest.manifest_version!==3||manifest.background?.service_worker!=='worker.js'||manifest.background.type!=='module'||Object.keys(manifest.background).sort().join()!=='service_worker,type'||JSON.stringify(manifest.permissions)!==JSON.stringify(['debugger','tabs','nativeMessaging','webNavigation','scripting'])||JSON.stringify(manifest.host_permissions)!==JSON.stringify(['http://*/*','https://*/*']))throw new Error('adapter_artifact_invalid');
   const {publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
   manifest.key=publicKey.export({type:'spki',format:'der'}).toString('base64');
   buffers[0]=Buffer.from(JSON.stringify(manifest,null,2)+'\n');

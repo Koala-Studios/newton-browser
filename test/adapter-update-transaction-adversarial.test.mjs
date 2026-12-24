@@ -27,7 +27,8 @@ async function makeArtifacts(root, worker) {
     name: "Newton Browser Adapter",
     version: "1.0.0",
     background: { service_worker: "worker.js", type: "module" },
-    permissions: ["debugger", "tabs", "nativeMessaging", "webNavigation"],
+    permissions: ["debugger", "tabs", "nativeMessaging", "webNavigation", "scripting"],
+    host_permissions: ["http://*/*", "https://*/*"],
   };
   await fs.writeFile(path.join(artifacts, "manifest.json"), `${JSON.stringify(manifest)}\n`);
   await fs.writeFile(path.join(artifacts, "worker.js"), worker);

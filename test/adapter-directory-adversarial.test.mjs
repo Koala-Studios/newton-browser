@@ -10,7 +10,8 @@ import {
 } from "../apps/mcp-server/src/adapter-directory.ts";
 
 const NAMES = ["manifest.json", "worker.js", "setup.html"];
-const PERMISSIONS = ["debugger", "tabs", "nativeMessaging", "webNavigation"];
+const PERMISSIONS = ["debugger", "tabs", "nativeMessaging", "webNavigation", "scripting"];
+const HOSTS = ["http://*/*", "https://*/*"];
 
 function digest(data) {
   return createHash("sha256").update(data).digest("hex");
@@ -37,6 +38,7 @@ async function makeArtifacts(root, { worker = "self.postMessage('ready');\n", ma
     version: "1.0.0",
     background: { service_worker: "worker.js", type: "module" },
     permissions: PERMISSIONS,
+    host_permissions: HOSTS,
     ...manifestPatch,
   };
   await fs.writeFile(path.join(artifacts, "manifest.json"), manifestRaw ?? `${JSON.stringify(manifest)}\n`, { mode: 0o600 });
@@ -56,6 +58,7 @@ async function makeInstalled(root, { worker = "self.postMessage('ready');\n" } =
     version: "1.0.0",
     background: { service_worker: "worker.js" },
     permissions: PERMISSIONS,
+    host_permissions: HOSTS,
     key,
   };
   const files = {
@@ -150,7 +153,8 @@ test("rejects altered and expanded source manifest capabilities", async (t) => {
   const root = await makeTempRoot(t);
   const cases = [
     ["altered permissions", { permissions: ["debugger", "tabs"] }],
-    ["host permissions", { host_permissions: ["https://example.test/*"] }],
+    ["no host permissions", { host_permissions: undefined }],
+    ["more host permissions", { host_permissions: [...HOSTS, "file:///*"] }],
     ["content scripts", { content_scripts: [{ matches: ["https://example.test/*"], js: ["worker.js"] }] }],
     ["web accessible resources", { web_accessible_resources: [{ resources: ["setup.html"], matches: ["https://example.test/*"] }] }],
   ];
