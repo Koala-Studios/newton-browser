@@ -46,6 +46,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and only the steps of a completed command that have something to say. A command that failed, stopped or is uncertain
   keeps every step. 1,567 real receipts are 52% shorter. An embedding host gets them whole, as before. Test:
   compact-results.
+- A pause of over five seconds ends once the page has stood still for five, and the step says how long of how much it
+  waited (`endedEarly`). It is whole when the page loads, fetches, turns a spinner or changes, when the next step leaves
+  the page, and with `keepWaiting: true`, which a pause now takes. Test: page-waits.
+- The pause after a click that loads nothing ends once the page drew a frame, not after a fixed 60 ms. Test: own-pauses.
+- A picture is taken at once and checked, not after 300 ms without a frame changing, and its checks go out side by side.
+  Tests: changing-frames, native-sensitive-regions.
+- A key looks for the focus no further than where it is, and a point over an embedded frame asks which frame is there, not
+  every frame in turn. Test: focus-read.
 
 ### Fixed
 
@@ -92,6 +100,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   appeared. Test: idle-frames.
 - `state: "settled"` answers half a second after the page's last change, and a clock or slideshow no longer keeps a page
   from being settled. Tests: idle-frames, page-waits.
+- A password in a frame that came and went while a picture was taken was seen by neither of the two searches for it, and
+  the picture showed it. Such a picture is now taken again. Test: changing-frames.
+- A page whose frames keep changing gets its picture right after a change; the wait for a quiet moment took the whole
+  time allowed. A frame that leaves during the search costs another try, not the picture. Test: changing-frames.
+- A picture asked for with an action follows a document the page starts loading meanwhile; it was `stale_target`. Test:
+  own-pauses.
+- The text of a long page is read in time with its length; 1,500 parts took over a second. An observe of a flat page whose
+  tree does not fit one reply names its controls; it came back without any after four tries. Test: long-pages.
+- A page with more than sixteen frames can be settled, and a wait on one ends early like any other; every such wait ran to
+  its limit. Test: page-waits.
 
 ## [0.8.3] - 2026-12-23
 

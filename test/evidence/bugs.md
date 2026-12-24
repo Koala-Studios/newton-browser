@@ -4014,3 +4014,23 @@ the reads asked it to draw a frame first, or reported the navigation as pending 
 browser 10 s and "completed" on the old page (now 0.1 s and the dialog); in an owned one "pending" on every read. Every
 read now looks for a dialog before anything the renderer must answer. An answered dialog counted as open until its closed
 event came, a moment after the answer. leave-prompt fails on 0.8.3.
+## The browser's own time and long pauses in a day of calls — 2026-12-24 (unreleased)
+
+From 2,510 real calls of one day. 2,890 of 3,107 waits were pauses of a set length, 17,450 s together; a replay by position
+puts the most that ending them early can save at 7,112 s, less wherever the page was still working. Causes found on
+fixtures and public pages:
+- A pause could not know that the page was done. Stillness counts from the start of the pause, and a spinner that already
+  turned then holds it to its end. A canvas or GIF spinner is not seen, nor a server asked less than once a second.
+- A click waited up to 60 ms for a page load that mostly never comes. A document the page starts later than its next frame
+  is no longer named in the step; the picture that follows still waits for it.
+- A picture waited for 300 ms without a frame change before its first try, and then searched one renderer at a time.
+- The password searches before and after a picture compared the frames then present. A frame that came and went between
+  them changed neither list: the picture showed its field. The number of frames that left is now compared too.
+- The wait before another try of a picture had no end on a page that replaces a frame all the time.
+- A frame that left during a search failed the picture with `stale_target`, without another try.
+- The text reader trimmed everything read so far at each block, so its time grew with the square of the page.
+- An accessibility tree over the reply limit was asked for four times at the same depth.
+- A settled wait gave up on a page of more than sixteen frames: 97 of 121 such waits in the day ended `still_changing`.
+- A key looked for the focus in every frame of the page, one message after another.
+
+page-waits, own-pauses, changing-frames, long-pages, focus-read and native-sensitive-regions each fail without their change.
