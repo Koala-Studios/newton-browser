@@ -33,11 +33,16 @@ test('the words of other tools\' picture commands say the same here',t=>{
   assert.deepEqual(plan('https://example.com /pricing localhost:3000/a').pages.map(page=>page.url),['https://example.com/','https://example.com/pricing','http://localhost:3000/a']);
   assert.deepEqual(plan('/pricing --base example.com').pages.map(page=>page.url),['https://example.com/pricing']);
   assert.deepEqual([plan('old.png a.html --sheet all.jpg').images,plan('old.png a.html --sheet all.jpg').sheet],[[path.join(cwd,'old.png')],path.join(cwd,'all.jpg')]);
+  // Playwright's page.pdf and devices, Chrome's --print-to-pdf.
+  const paper=text=>{const {paper:{width,height},file}=plan(text);return [Math.round(width*96),Math.round(height*96),file&&path.basename(file)];};
+  assert.deepEqual([paper('a.html --pdf --format A4 --landscape'),paper('a.html --print-to-pdf=x.pdf'),paper('a.html --paper 1280x720 deck.pdf')],[[1123,794,undefined],[816,1056,'x.pdf'],[1280,720,'deck.pdf']]);
+  assert.deepEqual([plan('a.html --mobile').sizes,plan('a.html --device iPhone-13').sizes,plan('a.html --width 390,1440 --mobile').sizes],[[{...size(390,844),mobile:true}],[{...size(390,844),mobile:true}],[{...size(390,844),mobile:true},size(1440,900)]]);
+  assert.equal(plan('a.html --omit-background').transparent,true);
 });
 
 test('a picture command that could mean something else is refused before a browser starts',t=>{
   const cwd=folder(t);fs.mkdirSync(path.join(cwd,'pages'));for(const name of ['a.html','old.png'])fs.writeFileSync(path.join(cwd,name),'x');
-  for(const text of ['','a.html --bogus','missing.html','/pricing','a.html --width wide','a.html --width','old.png','pages','ftp://example.com/','a.html --at 100 --full-page','a.html --root pages','a.html --wait .done','a.html --type gif'])
+  for(const text of ['','a.html --bogus','missing.html','/pricing','a.html --width wide','a.html --width','old.png','pages','ftp://example.com/','a.html --at 100 --full-page','a.html --root pages','a.html --wait .done','a.html --type gif','a.html --pdf --width 390,1440','a.html --pdf --selector p','a.html --pdf --paper wide','a.html --landscape','a.html --transparent --jpeg','a.html --pdf --out a.png'])
     assert.throws(()=>parsePictures(text?words(text):[],cwd),{code:'shots_invalid_arguments'},text);
 });
 
@@ -98,4 +103,17 @@ test('one element, places down the page and screens are saved at the scale asked
   assert.equal(await run('--at','600','--at','#card','--out','at'),true);assert.deepEqual(fs.readdirSync(path.join(root,'at')).sort(),['a-400-1.png','a-400-2.png']);assert.deepEqual(pngSize(path.join(root,'at/a-400-2.png')),size(400,500));
   assert.equal(await run('--tiles','--out','tiles'),true);assert.deepEqual(fs.readdirSync(path.join(root,'tiles')).sort().map(name=>pngSize(path.join(root,'tiles',name)).height),[500,500,500,500,100]);
   assert.equal(await run('--selector','#gone','--out','gone'),false);assert.match(lines.at(-1),/^FAILED .*#gone/);
+});
+
+test('a page as a phone shows it, a PDF at its own page size, and one with nothing behind it',{timeout:120_000},async t=>{
+  const root=folder(t),out=path.join(root,'out'),run=async args=>{const lines=[];assert.equal(await takePictures(parsePictures([...args,'--out',out,'--wait','0'],root),line=>lines.push(line)),true,lines.join('\n'));return lines.join('\n');};
+  fs.writeFileSync(path.join(root,'phone.html'),`<!doctype html><meta name=viewport content="width=device-width"><body style="margin:0"><div id=a style="height:50px"></div><script>if(innerWidth===390&&navigator.maxTouchPoints&&/Mobile/.test(navigator.userAgent)&&matchMedia('(hover:none)').matches)a.style.width='123px'</script>`);
+  fs.writeFileSync(path.join(root,'desk.html'),'<!doctype html><body style="margin:0"><div id=a style="width:490px;height:98px;background:red"></div>');
+  fs.writeFileSync(path.join(root,'deck.html'),'<!doctype html><style>@page{size:1280px 720px;margin:0}body{margin:0}p{margin:0;height:720px;break-after:page}</style><p>1<p>2<p>3');
+  const [phone,deck,clear]=await Promise.all([run(['phone.html','desk.html','--mobile','--selector','#a']),run(['deck.html','--pdf']),run(['desk.html','--transparent','--width','600x200'])]);
+  assert.deepEqual(pngSize(path.join(out,'phone-390.png')),size(123,50));
+  // A page made without a phone in mind is laid out 980 wide and shown at 390.
+  assert.match(phone,/laid out 980 wide/u);assert.deepEqual(pngSize(path.join(out,'desk-390.png')),size(195,39));
+  assert.match(deck,/deck\.pdf  3 pages/u);assert.match(fs.readFileSync(path.join(out,'deck.pdf'),'latin1'),/MediaBox\s*\[0 0 960 540\]/u);
+  assert.match(clear,/desk-600\.png/u);assert.equal(fs.readFileSync(path.join(out,'desk-600.png'))[25],6,'a PNG with transparency');
 });

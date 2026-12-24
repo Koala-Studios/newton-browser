@@ -269,7 +269,10 @@ const SHOTS_USAGE = [
   "  --selector '.card'    one element",
   "  --wait 1500           ms after loading (30 or less is seconds); --wait-for '.done': until it shows",
   "  --scale 2, --dark, --reduced-motion, --jpeg, --quality 80, --timeout 30000",
-  "  --out DIRECTORY or FILE.png",
+  "  --mobile              as a phone shows it (touch, no hover, a phone's browser name); --device 'iPhone 13' too",
+  "  --transparent         no white behind the page; --media print",
+  "  --pdf                 a PDF each instead; --paper A4, letter or 1280x720 where the page sets no @page size, --landscape",
+  "  --out DIRECTORY or FILE.png, .jpg, .pdf",
   "  --sheet [FILE]        all on one picture as well, with any image files given; --columns 4",
   "  --root DIRECTORY      the folder served for HTML files; default the file's own",
 ].join("\n");

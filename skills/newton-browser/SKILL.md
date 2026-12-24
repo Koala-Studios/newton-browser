@@ -11,7 +11,7 @@ Newton Browser is a local MCP server (stateless MCP `2026-07-28` over stdio). Ea
 
 1. Honor explicit Newton Browser intent; do not substitute raw CDP, arbitrary JavaScript or another browser tool.
 2. Prefer an API or CLI when visible browser state is unnecessary.
-3. For pictures of pages or HTML files saved to disk (several pages, several widths, whole pages, one contact sheet), do not write a script: `newton-browser shots index.html https://example.com /pricing --width 390,1440 --full-page --out DIR --sheet` in a shell. It needs no session, is signed in nowhere, and prints each file and what failed on its page. Where the shell does not know `newton-browser`, the server's instructions give the command that runs there. `newton-browser shots --help` lists the rest.
+3. For pictures of pages or HTML files saved to disk (several pages, several widths, whole pages, one contact sheet), do not write a script: `newton-browser shots index.html https://example.com /pricing --width 390,1440 --full-page --out DIR --sheet` in a shell. It needs no session, is signed in nowhere, and prints each file and what failed on its page. `--pdf` saves a PDF (a deck at its `@page` size), `--mobile` shows the page as a phone does, `--transparent` leaves out the white behind it. Where the shell does not know `newton-browser`, the server's instructions give the command that runs there. `newton-browser shots --help` lists the rest.
 4. If `browser.*` tools are absent, report the configuration gap and read [setup and troubleshooting](references/setup-and-troubleshooting.md).
 
 ## Loop

@@ -35,7 +35,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   files to disk: several pages, several widths, whole pages,
   places or elements, screens, and one contact sheet. It takes the words of Playwright's and Chrome's own commands, needs no
   session, bridge or setup, runs four pages side by side in a browser signed in nowhere, and prints each file, what went
-  wrong on its page (a missing file, a script error, sideways scrolling) and any page that failed. A local file's folder is
+  wrong on its page (a missing file, a script error, sideways scrolling) and any page that failed. It also saves PDFs
+  (`--pdf`, at the page's own `@page` size or `--paper`), shows a page as a phone does (`--mobile`: touch, no hover, the
+  page's own viewport) and leaves out the white behind it (`--transparent`). A local file's folder is
   served on a loopback address, to this browser only, while the command runs. Test: page-pictures.
 
 ### Changed

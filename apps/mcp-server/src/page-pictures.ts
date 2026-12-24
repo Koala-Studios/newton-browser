@@ -20,18 +20,23 @@ import { createNewtonIdentity, openProfileStore } from "./browser-runtime/profil
 import { configDirectory, loadBrowserPreference } from "./config.ts";
 import { fullAddress } from "./guessed-shapes.ts";
 
-type Size = Readonly<{ width: number; height: number }>;
+type Size = Readonly<{ width: number; height: number; /** As a phone or tablet shows it: touch, its browser's name, the page's own viewport. */ mobile?: boolean }>;
 type Page = Readonly<{ name: string } & ({ url: string } | { file: string; suffix: string })>;
 export type PicturesPlan = Readonly<{
   pages: readonly Page[]; images: readonly string[]; sizes: readonly Size[]; at: readonly string[];
   full: boolean; tiles: boolean; element?: string; waitMs?: number; waitFor?: string; scale: number; dark: boolean; reduceMotion: boolean;
-  jpeg: boolean; quality: number; timeoutMs: number; root?: string; out: string; file?: string; sheet?: string; columns?: number;
+  jpeg: boolean; quality: number; transparent: boolean; paper?: Paper; media?: string; timeoutMs: number; root?: string; out: string; file?: string; sheet?: string; columns?: number;
 }>;
-type Picture = { file: string; width: number; height: number };
+/** A PDF's paper in inches; the page's own @page size goes before it. */
+type Paper = Readonly<{ width: number; height: number }>;
+type Picture = { file: string; width: number; height: number; pages?: number };
 type Shot = { page: Page; size: Size; pictures: Picture[]; problems: string[]; failed: boolean };
 
 const NAMED_SIZES: Readonly<Record<string, Size>> = { phone: { width: 390, height: 844 }, tablet: { width: 768, height: 1024 }, desktop: { width: 1440, height: 900 } };
+/** What a picture may be saved as, by its name. */
+const SAVED = /\.(?:png|jpe?g|webp|gif|avif|pdf)$/iu;
 const IMAGE = /\.(?:png|jpe?g|webp|gif|avif)$/iu;
+const PAPERS: Readonly<Record<string, Paper>> = { letter: { width: 8.5, height: 11 }, legal: { width: 8.5, height: 14 }, tabloid: { width: 11, height: 17 }, a3: { width: 11.7, height: 16.54 }, a4: { width: 8.27, height: 11.7 }, a5: { width: 5.83, height: 8.27 } };
 const SIDE_BY_SIDE = 4, MAX_SHOTS = 200, MAX_SCREENS = 40;
 /** Chromium repeats a picture's top past this many of its own pixels. */
 const MAX_SIDE = 16_384;
@@ -43,9 +48,10 @@ const OPTIONS: Readonly<Record<string, string>> = { width: "size", widths: "size
   height: "height", h: "height", fullpage: "full", full: "full", tiles: "tiles", at: "at", scroll: "at", scrollto: "at", selector: "element", element: "element",
   wait: "wait", delay: "wait", waitfortimeout: "wait", waitfor: "waitFor", waitforselector: "waitFor", scale: "scale", dpr: "scale", devicescalefactor: "scale",
   dark: "dark", colorscheme: "scheme", reducedmotion: "motion", reducemotion: "motion", type: "type", format: "type", jpeg: "jpeg", jpg: "jpeg", png: "png", quality: "quality",
+  pdf: "pdf", printtopdf: "pdf", paper: "paper", papersize: "paper", landscape: "landscape", media: "media", transparent: "transparent", omitbackground: "transparent", mobile: "mobile", ismobile: "mobile", touch: "mobile", hastouch: "mobile",
   out: "out", output: "out", outdir: "out", outputdir: "out", o: "out", dir: "out", sheet: "sheet", contactsheet: "sheet", columns: "columns", cols: "columns", root: "root", base: "base", baseurl: "base", timeout: "timeout",
   url: "address", file: "address" };
-const SWITCHES = new Set(["full", "tiles", "dark", "motion", "jpeg", "png"]);
+const SWITCHES = new Set(["full", "tiles", "dark", "motion", "jpeg", "png", "pdf", "landscape", "transparent", "mobile"]);
 
 /** The words of the command as a plan; `cwd` is the folder it runs in. */
 export function parsePictures(args: readonly string[], cwd = process.cwd()): PicturesPlan {
@@ -56,6 +62,8 @@ export function parsePictures(args: readonly string[], cwd = process.cwd()): Pic
     if (written === undefined) { given.push(args[index]!); continue; }
     const option = OPTIONS[written.replace(/-/gu, "").toLowerCase()];
     if (!option) throw refuse(`no option --${written}.`);
+    // Chrome's own `--print-to-pdf=out.pdf`.
+    if (option === "pdf" && inline !== undefined && /\.pdf$/iu.test(inline)) { on.add("pdf"); one.set("out", inline); continue; }
     if (SWITCHES.has(option)) {
       const next = inline ?? (/^(?:true|false|reduce|no-preference)$/u.test(args[index + 1] ?? "") ? args[++index] : undefined);
       if (next !== "false" && next !== "no-preference") on.add(option);
@@ -74,24 +82,33 @@ export function parsePictures(args: readonly string[], cwd = process.cwd()): Pic
   }
   const { pages, images, trailing } = addresses(given, one.get("base"), one.has("sheet"), cwd);
   if (!pages.length && !(images.length && one.has("sheet"))) throw refuse(images.length ? "pictures alone make a sheet: add --sheet." : "give one or more addresses or HTML files.");
-  const out = one.get("out"), named = out !== undefined && IMAGE.test(out) ? out : trailing;
-  if (named !== undefined && out !== undefined && named !== out && trailing !== undefined && IMAGE.test(out)) throw refuse("the picture is given two names.");
+  const out = one.get("out"), named = out !== undefined && SAVED.test(out) ? out : trailing;
+  if (named !== undefined && out !== undefined && named !== out && trailing !== undefined && SAVED.test(out)) throw refuse("the picture is given two names.");
   const file = named === undefined ? undefined : path.resolve(out !== undefined && out !== named ? path.resolve(cwd, out) : cwd, named);
-  const type = one.get("type") ?? (on.has("jpeg") || file && /\.jpe?g$/iu.test(file) ? "jpeg" : "png");
-  if (!/^(?:png|jpe?g)$/u.test(type)) throw refuse("--type is png or jpeg.");
-  if (file && !/\.(?:png|jpe?g)$/iu.test(file)) throw refuse("pictures are saved as .png or .jpg.");
+  // `--format A4` is how a PDF's paper is named elsewhere.
+  const kind = one.get("type")?.toLowerCase(), sheetSize = one.get("paper") ?? (kind !== undefined && Object.hasOwn(PAPERS, kind) ? kind : undefined);
+  const pdf = on.has("pdf") || kind === "pdf" || sheetSize !== undefined || file !== undefined && /\.pdf$/iu.test(file);
+  const type = pdf ? "pdf" : kind ?? (on.has("jpeg") || file && /\.jpe?g$/iu.test(file) ? "jpeg" : "png");
+  if (!/^(?:png|jpe?g|pdf)$/u.test(type)) throw refuse("--type is png, jpeg or pdf.");
+  if (file && !(pdf ? /\.pdf$/iu : /\.(?:png|jpe?g)$/iu).test(file)) throw refuse(pdf ? "a PDF is saved as .pdf." : "pictures are saved as .png, .jpg or .pdf.");
+  if (pdf && (one.has("element") || at.length || on.has("tiles") || one.has("sheet"))) throw refuse("a PDF holds the whole page: no --selector, --at, --tiles or --sheet.");
+  if (pdf && sizes.length > 1) throw refuse("a PDF has a paper size, not widths: --paper A4, letter or 1280x720.");
+  if (!pdf && on.has("landscape")) throw refuse("--landscape is for a PDF: add --pdf.");
+  const media = one.get("media");
+  if (media !== undefined && !/^(?:screen|print)$/u.test(media)) throw refuse("--media is screen or print.");
+  if (on.has("transparent") && type !== "png") throw refuse("only a .png can be transparent.");
   const element = one.get("element"), full = on.has("full"), tiles = on.has("tiles"), scheme = one.get("scheme");
   if (scheme !== undefined && !/^(?:dark|light|no-preference)$/u.test(scheme)) throw refuse("--color-scheme is dark or light.");
   if ([full || tiles, element !== undefined, at.length > 0].filter(Boolean).length > 1) throw refuse("choose one of --full-page or --tiles, --at and --selector.");
   const root = one.has("root") ? path.resolve(cwd, one.get("root")!) : undefined;
   for (const page of pages) if (root && "file" in page && /^\.\.|^[a-z]:/iu.test(path.relative(root, page.file))) throw refuse(`${page.file} is not in the --root ${root}.`);
-  const chosen = (sizes.length ? sizes : [NAMED_SIZES.desktop!]).map(size => height === undefined ? size : { width: size.width, height });
+  const chosen = (sizes.length ? sizes : [on.has("mobile") ? NAMED_SIZES.phone! : NAMED_SIZES.desktop!]).map(size => ({ ...size, ...(height === undefined ? {} : { height }), ...(on.has("mobile") && size.width < 1_100 ? { mobile: true } : {}) }));
   if (pages.length * chosen.length > MAX_SHOTS) throw refuse(`${pages.length * chosen.length} pages and widths; ${MAX_SHOTS} at most in one command.`);
   const wait = one.get("wait"), sheet = one.get("sheet"), columns = one.get("columns"), quality = one.get("quality"), scale = one.get("scale");
   return { pages, images, sizes: chosen.filter((size, index) => chosen.findIndex(other => other.width === size.width && other.height === size.height) === index), at, full: full || tiles, tiles,
     ...(element === undefined ? {} : { element }), ...(wait === undefined ? {} : { waitMs: duration(wait, "wait") }), ...(one.has("waitFor") ? { waitFor: one.get("waitFor")! } : {}),
     scale: scale === undefined ? 1 : decimal(scale, "scale", 0.25, 4), dark: on.has("dark") || scheme === "dark", reduceMotion: on.has("motion"),
-    jpeg: type !== "png", quality: quality === undefined ? 85 : whole(quality, "quality", 1, 100), timeoutMs: one.has("timeout") ? duration(one.get("timeout")!, "timeout") : 30_000,
+    jpeg: type !== "png" && !pdf, transparent: on.has("transparent"), ...(pdf ? { paper: paperOf(sheetSize ?? "letter", on.has("landscape")) } : {}), ...(media === undefined ? {} : { media }), quality: quality === undefined ? 85 : whole(quality, "quality", 1, 100), timeoutMs: one.has("timeout") ? duration(one.get("timeout")!, "timeout") : 30_000,
     ...(root === undefined ? {} : { root }), ...(file === undefined ? {} : { file }),
     out: file ? path.dirname(file) : out === undefined ? path.join(os.tmpdir(), `newton-browser-shots-${randomBytes(3).toString("hex")}`) : path.resolve(cwd, out),
     ...(sheet === undefined ? {} : { sheet: sheet && path.resolve(cwd, sheet) }), ...(columns === undefined ? {} : { columns: whole(columns, "columns", 1, 20) }) };
@@ -106,8 +123,16 @@ function sizesOf(value: string, option: string): Size[] {
     if (width) return { width: whole(width, option, 200, 5_000), height: height ? whole(height, option, 100, 5_000) : Number(width) < 600 ? 844 : Number(width) < 1_000 ? 1_024 : 900 };
     const name = /phone|mobile|pixel|galaxy/iu.test(part) ? "phone" : /tablet|ipad/iu.test(part) ? "tablet" : /desktop|laptop/iu.test(part) ? "desktop" : undefined;
     if (!name) throw refuse(`--${option} takes widths (390,1440), sizes (390x844) or phone, tablet and desktop, not "${part.slice(0, 40)}".`);
-    return NAMED_SIZES[name]!;
+    // A device by name is that device, not only its width.
+    return option === "device" && name !== "desktop" ? { ...NAMED_SIZES[name]!, mobile: true } : NAMED_SIZES[name]!;
   });
+}
+/** `A4`, `letter`, `1280x720` (page pixels), `210x297mm`, `8.5x11in`. */
+function paperOf(value: string, landscape: boolean): Paper {
+  const [, width, height, unit = "px"] = /^(\d+(?:\.\d+)?)\s*(?:px)?[x×](\d+(?:\.\d+)?)\s*(px|mm|cm|in)?$/iu.exec(value.trim()) ?? [], inch = { px: 96, mm: 25.4, cm: 2.54, in: 1 }[unit.toLowerCase()]!;
+  const paper = width ? { width: Number(width) / inch, height: Number(height) / inch } : PAPERS[value.trim().toLowerCase()];
+  if (!paper || Math.min(paper.width, paper.height) < 1 || Math.max(paper.width, paper.height) > 200) throw refuse(`--paper is ${Object.keys(PAPERS).join(", ")} or a size (1280x720, 210x297mm), not "${value.slice(0, 40)}".`);
+  return landscape && paper.width < paper.height ? { width: paper.height, height: paper.width } : paper;
 }
 function decimal(value: string, option: string, least: number, most: number): number {
   const number = Number(value);
@@ -138,7 +163,7 @@ function addresses(given: readonly string[], base: string | undefined, sheet: bo
     // A file may be written with the query or anchor its page reads.
     const cut = fs.existsSync(local.file) ? -1 : local.file.search(/[?#]/u);
     const file = cut < 0 ? local.file : local.file.slice(0, cut), suffix = local.suffix || (cut < 0 ? "" : local.file.slice(cut));
-    if (IMAGE.test(file)) { (fs.existsSync(file) ? images : absent).push(file); continue; }
+    if (SAVED.test(file)) { (fs.existsSync(file) && IMAGE.test(file) ? images : absent).push(file); continue; }
     if (fs.existsSync(file)) {
       const page = fs.statSync(file).isDirectory() ? path.join(file, "index.html") : file;
       if (!fs.existsSync(page)) throw refuse(`${file} is a folder with no index.html; give its pages.`);
@@ -153,7 +178,7 @@ function addresses(given: readonly string[], base: string | undefined, sheet: bo
   }
   // `page out.png`: a last image beside pages is where to save, unless a sheet is asked for that would hold it.
   const last = given.at(-1);
-  const trailing = pages.length && !sheet && last !== undefined && IMAGE.test(last) && images.length + absent.length === 1 ? last : undefined;
+  const trailing = pages.length && !sheet && last !== undefined && SAVED.test(last) && images.length + absent.length === 1 ? last : undefined;
   if (absent.length && trailing === undefined) throw refuse(`there is no picture ${absent[0]}.`);
   return { pages, images: trailing === undefined ? images : [], ...(trailing === undefined ? {} : { trailing }) };
 }
@@ -225,7 +250,7 @@ async function sideBySide<T>(items: Iterable<T>, run: (item: T) => Promise<void>
 function freeName(plan: PicturesPlan, shot: Shot, total: number, used: Set<string>): string {
   const wide = plan.sizes.filter(size => size.width === shot.size.width).length > 1 ? `${shot.size.width}x${shot.size.height}` : String(shot.size.width);
   const own = plan.file ? path.basename(plan.file).replace(/\.[^.]+$/u, "") : undefined;
-  const base = own === undefined ? `${shot.page.name}-${wide}` : total === 1 ? own : plan.pages.length === 1 ? `${own}-${wide}` : `${own}-${shot.page.name}-${wide}`;
+  const base = own === undefined ? plan.paper ? shot.page.name : `${shot.page.name}-${wide}` : total === 1 ? own : plan.paper ? `${own}-${shot.page.name}` : plan.pages.length === 1 ? `${own}-${wide}` : `${own}-${shot.page.name}-${wide}`;
   let name = base;
   for (let copy = 2; used.has(name.toLowerCase()); copy++) name = `${base}-${copy}`;
   used.add(name.toLowerCase());
@@ -233,7 +258,7 @@ function freeName(plan: PicturesPlan, shot: Shot, total: number, used: Set<strin
 }
 const lines = (shot: Shot): string[] => {
   const where = "url" in shot.page ? shot.page.url : `${shot.page.file}${shot.page.suffix}`, shown = [...new Set(shot.problems)];
-  return [...shot.pictures.map(picture => `${picture.file}  ${picture.width}x${picture.height}`), ...(shot.failed ? [`FAILED  ${where} at ${shot.size.width}: ${shown.shift() ?? "no picture"}`] : []),
+  return [...shot.pictures.map(picture => `${picture.file}  ${picture.pages === undefined ? `${picture.width}x${picture.height}` : `${picture.pages} page${picture.pages === 1 ? "" : "s"}`}`), ...(shot.failed ? [`FAILED  ${where} at ${shot.size.width}: ${shown.shift() ?? "no picture"}`] : []),
     ...shown.slice(0, 5).map(problem => `    ${problem}`), ...(shown.length > 5 ? [`    and ${shown.length - 5} more problems`] : [])];
 };
 function reason(error: unknown): string {
@@ -255,7 +280,7 @@ class Tabs {
     this.wire = wire; this.token = token;
     wire.onEvent(event => { if (event.sessionId) this.open_.get(event.sessionId)?.event(event.method, event.params); });
   }
-  async open(size: Size, look: Pick<PicturesPlan, "scale" | "dark" | "reduceMotion">): Promise<Tab> {
+  async open(size: Size, look: Pick<PicturesPlan, "scale" | "dark" | "reduceMotion"> & Partial<Pick<PicturesPlan, "transparent" | "media">>): Promise<Tab> {
     const { browserContextId } = await this.wire.send("Target.createBrowserContext", {});
     const { targetId } = await this.wire.send("Target.createTarget", { url: "about:blank", browserContextId });
     const sessionId = String((await this.wire.send("Target.attachToTarget", { targetId, flatten: true })).sessionId);
@@ -265,9 +290,16 @@ class Tabs {
     await this.wire.send("Storage.setCookies", { browserContextId, cookies: [{ name: COOKIE, value: this.token, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Strict" }] });
     await Promise.all(["Page.enable", "Network.enable", "Runtime.enable", "Log.enable"].map(method => tab.send(method)));
     await tab.send("Emulation.setScrollbarsHidden", { hidden: true });
-    await tab.send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: look.scale, mobile: false });
+    await tab.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: look.scale, mobile: size.mobile === true });
+    if (size.mobile) {
+      const version = /Chrome\/(\d+)/u.exec(String((await this.wire.send("Browser.getVersion", {})).userAgent))?.[1] ?? "140";
+      const brands = ["Chromium", "Google Chrome"].map(brand => ({ brand, version }));
+      await tab.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await tab.send("Emulation.setUserAgentOverride", { userAgent: `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version}.0.0.0 Mobile Safari/537.36`, userAgentMetadata: { brands, platform: "Android", platformVersion: "10", architecture: "", model: "", mobile: true } });
+    }
+    if (look.transparent) await tab.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
     const features = [...(look.dark ? [{ name: "prefers-color-scheme", value: "dark" }] : []), ...(look.reduceMotion ? [{ name: "prefers-reduced-motion", value: "reduce" }] : [])];
-    if (features.length) await tab.send("Emulation.setEmulatedMedia", { features });
+    if (features.length || look.media) await tab.send("Emulation.setEmulatedMedia", { features, ...(look.media ? { media: look.media } : {}) });
     return tab;
   }
 }
@@ -276,13 +308,16 @@ class Tab {
   readonly send: (method: string, params?: Params) => Promise<Params>;
   readonly close: () => Promise<void>;
   server: LocalFolder | undefined;
-  private readonly size: Size;
+  /** The window in the page's own pixels: a phone shows a page made without a phone in mind smaller. */
+  private size: Size;
+  private readonly window: Size;
+  private shrunk = 1;
   private readonly scale: number;
   readonly found: string[] = [];
   private readonly loading = new Map<string, string>();
   private lastRequest = 0;
   private loaded = false;
-  constructor(size: Size, scale: number, send: (method: string, params?: Params) => Promise<Params>, close: () => Promise<void>) { this.size = size; this.scale = scale; this.send = send; this.close = close; }
+  constructor(size: Size, scale: number, send: (method: string, params?: Params) => Promise<Params>, close: () => Promise<void>) { this.size = this.window = size; this.scale = scale; this.send = send; this.close = close; }
   event(method: string, params: Params): void {
     const id = String(params.requestId ?? "");
     if (method === "Page.loadEventFired") this.loaded = true;
@@ -314,6 +349,14 @@ class Tab {
     await this.quiet(5_000);
     if (plan.waitFor !== undefined && !await this.box(plan.waitFor, Math.max(2_000, until - performance.now()))) { shot.failed = true; shot.problems.push(`${plan.waitFor} did not appear`); }
     await pause(plan.waitMs ?? 500);
+    if (this.size.mobile) {
+      const view = object((await this.send("Page.getLayoutMetrics")).cssVisualViewport), width = Math.round(Number(view.clientWidth));
+      if (width > this.window.width + 1) {
+        this.shrunk = this.window.width / width; this.size = { ...this.window, width, height: Math.round(this.window.height / this.shrunk) };
+        shot.problems.push(`shown smaller, as a phone does: the page is laid out ${width} wide`);
+      }
+    }
+    if (plan.paper) { await this.walk(shot); shot.pictures.push(await this.pdf(plan.paper, path.join(plan.out, `${name}.pdf`))); return; }
     const wide = await this.layout();
     if (wide.contentWidth > this.size.width + 1) shot.problems.push(`scrolls sideways: the page is ${wide.contentWidth} wide`);
     const save = async (clip: Params, label: string) => { shot.pictures.push(await this.save(clip, plan, path.join(plan.out, `${name}${label}`))); };
@@ -337,7 +380,7 @@ class Tab {
       }
     } else if (plan.full) {
       const height = await this.walk(shot);
-      const part = plan.tiles ? this.size.height : Math.floor(MAX_SIDE / this.scale), parts = Math.max(1, Math.ceil((height - 1) / part));
+      const part = plan.tiles ? this.size.height : Math.floor(MAX_SIDE / this.scale / this.shrunk), parts = Math.max(1, Math.ceil((height - 1) / part));
       if (parts > 1 && !plan.tiles) shot.problems.push(`${height} high, more than one picture holds: saved in ${parts} parts`);
       for (let index = 0; index < parts; index++) await save({ x: 0, y: index * part, width: this.size.width, height: Math.min(part, height - index * part) }, parts > 1 ? `-${String(index + 1).padStart(2, "0")}` : "");
     } else await save({ x: 0, y: (await this.layout()).pageY, ...this.size }, "");
@@ -375,7 +418,7 @@ class Tab {
   /** One turn of the mouse wheel at the page's edge, clear of what scrolls inside it. Whether the page moved, once it stands still. */
   private async wheel(deltaY: number): Promise<boolean> {
     const from = (await this.layout()).pageY, asked = performance.now();
-    await this.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 2, y: Math.round(this.size.height / 2), deltaX: 0, deltaY });
+    await this.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 2, y: Math.round(this.window.height / 2), deltaX: 0, deltaY: deltaY * this.shrunk });
     // The wheel glides, and a busy page moves in jumps: there, or still for a while.
     for (let last = from, since = asked;;) {
       await pause(30);
@@ -409,16 +452,25 @@ class Tab {
       await pause(100);
     }
   }
-  private async save(clip: Params, plan: Pick<PicturesPlan, "jpeg" | "quality">, base: string): Promise<Picture> {
+  private async pdf(paper: Paper, file: string): Promise<Picture> {
+    const { stream } = await this.send("Page.printToPDF", { paperWidth: paper.width, paperHeight: paper.height, marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0, printBackground: true, preferCSSPageSize: true, transferMode: "ReturnAsStream" });
+    const parts: Buffer[] = [];
+    for (let end = false; !end;) { const part = await this.send("IO.read", { handle: stream, size: 1_048_576 }); parts.push(Buffer.from(String(part.data), part.base64Encoded ? "base64" : "latin1")); end = part.eof === true; }
+    await this.send("IO.close", { handle: stream });
+    const bytes = Buffer.concat(parts);
+    fs.writeFileSync(file, bytes);
+    return { file, width: 0, height: 0, pages: bytes.toString("latin1").match(/\/Type\s*\/Page\b/gu)?.length ?? 0 };
+  }
+  private async save(clip: Params, plan: Pick<PicturesPlan, "jpeg" | "quality"> & { transparent?: boolean }, base: string): Promise<Picture> {
     const beyond = Number(clip.width) > this.size.width || Number(clip.height) > this.size.height || Math.abs((await this.layout()).pageY - Number(clip.y)) > 1;
-    const shoot = (format: "png" | "jpeg", quality?: number) => this.send("Page.captureScreenshot", { format, ...(quality === undefined ? {} : { quality }), clip: { ...clip, scale: 1 }, captureBeyondViewport: beyond || Number(clip.x) > 0 });
+    const shoot = (format: "png" | "jpeg", quality?: number) => this.send("Page.captureScreenshot", { format, ...(quality === undefined ? {} : { quality }), clip: { ...clip, scale: this.shrunk }, captureBeyondViewport: beyond || Number(clip.x) > 0 });
     let jpeg = plan.jpeg, taken = await shoot(jpeg ? "jpeg" : "png", jpeg ? plan.quality : undefined).catch(error => { if (!/too_large/u.test((error as Error).message)) throw error; return undefined; });
     // One the browser's pipe does not hold as a PNG is saved as a JPEG.
-    for (const quality of [80, 55, 30]) if (!taken) { jpeg = true; taken = await shoot("jpeg", quality).catch(() => undefined); }
+    for (const quality of plan.transparent ? [] : [80, 55, 30]) if (!taken) { jpeg = true; taken = await shoot("jpeg", quality).catch(() => undefined); }
     if (typeof taken?.data !== "string") throw new Error("the picture is too large; use --tiles or a smaller --scale");
     const file = `${base}.${jpeg ? "jpg" : "png"}`;
     fs.writeFileSync(file, Buffer.from(taken.data, "base64"));
-    return { file, width: Math.round(Number(clip.width) * this.scale), height: Math.round(Number(clip.height) * this.scale) };
+    return { file, width: Math.round(Number(clip.width) * this.scale * this.shrunk), height: Math.round(Number(clip.height) * this.scale * this.shrunk) };
   }
 }
 
