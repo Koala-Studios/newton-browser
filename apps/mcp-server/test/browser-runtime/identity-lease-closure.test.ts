@@ -3,9 +3,9 @@ import test from "node:test";
 
 import {
   createIdentityLeaseClosureVerifier,
-  type IdentityLeaseProcessListProvider,
-  type IdentityLeaseProcessTableEntry,
-} from "../../src/browser-runtime/identity-lease-closure.ts";
+  type ProcessListProvider,
+} from "../../src/browser-runtime/browser-closure.ts";
+import type { ProcessTableEntry } from "../../src/browser-runtime/process-table.ts";
 
 const WINDOWS_SOURCE = Object.freeze({
   userDataRoot: "C:\\Users\\Operator\\AppData\\Local\\NewtonBrowser\\identities\\nbi_0123456789abcdef0123456789abcdef",
@@ -61,7 +61,7 @@ test("browser rows without command-line ownership evidence fail closed while ano
 });
 
 test("provider errors, malformed tables, duplicate PIDs, and ancestry cycles never prove closure", () => {
-  const providers: IdentityLeaseProcessListProvider[] = [
+  const providers: ProcessListProvider[] = [
     () => { throw new Error("private process failure"); },
     () => null as never,
     () => [processEntry({ pid: 0 })],
@@ -80,7 +80,7 @@ test("provider errors, malformed tables, duplicate PIDs, and ancestry cycles nev
 
 test("identity paths stay private from the provider and invalid recovery facts are refused", () => {
   const calls: string[] = [];
-  const processListProvider: IdentityLeaseProcessListProvider = (platform) => {
+  const processListProvider: ProcessListProvider = (platform) => {
     calls.push(platform);
     return [processEntry({ pid: 300, executable: "python.exe", commandLine: "python.exe worker.py" })];
   };
@@ -96,7 +96,7 @@ test("identity paths stay private from the provider and invalid recovery facts a
   assert.deepEqual(calls, ["win32"], "invalid facts are rejected before process enumeration");
 });
 
-function verifier(entries: readonly IdentityLeaseProcessTableEntry[]) {
+function verifier(entries: readonly ProcessTableEntry[]) {
   return createIdentityLeaseClosureVerifier({
     browserFamily: "chrome",
     platform: "win32",
@@ -104,7 +104,7 @@ function verifier(entries: readonly IdentityLeaseProcessTableEntry[]) {
   });
 }
 
-function processEntry(overrides: Partial<IdentityLeaseProcessTableEntry> = {}): IdentityLeaseProcessTableEntry {
+function processEntry(overrides: Partial<ProcessTableEntry> = {}): ProcessTableEntry {
   return {
     pid: 100,
     parentPid: 10,

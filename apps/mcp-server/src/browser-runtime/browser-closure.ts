@@ -1,44 +1,68 @@
-import { spawnSync } from "node:child_process";
 import path from "node:path";
 
-import type { IdentityLeaseClosureVerifier } from "./profile-store.ts";
+import { readProcessTable, readProcessTableSync, type ProcessTableEntry } from "./process-table.ts";
+import type { IdentityLeaseClosureVerifier, SourceClosureVerifier } from "./profile-store.ts";
 
-const PROCESS_OUTPUT_LIMIT = 4 * 1024 * 1024;
 const PROCESS_COUNT_LIMIT = 32_768;
 const PROCESS_FIELD_LIMIT = 128 * 1024;
 
-export type IdentityLeaseProcessTableEntry = Readonly<{
-  pid: number;
-  parentPid: number;
-  executable: string | null;
-  commandLine: string | null;
-}>;
+export type ProcessListProvider = (platform: NodeJS.Platform) => readonly ProcessTableEntry[];
 
-export type IdentityLeaseProcessListProvider = (
-  platform: NodeJS.Platform,
-) => readonly IdentityLeaseProcessTableEntry[];
-
-export type IdentityLeaseClosureVerifierOptions = Readonly<{
+export type ClosureVerifierOptions = Readonly<{
   browserFamily: "chrome" | "edge";
   platform?: NodeJS.Platform;
-  processListProvider?: IdentityLeaseProcessListProvider;
+  processListProvider?: ProcessListProvider;
 }>;
 
-export function createIdentityLeaseClosureVerifier(
-  options: IdentityLeaseClosureVerifierOptions,
-): IdentityLeaseClosureVerifier {
+/** No process of the family runs at all: the proof before a person's own browser profile is copied. */
+export function createProfileSourceClosureVerifier(options: ClosureVerifierOptions): SourceClosureVerifier {
   const family = options?.browserFamily;
   const platform = options?.platform ?? process.platform;
-  const provider = options?.processListProvider ?? systemProcessList;
+  // Windows detection reads the executable only: other processes' arguments may hold line breaks and are not needed.
+  const provider = options?.processListProvider ?? (from => readProcessTableSync(from, from !== "win32"));
   return (source) => {
     try {
       if ((family !== "chrome" && family !== "edge") || !supportedPlatform(platform)
         || typeof provider !== "function" || !validSource(source, platform)) return false;
       const processes = provider(platform);
       if (!Array.isArray(processes) || processes.length > PROCESS_COUNT_LIMIT) return false;
-      const byPid = new Map<number, IdentityLeaseProcessTableEntry>();
       for (const entry of processes) {
-        if (!validEntry(entry) || byPid.has(entry.pid)) return false;
+        if (!validEntry(entry, false)) return false;
+        const detected = detectBrowserFamilies(entry);
+        // Deliberately exempt no PID, including Newton's own. Without an
+        // independently proven executable + profile binding, exclusion could
+        // turn an active source into a false closure proof.
+        if (detected.size > 1 || detected.has(family)) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+export async function freshIdentityClosureVerifier(browserFamily: "chrome" | "edge"): Promise<IdentityLeaseClosureVerifier> {
+  const table = await readProcessTable({ ownership: true });
+  return createIdentityLeaseClosureVerifier({ browserFamily, processListProvider: () => table });
+}
+
+/** No process descends from the recorded host or uses this exact Newton identity; the person's own browser may run. */
+export function createIdentityLeaseClosureVerifier(
+  options: ClosureVerifierOptions,
+): IdentityLeaseClosureVerifier {
+  const family = options?.browserFamily;
+  const platform = options?.platform ?? process.platform;
+  const provider = options?.processListProvider ?? (from => readProcessTableSync(from, true));
+  return (source) => {
+    try {
+      if ((family !== "chrome" && family !== "edge") || !supportedPlatform(platform)
+        || typeof provider !== "function" || !validSource(source, platform)
+        || !Number.isSafeInteger(source.recordedHostPid) || source.recordedHostPid <= 0) return false;
+      const processes = provider(platform);
+      if (!Array.isArray(processes) || processes.length > PROCESS_COUNT_LIMIT) return false;
+      const byPid = new Map<number, ProcessTableEntry>();
+      for (const entry of processes) {
+        if (!validEntry(entry, true) || byPid.has(entry.pid)) return false;
         byPid.set(entry.pid, entry);
       }
       if (byPid.has(source.recordedHostPid)) return false;
@@ -57,93 +81,10 @@ export function createIdentityLeaseClosureVerifier(
   };
 }
 
-const systemProcessList: IdentityLeaseProcessListProvider = (platform) => {
-  if (platform === "win32") return windowsProcessList();
-  if (platform === "darwin" || platform === "linux") return unixProcessList();
-  throw new Error("process_table_unsupported");
-};
-
-function windowsProcessList(): readonly IdentityLeaseProcessTableEntry[] {
-  const script = [
-    "$ErrorActionPreference='Stop'",
-    "$items=@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -gt 0 } | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine)",
-    "ConvertTo-Json -InputObject $items -Compress -Depth 3",
-  ].join(";");
-  const result = spawnSync("powershell.exe", [
-    "-NoLogo",
-    "-NoProfile",
-    "-NonInteractive",
-    "-ExecutionPolicy", "Bypass",
-    "-Command", script,
-  ], {
-    encoding: "utf8",
-    windowsHide: true,
-    maxBuffer: PROCESS_OUTPUT_LIMIT,
-  });
-  const output = checkedCommandOutput(result);
-  let parsed: unknown;
-  try { parsed = JSON.parse(output.replace(/^\uFEFF/u, "")); }
-  catch { throw new Error("process_table_malformed"); }
-  if (!Array.isArray(parsed)) throw new Error("process_table_malformed");
-  return parsed.map((value) => {
-    if (!record(value)) throw new Error("process_table_malformed");
-    const pid = value.ProcessId;
-    const parentPid = value.ParentProcessId;
-    const name = nullableString(value.Name);
-    const executablePath = nullableString(value.ExecutablePath);
-    const commandLine = nullableString(value.CommandLine, true);
-    if (!Number.isSafeInteger(pid) || Number(pid) <= 0
-      || !Number.isSafeInteger(parentPid) || Number(parentPid) < 0
-      || name === undefined || executablePath === undefined || commandLine === undefined) {
-      throw new Error("process_table_malformed");
-    }
-    return {
-      pid: Number(pid),
-      parentPid: Number(parentPid),
-      executable: executablePath ?? name,
-      commandLine,
-    };
-  });
-}
-
-function unixProcessList(): readonly IdentityLeaseProcessTableEntry[] {
-  const result = spawnSync("ps", ["-axww", "-o", "pid=", "-o", "ppid=", "-o", "command="], {
-    encoding: "utf8",
-    maxBuffer: PROCESS_OUTPUT_LIMIT,
-  });
-  const output = checkedCommandOutput(result);
-  if (output.length === 0) throw new Error("process_table_malformed");
-  const entries: IdentityLeaseProcessTableEntry[] = [];
-  for (const line of output.split(/\r?\n/u)) {
-    if (line.length === 0) continue;
-    const matched = /^\s*(\d+)\s+(\d+)\s+(.+)$/u.exec(line);
-    if (!matched) throw new Error("process_table_malformed");
-    const pid = Number(matched[1]);
-    const parentPid = Number(matched[2]);
-    const commandLine = matched[3] ?? "";
-    if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(parentPid) || parentPid < 0
-      || !validField(commandLine)) throw new Error("process_table_malformed");
-    entries.push({ pid, parentPid, executable: null, commandLine });
-    if (entries.length > PROCESS_COUNT_LIMIT) throw new Error("process_table_truncated");
-  }
-  if (entries.length === 0) throw new Error("process_table_malformed");
-  return entries;
-}
-
-function checkedCommandOutput(result: ReturnType<typeof spawnSync>): string {
-  if (result.error || result.status !== 0 || result.signal !== null || typeof result.stdout !== "string"
-    || Buffer.byteLength(result.stdout, "utf8") >= PROCESS_OUTPUT_LIMIT) {
-    throw new Error(result.error && "code" in result.error && result.error.code === "ENOBUFS"
-      ? "process_table_truncated"
-      : "process_table_failed");
-  }
-  return result.stdout;
-}
-
 function descendsFrom(
-  entry: IdentityLeaseProcessTableEntry,
+  entry: ProcessTableEntry,
   recordedHostPid: number,
-  byPid: ReadonlyMap<number, IdentityLeaseProcessTableEntry>,
+  byPid: ReadonlyMap<number, ProcessTableEntry>,
 ): boolean {
   let parentPid = entry.parentPid;
   const seen = new Set<number>([entry.pid]);
@@ -188,7 +129,7 @@ function usesExactUserDataRoot(commandLine: string, userDataRoot: string, platfo
   return false;
 }
 
-function detectBrowserFamilies(entry: IdentityLeaseProcessTableEntry): Set<"chrome" | "edge"> {
+function detectBrowserFamilies(entry: ProcessTableEntry): Set<"chrome" | "edge"> {
   const families = new Set<"chrome" | "edge">();
   const executable = entry.executable?.toLocaleLowerCase("en-US") ?? "";
   const leadingCommand = entry.executable === null
@@ -212,16 +153,18 @@ function leadingProcessCommand(commandLine: string): string {
     const end = trimmed.indexOf(quote, 1);
     return end > 1 ? trimmed.slice(1, end) : "";
   }
+  // Linux Chromium executables do not contain spaces. macOS app bundles do;
+  // match their fixed leading bundle path without inspecting later arguments.
   const mac = /^(\/Applications\/(?:Google Chrome|Microsoft Edge)\.app\/Contents\/MacOS\/(?:Google Chrome|Microsoft Edge))(?:\s|$)/iu.exec(trimmed);
   if (mac?.[1]) return mac[1];
   return trimmed.split(/\s+/u, 1)[0] ?? "";
 }
 
-function validEntry(value: unknown): value is IdentityLeaseProcessTableEntry {
+function validEntry(value: unknown, commandLineBreaks: boolean): value is ProcessTableEntry {
   if (!record(value) || !Number.isSafeInteger(value.pid) || Number(value.pid) <= 0
     || !Number.isSafeInteger(value.parentPid) || Number(value.parentPid) < 0) return false;
   if (value.executable !== null && !validField(value.executable)) return false;
-  if (value.commandLine !== null && !validField(value.commandLine, true)) return false;
+  if (value.commandLine !== null && !validField(value.commandLine, commandLineBreaks)) return false;
   return value.executable !== null || value.commandLine !== null;
 }
 
@@ -230,23 +173,13 @@ function validField(value: unknown, allowLineBreaks = false): value is string {
     && !value.includes("\0") && (allowLineBreaks || (!value.includes("\n") && !value.includes("\r")));
 }
 
-function nullableString(value: unknown, allowLineBreaks = false): string | null | undefined {
-  if (value === null) return null;
-  return validField(value, allowLineBreaks) ? value : undefined;
-}
-
-function validSource(source: Readonly<{
-  userDataRoot: string;
-  profileDirectory: string;
-  recordedHostPid: number;
-}>, platform: NodeJS.Platform): boolean {
+function validSource(source: Readonly<{ userDataRoot: string; profileDirectory: string }>, platform: NodeJS.Platform): boolean {
   const paths = platform === "win32" ? path.win32 : path.posix;
   return Boolean(source && typeof source.userDataRoot === "string" && paths.isAbsolute(source.userDataRoot)
     && source.userDataRoot.length <= PROCESS_FIELD_LIMIT && !source.userDataRoot.includes("\0")
     && typeof source.profileDirectory === "string" && source.profileDirectory.length > 0
     && source.profileDirectory.length <= 128 && paths.basename(source.profileDirectory) === source.profileDirectory
-    && !source.profileDirectory.includes("\0") && Number.isSafeInteger(source.recordedHostPid)
-    && source.recordedHostPid > 0);
+    && !source.profileDirectory.includes("\0"));
 }
 
 function supportedPlatform(platform: NodeJS.Platform): boolean {

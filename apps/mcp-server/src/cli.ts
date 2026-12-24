@@ -9,8 +9,7 @@ import {updateInstalledAdapter,recoverInstalledAdapter} from './adapter-update-t
 import {openUpdateJournal} from './adapter-update-journal.ts';
 import { discoverBrowserExecutable } from "./browser-runtime/browser-discovery.ts";
 import { dispatchIdentityCommand } from "./browser-runtime/identity-cli.ts";
-import { createIdentityLeaseClosureVerifier } from "./browser-runtime/identity-lease-closure.ts";
-import { createProfileSourceClosureVerifier } from "./browser-runtime/profile-closure.ts";
+import { createIdentityLeaseClosureVerifier, createProfileSourceClosureVerifier } from "./browser-runtime/browser-closure.ts";
 import { openProfileStore } from "./browser-runtime/profile-store.ts";
 import { LoginSource } from "./browser-runtime/login-source.ts";
 import { runLiveDoctor, setupBrowser } from "./browser-runtime/setup-cli.ts";

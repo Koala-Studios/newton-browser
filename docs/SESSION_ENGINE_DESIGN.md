@@ -507,7 +507,7 @@ The file names below identify today's responsibility, not mandated names for eve
 | `input-dispatcher.ts` | Retain useful trusted-input and release semantics; add dispatch recording/deadline propagation; replace synthetic select path |
 | `core/protocol.ts`, host result shaping, `agent-output.ts` | One typed receipt schema and one external projection; eliminate generic records and competing status translations at these boundaries |
 | `core/redaction.ts` | Redact structured evidence; remove hidden presentation cap; one serializer enforces final budget |
-| `identity-lease-closure.ts` / `profile-closure.ts` | Shared asynchronous bounded process-table reader; preserve distinct closure proof rules |
+| `browser-closure.ts` | Shared asynchronous bounded process-table reader; preserve distinct closure proof rules |
 | `owned-browser-runtime.ts`, guardian, pipe, identity store | Retain under integration tests; targeted changes only where ownership/deadline contract requires them |
 
 Do not mechanically move all 3,935 driver lines into smaller files. First define the

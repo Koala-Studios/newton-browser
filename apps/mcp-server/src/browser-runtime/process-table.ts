@@ -1,26 +1,49 @@
-import { spawn } from "node:child_process";
-import type { IdentityLeaseProcessTableEntry } from "./identity-lease-closure.ts";
+import { spawn, spawnSync } from "node:child_process";
+
+export type ProcessTableEntry = Readonly<{
+  pid: number;
+  parentPid: number;
+  executable: string | null;
+  commandLine: string | null;
+}>;
+const OUTPUT_LIMIT = 4 * 1024 * 1024;
 
 /** A scan is a fresh proof input. No negative-result cache survives a launch. */
-export async function readProcessTable(options: { ownership: boolean; signal?: AbortSignal; timeoutMs?: number; platform?: NodeJS.Platform } ): Promise<readonly IdentityLeaseProcessTableEntry[]> {
-  const platform = options.platform ?? process.platform;
-  if (!["win32", "linux", "darwin"].includes(platform)) throw new Error("process_table_unsupported");
-  const fields = options.ownership ? "ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine" : "ProcessId,ParentProcessId,Name,ExecutablePath";
-  const command = platform === "win32" ? "powershell.exe" : "ps";
-  const args = platform === "win32" ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-    `$ErrorActionPreference='Stop'; ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -gt 0 } | Select-Object ${fields}) -Compress -Depth 3`]
-    : ["-axww", "-o", "pid=", "-o", "ppid=", "-o", options.ownership ? "command=" : "comm="];
-  const output = await boundedProcessOutput(command, args, options);
-  let rows: IdentityLeaseProcessTableEntry[];
+export async function readProcessTable(options: { ownership: boolean; signal?: AbortSignal; timeoutMs?: number; platform?: NodeJS.Platform } ): Promise<readonly ProcessTableEntry[]> {
+  const platform = options.platform ?? process.platform, [command, args] = tableCommand(platform, options.ownership);
+  return parseTable(await boundedProcessOutput(command, args, options), platform, options.ownership);
+}
+
+/** The same scan for the identity command, whose profile copy proves closure again between its own synchronous steps. */
+export function readProcessTableSync(platform: NodeJS.Platform, ownership: boolean): readonly ProcessTableEntry[] {
+  const [command, args] = tableCommand(platform, ownership);
+  const { error, status, signal, stdout } = spawnSync(command, platform === "win32" ? ["-ExecutionPolicy", "Bypass", ...args] : args,
+    { encoding: "utf8", windowsHide: true, maxBuffer: OUTPUT_LIMIT });
+  if (error || status !== 0 || signal !== null || Buffer.byteLength(stdout, "utf8") >= OUTPUT_LIMIT) throw new Error("process_table_failed");
+  return parseTable(stdout, platform, ownership);
+}
+
+/** `ownership` asks for command lines too, which say whose browser a process is. */
+function tableCommand(platform: NodeJS.Platform, ownership: boolean): [string, string[]] {
+  if (platform === "win32") return ["powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+    `$ErrorActionPreference='Stop'; ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -gt 0 } | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath${ownership ? ",CommandLine" : ""}) -Compress -Depth 3`]];
+  if (platform !== "linux" && platform !== "darwin") throw new Error("process_table_unsupported");
+  return ["ps", ["-axww", "-o", "pid=", "-o", "ppid=", "-o", ownership ? "command=" : "comm="]];
+}
+
+function parseTable(output: string, platform: NodeJS.Platform, ownership: boolean): readonly ProcessTableEntry[] {
+  let rows: ProcessTableEntry[];
   if (platform === "win32") {
     const parsed: unknown = JSON.parse(output.replace(/^\uFEFF/u, ""));
     if (!Array.isArray(parsed)) throw new Error("process_table_malformed");
-    rows = parsed.map(row => ({ pid: row.ProcessId, parentPid: row.ParentProcessId, executable: row.ExecutablePath ?? row.Name,
-      commandLine: options.ownership ? row.CommandLine ?? null : null }));
+    rows = parsed.map(row => {
+      if ([row.Name, row.ExecutablePath, ...(ownership ? [row.CommandLine] : [])].includes(undefined)) throw new Error("process_table_malformed");
+      return { pid: row.ProcessId, parentPid: row.ParentProcessId, executable: row.ExecutablePath ?? row.Name, commandLine: ownership ? row.CommandLine : null };
+    });
   } else rows = output.trim().split(/\r?\n/u).map(line => {
     const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/u.exec(line);
     if (!match) throw new Error("process_table_malformed");
-    return { pid: Number(match[1]), parentPid: Number(match[2]), executable: options.ownership ? null : match[3]!, commandLine: options.ownership ? match[3]! : null };
+    return { pid: Number(match[1]), parentPid: Number(match[2]), executable: ownership ? null : match[3]!, commandLine: ownership ? match[3]! : null };
   });
   const ids = new Set<number>();
   if (!rows.length || rows.length > 32768) throw new Error("process_table_malformed");
@@ -48,7 +71,7 @@ export function boundedProcessOutput(command: string, args: readonly string[], o
     const cleanup = () => { clearTimeout(timer); options.signal?.removeEventListener("abort", abort); };
     child.stdout.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
-      if (bytes >= 4 * 1024 * 1024) fail("process_table_truncated"); else chunks.push(chunk);
+      if (bytes >= OUTPUT_LIMIT) fail("process_table_truncated"); else chunks.push(chunk);
     });
     child.on("error", () => { cleanup(); reject(new Error("process_table_failed")); });
     child.on("close", code => {

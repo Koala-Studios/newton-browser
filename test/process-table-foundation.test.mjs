@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { boundedProcessOutput, readProcessTable } from '../apps/mcp-server/src/browser-runtime/process-table.ts';
+import { boundedProcessOutput, readProcessTable, readProcessTableSync } from '../apps/mcp-server/src/browser-runtime/process-table.ts';
 
 test('withheld helper EOF does not block timers and is cancelled within a bound', async () => {
   const controller = new AbortController(); let responsive = false;
@@ -14,4 +14,6 @@ test('oversized process output is unknown, never a truncated closure proof', asy
 test('real fresh process scan produces bounded executable metadata without arguments for family proof', async () => {
   const table = await readProcessTable({ ownership: false });
   assert.ok(table.length); assert.ok(table.every(row => row.commandLine === null));
+  const own = readProcessTableSync(process.platform, true).find(row => row.pid === process.pid);
+  assert.equal(own?.parentPid, process.ppid); assert.match(own.commandLine, /process-table-foundation|node/u);
 });

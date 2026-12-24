@@ -9,7 +9,7 @@ import type { BrowserDisplay } from "./chromium-process.ts";
 import { createNewtonIdentity, inspectNewtonIdentityLease, recoverStaleNewtonIdentityLease, removeNewtonIdentity, type NewtonProfileIdentity, type ProfileStore } from "./profile-store.ts";
 import { OwnedBrowserRuntime, launchOwnedBrowserRuntime } from "./owned-browser-runtime.ts";
 import { recoverProfileTransaction, STORE_TRANSACTION_STALE_MS } from "./profile-transaction-recovery.ts";
-import { freshIdentityClosureVerifier } from "./async-closure.ts";
+import { freshIdentityClosureVerifier } from "./browser-closure.ts";
 
 type Generation = Readonly<{ version: 1; sourceId: string; generation: string; identityId: string; browserFamily: "chrome" | "edge" }>;
 let activeCopies = 0;
