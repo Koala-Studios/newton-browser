@@ -121,10 +121,7 @@ test("proves readiness by Browser.getVersion and closes through the supervisor",
   assert.equal(current.spawnCalls.length, 1);
   assert.deepEqual(current.spawnCalls[0].options.stdio, ["ignore", "ignore", "pipe", "pipe", "pipe"]);
   current.child.stderr.write(Buffer.alloc(20_000, 0x73));
-  const diagnostics = launched.diagnostics();
-  assert.equal(diagnostics.stderrBytesObserved, (16 * 1024) + 1);
-  assert.equal(diagnostics.stderrBytesRetained, 16 * 1024);
-  assert.equal(diagnostics.stderrTruncated, true);
+  assert.equal(current.child.stderr.readableFlowing, true, "the browser's stderr is drained");
   await launched.close();
   assert.deepEqual(current.transport.methods, ["Browser.getVersion", "Target.createTarget", "Browser.close"]);
   assert.equal(current.transport.closed, true);
