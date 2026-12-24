@@ -21,7 +21,8 @@ import {
   profileStoreDirectory,
   resolveConfigDirectory,
 } from "./config.ts";
-import { INSTALL_CLIENTS, type InstallClient, runInstall } from "./install.ts";
+import { INSTALL_CLIENTS, type InstallClient, runInstall, serverInvocation } from "./install.ts";
+import { recordInstalledVersion } from "./installed-version.ts";
 import { NEWTON_BROWSER_VERSION, PACKAGE_METADATA } from "./package-metadata.ts";
 import { MAX_MCP_IN_FLIGHT_REQUESTS, MAX_MCP_LINE_BYTES, MODERN_MCP_PROTOCOL_VERSION } from "./modern-mcp-stdio.ts";
 import { EngineHost } from "./browser-runtime/engine-host.ts";
@@ -321,6 +322,7 @@ function runInstallCommand(args: string[]): string {
     lines.push(result.message);
     return lines.join("\n");
   }
+  if (!dryRun) { const { args: [entry], version } = serverInvocation(); recordInstalledVersion({ entry: entry!, version }); }
   if (dryRun && result.clientCommand) {
     lines.push(`Dry run - nothing changed. Planned: ${result.message}`, "", result.clientCommand.map(shellQuote).join(" "));
     return lines.join("\n");
@@ -342,7 +344,7 @@ export function firstUseLines(client: InstallClient, version?: string): string[]
   const name = client === "codex" ? "Codex" : client === "claude-code" ? "Claude Code" : "the client";
   return [
     version ? `Checked: the server starts and lists its browser tools (version ${version}).` : "Checked: the client configuration only.",
-    `Not checked: an agent using them. Start a new ${name} session (running sessions keep their old tools) and ask it to open a page with Newton Browser.`,
+    `Not checked: an agent using them. Start a new ${name} session (one already running takes this version up the next time it starts a browser session with none open) and ask it to open a page with Newton Browser.`,
     ...(client === "codex" ? ["If Codex stops before any browser call, update Codex: an older release can refuse the configured model or drop the server at startup."] : []),
     ...(client === "claude-code" ? ["If Claude Code reports an expired sign-in, run `claude auth login`, then start the session again."] : []),
   ];

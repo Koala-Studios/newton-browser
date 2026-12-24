@@ -176,6 +176,8 @@ export class EngineHost {
   siteNote(sessionId: string): { site: string; note: string } | undefined {
     return this.siteNotes?.take(sessionId, this.executors.get(sessionId)?.whereabouts()?.url);
   }
+  /** A browser or tab is open for a session, or about to be. One closed while idle counts for nothing here. */
+  get busy(): boolean { return this.starts.size > 0 || this.reopening.size > 0 || [...this.sessions.keys()].some(id => !this.opened.get(id)?.closed); }
   list() {
     return [...this.sessions.keys()].map(sessionId => ({ sessionId, state: this.sessions.get(sessionId)!.state, nextCommandId: this.sessions.get(sessionId)!.nextCommandId }));
   }

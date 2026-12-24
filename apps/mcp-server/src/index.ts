@@ -4,6 +4,9 @@ import { pathToFileURL } from "node:url";
 import { handleUtilityCommand, NEWTON_BROWSER_VERSION } from "./cli.ts";
 import { startNewtonBrowserMcpServer } from "./mcp-server.ts";
 
+/** How a server already running takes up this version. */
+export { openBrowserConnection } from "./mcp-server.ts";
+
 if (isMainModule(import.meta.url, process.argv[1])) {
   // Registrations from 0.7.23 and earlier pin the version they were made with. An in-place upgrade
   // left that pin stale and the server used to exit before the handshake, so the client only saw
