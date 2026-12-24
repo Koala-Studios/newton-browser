@@ -13,7 +13,7 @@ import { handleEngineMcp } from "../../apps/mcp-server/src/engine-mcp.ts";
 
 // An operator often keeps a site zoomed out. At 80% every picture of it was 56% larger than the page, a third of it
 // blank; above 100% its right and bottom edges were missing; and a password's mask was drawn beside the password.
-const PAGE = `<!doctype html><title>Zoomed</title><style>body{margin:0;height:3000px;background:#0f0}
+const PAGE = `<!doctype html><title>Zoomed</title><style>html{scrollbar-width:none}body{margin:0;height:3000px;background:#0f0}
 button{position:absolute;right:0;top:300px;width:100px;height:60px;border:0;background:#f00;color:#f00}
 input{position:absolute;left:500px;top:200px;width:200px;height:40px;border:0;padding:0;background:#00f;color:#00f}
 hr{position:absolute;margin:0;border:0;left:0;top:2000px;width:100px;height:100px;background:#ff0}</style>

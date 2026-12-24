@@ -37,5 +37,5 @@ test("a command on a tab Chrome detached says so, with Chrome's reason", async (
   const connection = existingPageConnection(client, root, []);
   for (const listener of listeners) listener({ type: "event", token: root, event: { method: "Newton.pageClosed", params: { reason: "target_closed" }, sessionId: null } });
   await assert.rejects(connection.wire.send("Page.getFrameTree", {}, "tab_7"),
-    error => error.code === "connection_lost" && error.detail === "Chrome detached the debugger from this tab (target_closed).");
+    error => error.code === "connection_lost" && /^Chrome detached the debugger from this tab \(target_closed\)\. If the tab is still open, another browser extension/u.test(error.detail));
 });
