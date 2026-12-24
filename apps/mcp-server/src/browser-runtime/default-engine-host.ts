@@ -103,7 +103,7 @@ export function collectOrphanedSessionCopies(env: NodeJS.ProcessEnv, liveNamespa
   return collectOrphanedIdentities(store, { keep, liveNamespaces: new Set(liveNamespaces), unleasedStaleAfterMs: 30 * 60_000 });
 }
 
-function resolveFamily(preference: "auto" | BrowserFamily, env: NodeJS.ProcessEnv): BrowserFamily {
+export function resolveFamily(preference: "auto" | BrowserFamily, env: NodeJS.ProcessEnv): BrowserFamily {
   if (preference !== "auto") return preference;
   if (env.NEWTON_BROWSER_BROWSER_EXECUTABLE) throw new Error("configured_browser_family_required");
   if (discoverBrowserExecutable({ family: "chrome", env })) return "chrome";

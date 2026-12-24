@@ -270,6 +270,21 @@ const NAVIGATION_GRACE_MS = 60;
 /** Roles a click_at receipt names as what it hit, innermost first, before falling back to the nearest named node. */
 const HIT_CONTROL_ROLES = new Set(["button", "link", "checkbox", "radio", "switch", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option",
   "combobox", "textbox", "searchbox", "slider", "spinbutton", "treeitem", "row", "gridcell", "columnheader", "rowheader", "listitem"]);
+/** The words that tell a control without a name: its own, else the nearest before it (a field's label), else after it. No
+ * field's value is among them. */
+const NEAR_TEXT = `function(){
+  const words = node => node.nodeType === 3 ? node.data : node.nodeType !== 1 || /^(?:SCRIPT|STYLE|SELECT|TEXTAREA|NOSCRIPT|TEMPLATE)$/.test(node.tagName) ? '' : node.innerText || '';
+  const clean = text => text.replace(/\\s+/g, ' ').trim(), tells = text => /[\\p{L}\\p{N}]/u.test(text);
+  const own = this.nodeType === 1 && !this.isContentEditable ? clean(words(this)) : '';
+  if (tells(own)) return own.slice(0, 80);
+  for (let node = this, depth = 0; node && depth < 6 && node !== document.body; depth++, node = node.assignedSlot || node.parentNode || node.host)
+    for (const side of ['previousSibling', 'nextSibling'])
+      for (let beside = node[side], count = 0; beside && count < 12; beside = beside[side], count++) {
+        const text = clean(words(beside));
+        if (tells(text)) return side === 'nextSibling' ? text.slice(0, 80) : text.slice(-80).trim();
+      }
+  return '';
+}`;
 const FILE_CHOOSER_MS = 2000;
 // The private pipe and the tab add-on's messages carry at most 4 MiB, and a lossless capture of a photo-heavy
 // viewport is larger. Its click_at tiles are then read in bands that fit, and the image goes out as a JPEG.
@@ -350,7 +365,7 @@ export class PageExecutor implements EngineExecutor {
   private readonly barless = new Set<string>();
   /** Document loads started in any frame, and the last one, so a click can say it started one. */
   private navigationStarts = 0;
-  private lastNavigation: { pageId: string; top: boolean; url?: string } | undefined;
+  private lastNavigation: { pageId: string; frameId: string; top: boolean; url?: string } | undefined;
   /** What the current act met, for its step receipt. */
   private stepFacts: { -readonly [K in keyof EngineStepFacts]: EngineStepFacts[K] } | undefined;
   private readonly captureObservations = new Set<string>();
@@ -480,12 +495,17 @@ export class PageExecutor implements EngineExecutor {
           }
           if (pageId && !sameDocument && (event.params.disposition === undefined || event.params.disposition === "currentTab")) {
             this.navigationStarts++; this.wakeConditions();
-            this.lastNavigation = { pageId, top: event.params.frameId === pageId, ...(string(event.params.url) ? { url: string(event.params.url).slice(0, 256) } : {}) };
+            this.lastNavigation = { pageId, frameId: string(event.params.frameId), top: event.params.frameId === pageId, ...(string(event.params.url) ? { url: string(event.params.url).slice(0, 256) } : {}) };
           }
         } else if (event.method === "Page.frameStartedLoading") {
           const pageId = this.routes.get(event.sessionId ?? "");
           this.frameLoads(pageId, string(event.params.frameId));
-          if (pageId) { this.navigationStarts++; this.lastNavigation = { pageId, top: event.params.frameId === pageId }; this.wakeConditions(); }
+          if (pageId) {
+            // This event has no address; the request just before it, of the same frame, had.
+            const frameId = string(event.params.frameId), before = this.lastNavigation;
+            this.navigationStarts++; this.lastNavigation = before?.pageId === pageId && before.frameId === frameId ? before : { pageId, frameId, top: frameId === pageId };
+            this.wakeConditions();
+          }
         } else if (event.method === "Page.frameStoppedLoading") {
           const pageId = this.routes.get(event.sessionId ?? ""), frameId = string(event.params.frameId);
           // Stopped without a document (a download, an empty answer): nothing more is coming.
@@ -919,7 +939,7 @@ export class PageExecutor implements EngineExecutor {
   }
   private async click(context: CommandContext, binding: NodeBinding, facts: Awaited<ReturnType<TargetResolver["inspect"]>>, waitFor?: EngineWaitFor, press?: EnginePointer): Promise<EnginePostcondition> {
     const point = await this.pointAt(context, binding, facts, press);
-    const starts = this.navigationStarts;
+    const starts = this.navigationStarts; this.lastNavigation = undefined;
     if (press) {
       await this.input!.click(binding, point.x, point.y, press, point.verify);
       if (!waitFor) await this.noteNavigation(context, binding, starts);
@@ -2778,7 +2798,7 @@ export class PageExecutor implements EngineExecutor {
     // Name what is under the point before input changes it, so a point in the wrong frame of reference shows.
     const hit = await this.pointHit(context, page, point);
     this.stepFacts = { ...(hit ? { hit } : {}), ...(at.clip ? { clip: at.clip } : {}), ...(marked && !("lost" in marked) && marked.point.moved ? { followed: true as const } : {}) };
-    const starts = this.navigationStarts;
+    const starts = this.navigationStarts; this.lastNavigation = undefined;
     const move = () => context.input(() => this.send(point.binding, "Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 }));
     await move();
     if (presses && marked && !("lost" in marked)) {
@@ -2809,15 +2829,17 @@ export class PageExecutor implements EngineExecutor {
     let drawn = false;
     if (this.navigationStarts === starts) void (async () => this.send(binding, "Runtime.evaluate", { expression: "new Promise(done=>requestAnimationFrame(()=>setTimeout(done)))", awaitPromise: true, silent: true }))()
       .then(() => { drawn = true; this.wakeConditions(); }, () => undefined);
-    while (this.navigationStarts === starts && !drawn && performance.now() < deadline) {
+    // Chrome's started-loading event names no address and can come before the one that does.
+    const address = () => this.lastNavigation?.top ? this.pendingNavigations.get(pageId) ?? this.lastNavigation.url : this.lastNavigation?.url;
+    while ((this.navigationStarts === starts ? !drawn : !address()) && performance.now() < deadline) {
       try { await this.waitForCondition(context, deadline, NAVIGATION_GRACE_MS); }
       catch (error) { if (error instanceof EngineError && error.code === "timed_out") break; throw error; }
     }
     const last = this.lastNavigation;
     if (this.navigationStarts === starts || !last || last.pageId !== pageId) return;
-    // Chrome's started-loading event names no url; the page's pending navigation does.
-    const url = last.top ? this.pendingNavigations.get(pageId)?.slice(0, 256) ?? last.url : undefined;
-    this.stepFacts = { ...this.stepFacts, navigation: { state: "started", ...(last.top ? (url ? { url } : {}) : { inFrame: true as const }) } };
+    // A frame's is told without its query, where an embedded app carries its keys.
+    const url = last.top ? address()?.slice(0, 256) : /^https?:[^?#]+/u.exec(address() ?? "")?.[0];
+    this.stepFacts = { ...this.stepFacts, navigation: { state: "started", ...(url ? { url } : {}), ...(last.top ? {} : { inFrame: true as const }) } };
   }
   /** The element under a frame point, named as an observation names it: the innermost control around the hit node
    * (else the first named node), its ref when it already has one, and the frame's origin when inside an embedded
@@ -2846,9 +2868,15 @@ export class PageExecutor implements EngineExecutor {
       const backendNodeId = Number(chosen.backendDOMNodeId);
       const ref = Number.isSafeInteger(backendNodeId) ? this.directory.knownRef(this.directory.binding(frame, backendNodeId)) : undefined;
       const origin = frameId !== page.frameId ? this.frameOrigins.get(frameId) : undefined;
-      return { role: string(object(chosen.role).value).slice(0, 80) || "generic", name: string(object(chosen.name).value).replace(/\s+/gu, " ").trim().slice(0, 120),
+      const name = string(object(chosen.name).value).replace(/\s+/gu, " ").trim().slice(0, 120);
+      const near = name || !Number.isSafeInteger(backendNodeId) ? "" : await this.nearText(context, this.directory.binding(frame, backendNodeId));
+      return { role: string(object(chosen.role).value).slice(0, 80) || "generic", name, ...(near ? { near } : {}),
         ...(ref ? { ref } : {}), ...(origin ? { frame: origin } : {}) };
     } catch (error) { if (context.cancellation) throw error; return undefined; }
+  }
+  private nearText(context: CommandContext, binding: NodeBinding): Promise<string> {
+    return this.onElement(context, binding, async objectId =>
+      string(object((await context.read(() => this.send(binding, "Runtime.callFunctionOn", { objectId, functionDeclaration: NEAR_TEXT, returnByValue: true, silent: true }))).result).value).slice(0, 80));
   }
   /** The page is still loading: a document navigation pending, a frame attaching, or a frame whose document is not
    * complete. A frame that fired load is complete without asking; at most 32 others are asked. */
