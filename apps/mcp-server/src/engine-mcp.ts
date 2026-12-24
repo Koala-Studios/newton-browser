@@ -159,7 +159,8 @@ function understood(host: EngineHost, given: unknown, raw: unknown): NormalizedA
     tool = "browser.act";
     if (raw.command === undefined) args = { kind: plainName(given), ...raw };
   }
-  if (tool && tool !== given) notes.push(`${String(given)} → ${tool}`);
+  // Only another word is worth saying, not another spelling (browser_act).
+  if (tool && typeof given === "string" && plainName(given) !== plainName(tool)) notes.push(`${given} → ${tool}`);
   // A read sent as an action is that read.
   if (tool === "browser.act" && isObject(args)) {
     const command = isObject(args.command) ? args.command : args, action = isObject(command.action) ? unwrapped({ ...command.action }, "action", () => undefined) : undefined;
