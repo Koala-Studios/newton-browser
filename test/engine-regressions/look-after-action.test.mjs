@@ -7,7 +7,7 @@ import { createBrowserEngine } from "../../apps/mcp-server/src/embedding.ts";
 
 // Workers followed 217 of 1,576 actions with a second call, for the text or for a smaller or full-page picture, because
 // an action's answer could bring neither.
-const PAGE = `<!doctype html><title>Orders</title><style>body{margin:0;height:3000px}</style><button onclick="document.querySelector('main').textContent='Order 12 shipped'">Ship</button><nav>Menu</nav><main>Order 12 open</main>`;
+const PAGE = `<!doctype html><title>Orders</title><style>html{scrollbar-width:none}body{margin:0;height:3000px}</style><button onclick="document.querySelector('main').textContent='Order 12 shipped'">Ship</button><nav>Menu</nav><main>Order 12 open</main>`;
 
 test("an action's answer brings the text or the picture its caller would have asked for next", { timeout: 60_000 }, async t => {
   const temp = temporaryRoot("look-after-action");
