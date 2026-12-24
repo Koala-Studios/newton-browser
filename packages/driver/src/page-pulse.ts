@@ -6,11 +6,16 @@ const QUIET_AFTER_MS = 3_000;
 
 /** Resolves with the frame's pulse as soon as it changed after `since`, or after `ms`. `since` -1 answers at once. */
 export const pulseExpression = (since: number, ms: number): string => `(async(since,ms)=>{
-  const pulse=globalThis.newtonPulse||(globalThis.newtonPulse={count:0,at:performance.now(),from:performance.now(),roots:new WeakSet(),scanned:0,waiting:new Set(),observer:undefined,leave:0});
-  const changed=()=>{pulse.count++;pulse.at=performance.now();for(const wake of pulse.waiting)wake();};
+  const pulse=globalThis.newtonPulse||(globalThis.newtonPulse={count:0,at:performance.now(),fresh:performance.now(),seen:new WeakMap(),roots:new WeakSet(),scanned:0,waiting:new Set(),observer:undefined,leave:0});
+  // Something the page changes over and over (a clock, a slideshow) is not news: an element counts its first few changes.
+  const changed=what=>{
+    pulse.count++;pulse.at=performance.now();
+    for(const item of Array.isArray(what)?what:[what]){const times=pulse.seen.get(item.target)||0;pulse.seen.set(item.target,times+1);if(times<3)pulse.fresh=pulse.at;}
+    for(const wake of pulse.waiting)wake();
+  };
   const options={subtree:true,childList:true,characterData:true,attributes:true};
   if(!pulse.observer){
-    pulse.observer=new MutationObserver(changed);pulse.roots=new WeakSet();pulse.scanned=0;pulse.from=pulse.at=performance.now();
+    pulse.observer=new MutationObserver(changed);pulse.roots=new WeakSet();pulse.scanned=0;pulse.fresh=pulse.at=performance.now();
     pulse.listen=type=>addEventListener(type,changed,{capture:true,passive:true});
     pulse.unlisten=type=>removeEventListener(type,changed,{capture:true});
     for(const type of ['input','change','transitionend','animationend','load','resize'])pulse.listen(type);
@@ -31,10 +36,10 @@ export const pulseExpression = (since: number, ms: number): string => `(async(si
   // One that has run for a while already is decoration, or work long enough to ask for with keepWaiting.
   const running=()=>document.getAnimations().slice(0,200).some(item=>item.playState==='running'&&!(item.currentTime>15000)&&item.effect?.target&&item.effect.getComputedTiming().endTime===Infinity&&shown(item.effect.target));
   const working=()=>[...document.querySelectorAll('[aria-busy=true],[role=progressbar],progress')].slice(0,50).some(shown);
-  return {count:pulse.count,ageMs:performance.now(),quietMs:performance.now()-pulse.at,loaded:document.readyState==='complete',working:working(),running:running(),small:innerWidth<60||innerHeight<60};
+  return {count:pulse.count,ageMs:performance.now(),quietMs:performance.now()-pulse.at,freshMs:performance.now()-pulse.fresh,loaded:document.readyState==='complete',working:working(),running:running(),small:innerWidth<60||innerHeight<60};
 })(${since},${ms})`;
 
-export type FramePulse = Readonly<{ count: number; ageMs: number; quietMs: number; loaded: boolean; working: boolean; running: boolean; small: boolean }>;
+export type FramePulse = Readonly<{ count: number; ageMs: number; quietMs: number; freshMs: number; loaded: boolean; working: boolean; running: boolean; small: boolean }>;
 
 /** Requests a page has going, from the browser's network events. Beacons and streams that never end are not work. */
 export class RequestTracker {

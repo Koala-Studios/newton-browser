@@ -1282,15 +1282,17 @@ export class PageExecutor implements EngineExecutor {
     const pulses: PagePulses = { frames: new Map(), pending: new Map() };
     while (performance.now() < deadline) {
       const current = this.directory.stamp(page.pageId);
-      await this.pageChange(context, current, pulses, 0, Math.min(deadline, performance.now() + SETTLED_MS));
+      await this.pageChange(context, current, pulses, 0, Math.min(deadline, performance.now() + SETTLED_MS + 50), SETTLED_MS);
       if (this.stillFor(page, pulses, SETTLED_MS, false)) return { state: "met", kind: "condition", condition: "settled" };
+      // Loaded, nothing on its way, and for a while only what it changes over and over.
+      if (this.stillFor(page, pulses, REPEATING_MS, false, true)) return { state: "met", kind: "condition", condition: "settled" };
     }
     context.checkpoint();
     return { state: "met", kind: "condition", condition: "still_changing" };
   }
   /** Waits until a frame of the page changed (or the browser reported something about it), not before `notBefore`, at
    * most a second. Each frame has at most one question open, so a page that changes all the time piles up none. */
-  private async pageChange(context: CommandContext, page: EnginePageStamp, pulses: PagePulses, notBefore: number, deadline: number): Promise<void> {
+  private async pageChange(context: CommandContext, page: EnginePageStamp, pulses: PagePulses, notBefore: number, deadline: number, pulseMs = PULSE_MS): Promise<void> {
     const frames = this.directory.frames(page.pageId).slice(0, 16), keys = new Set<string>();
     let wake!: () => void;
     const changed = new Promise<void>(resolve => { wake = resolve; });
@@ -1303,7 +1305,7 @@ export class PageExecutor implements EngineExecutor {
       const known = pulses.frames.get(key);
       const asked = pulses.pending.get(key) ?? (async () => {
         const contextId = await this.readonlyWorlds.context(binding);
-        const reply = await this.connection.wire.send("Runtime.evaluate", { expression: pulseExpression(known?.count ?? -1, PULSE_MS), contextId, awaitPromise: true, returnByValue: true, silent: true }, route);
+        const reply = await this.connection.wire.send("Runtime.evaluate", { expression: pulseExpression(known?.count ?? -1, pulseMs), contextId, awaitPromise: true, returnByValue: true, silent: true }, route);
         const pulse = object(object(reply.result).value) as Partial<FramePulse>;
         if (typeof pulse.count !== "number" || typeof pulse.quietMs !== "number") return;
         pulses.frames.set(key, pulse as FramePulse);
@@ -1318,20 +1320,20 @@ export class PageExecutor implements EngineExecutor {
     while (performance.now() < Math.min(notBefore, deadline)) await this.waitForCondition(context, context.deadline, Math.max(1, Math.min(notBefore, deadline) - performance.now()));
   }
   /** Whether the page loaded and nothing in it changed, moved on or was being fetched for `ms`. */
-  private stillFor(page: EnginePageStamp, pulses: PagePulses, ms: number, spinners: boolean): boolean {
+  private stillFor(page: EnginePageStamp, pulses: PagePulses, ms: number, spinners: boolean, repeating = false): boolean {
     if (this.pendingNavigations.has(page.pageId) || this.pendingFrames.size || this.pendingAttachments.size || this.requests.idleMs(page.pageId) < Math.min(ms, 1_000)) return false;
     // A request that ended a second ago without the page changing brought nothing to see: analytics go out all the time.
     const frames = this.directory.frames(page.pageId);
     // A tab's first wait may not know of a request already going, so there the page has to be still for longer.
     const own = pulses.frames.get(`${page.frameId}:${this.directory.stamp(page.pageId).documentGeneration}`);
-    if (own && own.quietMs < ms * 2 && this.requests.missed(this.directory.route(this.directory.binding(this.directory.stamp(page.pageId), 1)), own.ageMs)) return false;
+    if (own && (repeating ? own.freshMs : own.quietMs) < ms * 2 && this.requests.missed(this.directory.route(this.directory.binding(this.directory.stamp(page.pageId), 1)), own.ageMs)) return false;
     if (frames.length > 16) return false;
     return frames.every(frame => {
       const pulse = pulses.frames.get(`${frame.frameId}:${frame.documentGeneration}`);
       if (!pulse) return false;
       // Tracking pixels and hidden helpers do not hold a page up.
       if (pulse.small && frame.frameId !== page.frameId) return true;
-      return pulse.loaded && !pulse.working && !(spinners && pulse.running) && pulse.quietMs >= ms - (spinners ? 0 : 50);
+      return pulse.loaded && !pulse.working && !(spinners && pulse.running) && (repeating ? pulse.freshMs : pulse.quietMs) >= ms - (spinners ? 0 : 50);
     });
   }
   /** The failure of a wait, with what the page shows instead beside it. */
@@ -3238,6 +3240,8 @@ const STILL_MS = 5_000;
 const SCROLL_LOOK_MS = 250, SCROLL_DRAWN_MS = 2_000;
 /** How long nothing changes on a settled page, and how long a wait for that lasts by default. */
 const SETTLED_MS = 500, SETTLE_WAIT_MS = 8_000;
+/** How long a page shows nothing new, only changes it repeats, before it counts as settled too. */
+const REPEATING_MS = 1_500;
 /** A wait looks at the page this often when the page announces nothing (a closed shadow root, a style rule). */
 const PULSE_MS = 1_000;
 type PagePulses = { frames: Map<string, FramePulse>; pending: Map<string, Promise<void>> };
