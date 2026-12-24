@@ -1335,18 +1335,19 @@ export class PageExecutor implements EngineExecutor {
     return { state: "met", kind: "condition", condition: "still_changing" };
   }
   /** Waits until a frame of the page changed (or the browser reported something about it), not before `notBefore`, at
-   * most a second. Each frame has at most one question open, so a page that changes all the time piles up none. */
+   * most a second. Each frame has at most one question open, so a page that changes all the time piles up none. A page of
+   * ads holds a hundred frames, nearly all of them helpers that show nothing: those are asked once. */
   private async pageChange(context: CommandContext, page: EnginePageStamp, pulses: PagePulses, notBefore: number, deadline: number, pulseMs = PULSE_MS): Promise<void> {
-    const frames = this.directory.frames(page.pageId).slice(0, 16), keys = new Set<string>();
+    const keys = new Set<string>();
     let wake!: () => void;
     const changed = new Promise<void>(resolve => { wake = resolve; });
-    for (const frame of frames) {
+    for (const frame of this.directory.frames(page.pageId)) {
+      const key = `${frame.frameId}:${frame.documentGeneration}`, known = pulses.frames.get(key);
+      keys.add(key);
+      if (known?.small && frame.frameId !== page.frameId || pulses.pending.size >= FRAMES_ASKED && !pulses.pending.has(key)) continue;
       let binding: NodeBinding, route: string;
       try { binding = this.directory.binding(frame, 1); route = this.directory.route(binding); } catch { continue; }
       if (this.requests.claim(route) && !this.diagnostics.isEnabled("network")) void this.connection.wire.send("Network.enable", { maxTotalBufferSize: 1, maxResourceBufferSize: 1 }, route).catch(() => undefined);
-      const key = `${frame.frameId}:${frame.documentGeneration}`;
-      keys.add(key);
-      const known = pulses.frames.get(key);
       const asked = pulses.pending.get(key) ?? (async () => {
         const contextId = await this.readonlyWorlds.context(binding);
         const reply = await this.connection.wire.send("Runtime.evaluate", { expression: pulseExpression(known?.count ?? -1, pulseMs, pulses.from === undefined ? undefined : 15_000 + performance.now() - pulses.from), contextId, awaitPromise: true, returnByValue: true, silent: true }, route);
@@ -1372,7 +1373,6 @@ export class PageExecutor implements EngineExecutor {
     // A tab's first wait may not know of a request already going, so there the page has to be still for longer.
     const own = pulses.frames.get(`${page.frameId}:${this.directory.stamp(page.pageId).documentGeneration}`);
     if (own && (repeating ? own.freshMs : own.quietMs) < ms * 2 && this.requests.missed(this.directory.route(this.directory.binding(this.directory.stamp(page.pageId), 1)), own.ageMs)) return false;
-    if (frames.length > 16) return false;
     return frames.every(frame => {
       const pulse = pulses.frames.get(`${frame.frameId}:${frame.documentGeneration}`);
       if (!pulse) return false;
@@ -3326,6 +3326,8 @@ const SETTLED_MS = 500, SETTLE_WAIT_MS = 8_000;
 const REPEATING_MS = 1_500;
 /** A wait looks at the page this often when the page announces nothing (a closed shadow root, a style rule). */
 const PULSE_MS = 1_000;
+/** Frames with a question open at once, of the 64 messages the link to a person's own browser holds. */
+const FRAMES_ASKED = 32;
 type PagePulses = { frames: Map<string, FramePulse>; pending: Map<string, Promise<void>>; /** When a wait of a set length began. */ from?: number };
 /** A wait's check that failed because the page moved under it, not because the request is wrong. */
 function retryableProbe(error: unknown): boolean {

@@ -21,6 +21,7 @@ const PAGES = {
   "/slow": `<title>Slow</title><p>Loading the report</p><script>setTimeout(()=>fetch('/hold').then(r=>r.text()).then(t=>document.body.append(t)),300)</script>`,
   "/spinner": `<title>Busy</title><style>@keyframes s{to{transform:rotate(1turn)}}i{display:block;width:20px;height:20px;animation:s 1s linear infinite}</style><i></i><script>setTimeout(()=>document.body.append('Import done'),7000)</script>`,
   "/dot": `<title>Dot</title><style>@keyframes p{50%{opacity:.4}}i{display:block;width:12px;height:12px;background:#36c;animation:p 2s linear infinite}</style><i></i><p>All here</p><script>document.getAnimations()[0].currentTime=20000</script>`,
+  "/ads": `<title>Ads</title><p>All here</p>${'<iframe width="1" height="1" srcdoc="helper"></iframe>'.repeat(40)}<iframe srcdoc="An ad"></iframe>`,
   "/steps": `<title>Steps</title><p>Step 1</p><script>let n=1;setInterval(()=>{document.querySelector('p').textContent='Step '+ ++n},2500)</script>`,
   "/turning": `<title>Turning</title><style>@keyframes s{to{transform:rotate(1turn)}}i{display:block;width:20px;height:20px;animation:s 1s linear infinite}</style><i></i><script>document.getAnimations()[0].currentTime=13500</script>`,
   "/busy": `<title>Busy</title><div aria-busy="true" style="height:20px">Working</div><script>setTimeout(()=>document.body.append('Import done'),7000)</script>`,
@@ -144,6 +145,16 @@ test("a page at work is not standing still", { timeout: 90_000, concurrency: 3 }
     assert.equal(met.receipt.reason, "completed", JSON.stringify(met.receipt));
   }))));
 });
+
+// 97 of 121 settled waits in one day ran their whole eight seconds.
+test("a page with dozens of helper frames is settled once it stands still, and a frame that shows still counts", { timeout: 60_000 }, () => withPage(async ({ act, open, evaluate }) => {
+  await open("/ads");
+  const { step } = await act({ kind: "wait_for", state: "settled" });
+  assert.equal(step.postcondition.condition, "settled");
+  // New content each time, not one element changed over and over.
+  await evaluate("let last=[...document.querySelectorAll('iframe')].at(-1).contentDocument.body;const add=()=>{last=last.appendChild(document.createElement('i'))};add();void setInterval(add,200)");
+  assert.equal((await act({ kind: "wait_for", state: "settled", timeoutMs: 3_000 })).step.postcondition.condition, "still_changing");
+}));
 
 test("settled waits for the page itself", { timeout: 60_000 }, () => withPage(async ({ act, open, evaluate }) => {
   await open("/parts");
