@@ -7,6 +7,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+
+- An embedded frame out of view no longer costs every named action 2.5 seconds or more, and a wait for a named element
+  4.5: Chrome does not answer a role query in a frame it is not drawing, so the frame's tree is read beside a slow query.
+  Frames of one site searched together no longer undo each other's search. Test: idle-frames.
+- A picture on a page with a frame that loads only when scrolled to took up to ten seconds, and a settled wait ran its
+  whole time. Such a frame is not waited for, and a slow one holds up a picture or an action for 1.5 seconds from when it
+  appeared. Test: idle-frames.
+- `state: "settled"` answers half a second after the page's last change, and a clock or slideshow no longer keeps a page
+  from being settled. Tests: idle-frames, page-waits.
+
 ## [0.8.3] - 2026-12-23
 
 ### Fixed
