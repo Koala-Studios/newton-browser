@@ -1,7 +1,7 @@
 // Models are trained on other browser tools: Claude's browser and computer tools, Playwright MCP, OpenAI's computer
 // tool. Under pressure they write those tools' calls. This file knows those shapes and turns each into this contract's
-// words, before argument-normalization.ts makes it exact. A shape whose meaning depends on something the call does not
-// say (which picture a point is on) is left as written, and `correctedCall` says how to write it.
+// words, before argument-normalization.ts makes it exact. A shape whose meaning depends on something neither the call nor
+// the session says is left as written, and `correctedCall` says how to write it.
 type Value = Record<string, unknown>;
 export type Note = (text: string) => void;
 export const isObject = (value: unknown): value is Value => !!value && typeof value === "object" && !Array.isArray(value);
@@ -60,8 +60,10 @@ function formValue(field: Value): Value {
   return { ...rest, kind: typeof type === "string" ? FIELD_KINDS[type] ?? "fill" : "fill", value: typeof value === "number" ? String(value) : value };
 }
 
-/** One step in another tool's shape as this contract's step or steps; the caller still makes each exact. */
-export function translated(given: Value, path: string, note: Note): Value[] {
+const POINTED = /^(?:(?:left_|right_|middle_|double_|triple_)?click(?:_at|_xy)?|mouse_click_xy|mouse_move(?:_xy)?|move|hover|scroll|mouse_wheel|scroll_by)$/u;
+/** One step in another tool's shape as this contract's step or steps; the caller still makes each exact. `picture` is the
+ * latest screenshot of the view, which is the one those tools' points are on. */
+export function translated(given: Value, path: string, note: Note, picture?: string): Value[] {
   const step = unwrapped(given, path, note);
   camelFields(step, `${path}.`, note);
   if (step.kind === undefined && typeof step.type === "string") { step.kind = step.type; delete step.type; note(`${path}.type → ${path}.kind`); }
@@ -76,6 +78,11 @@ export function translated(given: Value, path: string, note: Note): Value[] {
     if (type === "ref" || type === "selector" || type === "coordinate") { step.target = target; note(`${path}.target.type dropped: its fields say it`); }
   }
   if (isPoint(step.coordinate) && step.x === undefined && step.y === undefined) { [step.x, step.y] = step.coordinate; delete step.coordinate; note(`${path}.coordinate → ${path}.x and y`); }
+  const place = isObject(step.target) ? step.target : step;
+  if (picture !== undefined && POINTED.test(kind) && numbered(place) && step.captureId === undefined && place.captureId === undefined && step.ref === undefined && step.selector === undefined
+    && (!/scroll|wheel/u.test(kind) || place !== step || ["deltaX", "deltaY", "scrollX", "scrollY", "direction", "scrollDirection"].some(key => step[key] !== undefined))) {
+    step.captureId = picture; note(`${path}: its point is on the latest screenshot, ${picture}`);
+  }
   if (typeof step.doubleClick === "boolean" && step.clickCount === undefined) { if (step.doubleClick) step.clickCount = 2; delete step.doubleClick; note(`${path}.doubleClick → ${path}.clickCount`); }
   if ((kind === "type" || kind === "fill") && typeof step.slowly === "boolean") { if (step.slowly) step.kind = "type"; delete step.slowly; note(`${path}.slowly → kind "${String(step.kind)}"`); }
   if (kind === "fill_form" || kind === "fill" && step.fields !== undefined && step.value === undefined) {
@@ -83,7 +90,7 @@ export function translated(given: Value, path: string, note: Note): Value[] {
     note(`${path}.fields → one step for each field`);
     // The field's name describes it, beside what finds it.
     return step.fields.map(field => { const { name, ...rest } = formValue(structuredClone(field)); return ["ref", "target", "selector"].some(key => rest[key] !== undefined) || name === undefined ? rest : { ...rest, name }; })
-      .flatMap((field, index) => translated(field, `${path}.fields[${index}]`, note));
+      .flatMap((field, index) => translated(field, `${path}.fields[${index}]`, note, picture));
   }
   if (kind === "form_input" && step.value !== undefined) { const input = formValue(step); note(`${path}.kind "${step.kind}" → "${String(input.kind)}"`); return [input]; }
   if (kind === "handle_dialog" && typeof step.accept === "boolean") {

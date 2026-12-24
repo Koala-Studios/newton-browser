@@ -84,7 +84,7 @@ test("commands the way agents write them run", { timeout: 60_000 }, async t => {
     await done({ kind: "wait", ms: 400 });
     assert.ok(performance.now() - from >= 395, "the pause lasted");
 
-    // A point still names the screenshot it was read from: a guess at which one could press something else.
+    // With no picture in the session a point is on nothing.
     assert.throws(() => normalizeAndParse({ kind: "click", x: 50, y: 50 }), /invalid_arguments/);
     const pictured = await engine.submit({ commandId: engine.nextCommandId, action: { kind: "wait_for", text: "Cell" }, observe: "screenshot" });
     assert.equal(pictured.reason, "completed", JSON.stringify(pictured).slice(0, 400));

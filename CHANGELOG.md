@@ -17,10 +17,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Calls written the way other browser tools take them run: Claude's browser and computer tools (`action`, `coordinate`,
   `{ name, input }` batches, `form_input`), Playwright MCP (`browser_fill_form`, `element` beside `ref`, `textGone`,
   `button:has-text("Save")`) and OpenAI's computer tool (`scroll_x`, `keypress`). The result says how each was read, and the
-  tool schema is unchanged. What names no single thing, such as a point without its screenshot, is refused with the call to
-  send. Test: guessed-shapes.
+  tool schema is unchanged. A point with no `captureId` is on the latest screenshot of the page in view, as in those tools.
+  What names no single thing is refused with the call to send. Test: guessed-shapes.
 - The command line takes a tool by its shown name and arguments as flags (`newton-browser call browser_observe --session-id
   s1`), lists them with `tools`, and shows the usage of a refused command. Test: guessed-shapes.
+
+- A server that is already running takes up a newly installed version when its client next starts a session with none open.
+  Clients keep a server for days: of 2,211 calls in the day after 0.8.3, 1,545 still ran 0.8.1. Test: installed-version.
 
 ### Changed
 
@@ -34,6 +37,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A picture of a tab that is zoomed in or out shows the page, at the size it says. At 80% it was 56% larger than the page
   with a third of it blank, above 100% the right and bottom edges were missing, and in both a password's mask was drawn
   beside the password. Test: zoomed-tab.
+- `set_files` on a page that takes the files and then replaces their field reports them given (`filesGiven`); it failed though
+  the upload went through. An emptied field is not a success: the page may have refused them. Test: worker-misses.
+- A pointer `move` goes to its point when the control there was replaced; a hidden checkbox or radio is pressed through what
+  the page draws for it; of several matches the exact name, the only one shown or the innermost is taken, and ones really
+  alike are listed with a ref and a place each. Test: worker-misses.
+- A `clip` outside the view shows what is there without `fullPage`; it came out blank. Test: zoomed-tab.
+- When another extension's frame makes Chrome let go of a tab, the answer says so and what to do.
 - `{ kind: "key", text: "cmd+a" }` presses the chord; it typed "cmd+a" into the field. `duration` and `time` are seconds, as
   every other tool has them; `duration: 2` waited 2 ms.
 - `ms` with `keepWaiting` is that pause; it was refused. A pause as long as its command's timeout no longer ends as timed out.

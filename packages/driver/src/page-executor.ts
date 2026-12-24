@@ -30,7 +30,7 @@ import type {TargetResolverFacts} from './target-resolver.ts';
 import type {EngineRecordShape,EngineFieldView} from '@newton-browser/core';
 import { maskCapturedPng, MAX_RASTER_PIXELS, pngTileDigests, sameTilesNear, stackTileDigests, type TileDigests } from "./raster-mask.ts";
 import {nativeSensitiveRegions} from './native-sensitive-regions.ts';
-import type { EngineExecutor } from "./session-engine.ts";
+import type { EngineExecutor, LatestPicture } from "./session-engine.ts";
 import { SessionDiagnostics, type ConsoleEntry, type DiagnosticKind } from "./session-diagnostics.ts";
 import { SessionDownloads } from "./session-downloads.ts";
 import { SessionLive, type EngineFrame, type EngineFrameOptions, type EngineOperatorInput, type EngineSessionEvent, type EngineWebAuthnCredential } from "./session-live.ts";
@@ -360,7 +360,10 @@ export class PageExecutor implements EngineExecutor {
   private nextDocumentSnapshot = 1;
   private nextCapture = 1;
   /** The newest screenshot points can be read from. */
-  get lastCaptureId(): string | undefined { return [...this.captures.keys()].at(-1); }
+  get latestPicture(): LatestPicture | undefined {
+    const [captureId, capture] = [...this.captures].at(-1) ?? [];
+    return captureId === undefined || !capture ? undefined : { captureId, pageId: capture.pageId, inView: !capture.clipped && !capture.captureBeyondViewport };
+  }
   private nextDialog = 1;
   private readonly dialogWaiters = new Set<(pageId: string) => void>();
   private readonly suspendedInputs = new Set<NativeInput>();

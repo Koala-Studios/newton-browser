@@ -14,8 +14,10 @@ const postconditionKind=(action:EngineInputAction):Exclude<EnginePostcondition,{
   ['fill','type','clear','edit','select','press','sign_in_fill'].includes(action.kind)?'value':
   action.kind==='wait_for'||(('waitFor' in action)&&action.waitFor)?'condition':'visible';
 
+/** The last screenshot given out; `inView` when it is the page as it was in view, not a part of it or all of it. */
+export type LatestPicture = Readonly<{ captureId: string; pageId: string; inView: boolean }>;
 export interface EngineExecutor {
-  readonly lastCaptureId?: string | undefined;
+  readonly latestPicture?: LatestPicture | undefined;
   bindPage(pageId?: string): EnginePageStamp;
   /** `host` carries host-only values (a saved sign-in fill) beside the command; it is never part of the command. */
   act(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition>;
@@ -83,7 +85,7 @@ export class SessionEngine {
     return "To see what an action did, put observe: \"screenshot\" in its command: the picture comes with the receipt, without this call. {kind: \"screenshot\", scale, fullPage, clip} there takes this call's options.";
   }
   get nextCommandId(): number { return this.store.nextId; }
-  get lastCaptureId(): string | undefined { return this.executor.lastCaptureId; }
+  get latestPicture(): LatestPicture | undefined { return this.executor.latestPicture; }
   get state(): string { return this.admission; }
   /** Nothing running or queued, no watch open and no person at the controls. */
   get idle(): boolean { return this.active === undefined && !this.queue.length && this.operator === undefined && !this.watches.open; }

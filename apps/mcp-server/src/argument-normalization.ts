@@ -44,7 +44,7 @@ const SCROLL_STEP = 600;
 export type NormalizedArguments = { args: unknown; normalized: string[]; tool?: string };
 
 /** Rewrites unambiguous near-miss arguments of one tool call into the exact contract shape. */
-export function normalizeToolArguments(tool: unknown, raw: unknown): NormalizedArguments {
+export function normalizeToolArguments(tool: unknown, raw: unknown, picture?: string): NormalizedArguments {
   if (!isObject(raw)) return { args: raw, normalized: [] };
   const notes: string[] = [];
   const note = (text: string) => { if (notes.length < MAX_NOTES) notes.push(text); };
@@ -58,11 +58,11 @@ export function normalizeToolArguments(tool: unknown, raw: unknown): NormalizedA
     const act: Value = { sessionId: args.sessionId, command };
     for (const key of Object.keys(args)) if (!["sessionId", "commandId", "command", "action"].includes(key)) act[key] = args[key];
     note("browser.command with an action → browser.act");
-    normalizeAct(act, note);
+    normalizeAct(act, note, picture);
     return { args: act, normalized: notes, tool: "browser.act" };
   }
   camelFields(args, "", note);
-  if (tool === "browser.act") normalizeAct(args, note);
+  if (tool === "browser.act") normalizeAct(args, note, picture);
   else {
     readFields(String(tool), args, note);
     for (const key of ["timeoutMs", "maxBytes", "limit"]) numeric(args, key, key, note);
@@ -74,7 +74,7 @@ export function normalizeToolArguments(tool: unknown, raw: unknown): NormalizedA
   return { args, normalized: notes };
 }
 
-function normalizeAct(args: Value, note: (text: string) => void): void {
+function normalizeAct(args: Value, note: (text: string) => void, picture?: string): void {
   // The list of steps, or an action's own fields, written beside the session.
   if (args.command === undefined && args.action === undefined) {
     const list = ["steps", "actions"].find(key => Array.isArray(args[key]));
@@ -115,11 +115,11 @@ function normalizeAct(args: Value, note: (text: string) => void): void {
     command.action.waitFor = command.waitFor; delete command.waitFor;
     note("command.waitFor → action.waitFor");
   }
-  const own = translated(command.action, "action", note);
+  const own = translated(command.action, "action", note, picture);
   command.action = own.length === 1 ? own[0]! : { kind: "sequence", steps: own };
   normalizeAction(command.action as Value, "action", note);
   if (isObject(command.action) && command.action.kind === "sequence" && Array.isArray(command.action.steps)) {
-    command.action.steps = command.action.steps.flatMap((step, index) => isObject(step) ? translated(step, `action.steps[${index}]`, note) : [step]);
+    command.action.steps = command.action.steps.flatMap((step, index) => isObject(step) ? translated(step, `action.steps[${index}]`, note, picture) : [step]);
     lastRead(command, command.action, note);
     (command.action.steps as unknown[]).forEach((step, index) => { if (isObject(step)) normalizeAction(step, `action.steps[${index}]`, note); });
     const steps: unknown[] = [];

@@ -26,9 +26,9 @@ function runs(cases){
 }
 const context={signal:new AbortController().signal};
 /** What a call through the server reaches, or how it is refused. */
-async function call(name,args,options={rerouteTools:true}){
+async function call(name,args,options={rerouteTools:true},latestPicture={captureId:'c9',pageId:'p',inView:false}){
   const reached=[];
-  const session={nextCommandId:7,lastCaptureId:'c9',pictureHint:()=>undefined,command:()=>({}),observe:async given=>{reached.push({tool:'observe',...given});return {state:'available',nodes:[]};},
+  const session={nextCommandId:7,latestPicture,pictureHint:()=>undefined,command:()=>({}),observe:async given=>{reached.push({tool:'observe',...given});return {state:'available',nodes:[]};},
     submit:async raw=>{reached.push(parseEngineCommand(raw));return {sessionId:'s',commandId:7,state:'finished',reason:'completed',dispatch:'acknowledged',postcondition:{state:'not_requested'},nextCommandId:8,page:{pageId:'p',frameId:'p',documentGeneration:1},steps:[],observation:{state:'none'}};}};
   const host={session:()=>session,screenshot:async()=>{reached.push({tool:'screenshot'});return {state:'unavailable',errorCode:'fixture'};},consoleRecords:async(_id,given)=>{reached.push({tool:'console',...given});return {entries:[]};},networkRecords:async(_id,given)=>{reached.push({tool:'network',...given});return {entries:[]};}};
   const reply=await handleEngineMcp(host,{id:1,method:'tools/call',params:{name,arguments:args}},context,options);
@@ -130,6 +130,25 @@ test('reads take other tools\' names and arguments',async()=>{
   // An embedding host checks each tool by its own policy: there a name or an action never becomes another tool.
   for(const [name,args] of [['browser_click',{sessionId:'s',commandId:7,ref:'e12'}],['browser.act',command({action:'screenshot'})]])assert.equal((await call(name,args,{})).reached,undefined,name);
   assert.match((await call('browser_explode',{sessionId:'s'})).answer.message,/Tools: .*browser\.act/u);
+});
+
+test('a point with no picture named is on the latest one of the page in view, as in the tools it comes from',async()=>{
+  const inView={captureId:'c9',pageId:'p',inView:true},point={captureId:'c9',x:10,y:20};
+  for(const [action,expected] of [
+    [{action:'left_click',coordinate:[10,20]},{kind:'click_at',...point}],[{type:'click',x:10,y:20},{kind:'click_at',...point}],[{action:'double_click',coordinate:[10,20]},{kind:'click_at',...point,clickCount:2}],
+    [{action:'mouse_move',coordinate:[10,20]},{kind:'move',...point}],[{type:'scroll',x:10,y:20,scroll_x:0,scroll_y:500},{kind:'scroll',x:0,y:500,at:point}],
+    [{kind:'scroll',x:0,y:500},{kind:'scroll',x:0,y:500}],
+  ]){
+    const {reached,answer}=await call('browser.act',command(action),undefined,inView);
+    assert.deepEqual(JSON.parse(JSON.stringify(reached?.action??answer)),JSON.parse(JSON.stringify(parseEngineCommand({commandId:1,action:expected}).action)),JSON.stringify(action));
+  }
+  const told=await call('browser.act',command({action:'left_click',coordinate:[10,20]}),undefined,inView);
+  assert.match(JSON.stringify(told.answer),/latest screenshot, c9/u);
+  // One of another page, or of a part of the page, may not be the one meant.
+  assert.equal((await call('browser.act',command({action:'left_click',coordinate:[10,20]},{pageId:'q'}),undefined,inView)).reached,undefined);
+  assert.equal((await call('browser.act',command({action:'left_click',coordinate:[10,20]}))).reached,undefined);
+  // An embedding host's model is told, as before.
+  assert.equal((await call('browser.act',command({action:'left_click',coordinate:[10,20]}),{},inView)).reached,undefined);
 });
 
 test('a guess with no single meaning is refused with the call to send',async()=>{
