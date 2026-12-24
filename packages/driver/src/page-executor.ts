@@ -10,7 +10,7 @@ import { NativeInput } from "./native-input.ts";
 import { readGeometry } from './geometry-reader.ts';
 import { OPEN_SHADOW_CHILDREN_FUNCTION, DOCUMENT_READ_FUNCTION, FRAME_SCOPE_FUNCTION, documentChunk, boundDocumentUtf8 } from "./document-reader.ts";
 import { readAXControls } from "./control-reader.ts";
-import { readAXSnapshot } from "./ax-snapshot.ts";
+import { readAXSnapshot, replyTooLarge } from "./ax-snapshot.ts";
 import { readStructuredRecords } from './structured-reader.ts';
 import {ReadonlyWorlds} from './readonly-world.ts';
 import {prepareUploadFiles} from './upload-files.ts';
@@ -280,10 +280,6 @@ const TEXT_ROLES: readonly string[] = ["textbox", "searchbox", "combobox"];
 /** Base64 bytes of the picture a receipt carries; a larger one goes out as a JPEG. */
 const ACTION_SCREENSHOT_BYTES = 1_536 * 1024;
 const JPEG_QUALITIES = [80, 60, 40] as const;
-const replyTooLarge = (error: unknown): boolean => {
-  const code = (error as { code?: unknown } | undefined)?.code ?? (error as Error | undefined)?.message;
-  return code === "cdp_message_too_large" || code === "native_message_limit";
-};
 // Frames must be still this long before a screenshot proves its masks.
 const FRAME_QUIET_MS = 300;
 // How long a read waits for a hidden borrowed tab to render a frame before reading what is there.
@@ -1882,7 +1878,7 @@ export class PageExecutor implements EngineExecutor {
     for (let attempt = 1; ; attempt++) {
       try { return await read(); }
       catch (error) {
-        if (context.cancellation || attempt >= 4 || error instanceof EngineError) throw error;
+        if (context.cancellation || attempt >= 4 || error instanceof EngineError || replyTooLarge(error)) throw error;
         await this.waitForCondition(context, context.deadline, 50 * attempt);
         this.directory.binding(page, 1);
       }
