@@ -191,7 +191,6 @@ pnpm build
 pnpm lint
 pnpm typecheck
 pnpm test
-pnpm eval
 pnpm eval:agent-cost
 pnpm pack:check
 pnpm eval:real-sites
