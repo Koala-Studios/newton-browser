@@ -101,6 +101,18 @@ test("Codex install appends, conflicts, and force-replaces one exact local table
   assert.equal((disabledFeature.nextContent ?? "").match(/mcp_2026_07_28\s*=/gu)?.length, 1);
 });
 
+test("the client's configuration is there at every moment of its replacement", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "newton-install-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const env = { ...ENV, HOME: directory, USERPROFILE: directory }, target = path.join(directory, ".codex", "config.toml");
+  fs.mkdirSync(path.dirname(target)); fs.writeFileSync(target, "[mcp_servers.other]\ncommand = \"node\"\n");
+  const rename = fs.renameSync, present: boolean[] = [];
+  t.mock.method(fs, "renameSync", (from: string, to: string) => { rename(from, to); present.push(fs.existsSync(target)); });
+  runInstall({ client: "codex", env, platform: "linux", invocation: INVOCATION, verifyCandidate: VERIFIED });
+  assert.ok(present.length); assert.ok(present.every(Boolean), "a crash there would leave the person without it");
+  assert.deepEqual(fs.readdirSync(path.dirname(target)).filter(name => !name.endsWith(".bak")), ["config.toml"]);
+});
+
 test("runInstall writes a backup, while dry-run and generic mode do not write", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "newton-install-"));
   const env = { ...ENV, HOME: directory, USERPROFILE: directory };

@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { writeWhole } from "../whole-file.ts";
+
 const STORE_MARKER = ".newton-browser-profile-store";
 const IDENTITY_MARKER = ".newton-browser-profile-identity";
 const IDENTITY_MANIFEST = ".newton-browser-profile.json";
@@ -876,14 +878,7 @@ function restampDevice(directory: string, markerPath: string, marker: Marker): M
   const current = directoryIdentity(directory);
   if (current.ino !== marker.ino || current.dev === marker.dev) return marker;
   const updated = { ...marker, dev: current.dev };
-  const staged = `${markerPath}.${nonce()}.tmp`;
-  try {
-    fs.writeFileSync(staged, `${JSON.stringify(updated)}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
-    fs.renameSync(staged, markerPath);
-  } catch {
-    fs.rmSync(staged, { force: true });
-    fail("profile_owner_marker_failed");
-  }
+  try { writeWhole(markerPath, `${JSON.stringify(updated)}\n`); } catch { fail("profile_owner_marker_failed"); }
   return updated;
 }
 
