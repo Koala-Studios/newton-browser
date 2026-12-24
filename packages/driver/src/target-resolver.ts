@@ -90,9 +90,13 @@ interface TargetResolverContext {
   send(binding: NodeBinding, method: string, params: RecordValue): Promise<RecordValue>;
   pendingAttachments(): number;
   pendingFrames(): number;
+  /** Of those, the ones that appeared a moment ago and may still show something to match. */
+  freshFrames(): number;
 }
 // Chromium can withhold an AX query reply for a frame; an unanswered frame leaves the search incomplete.
 const AX_QUERY_MS = 2500;
+/** How long an embedded frame's role query may take before its tree is read beside it. */
+const WALK_AFTER_MS = 100;
 const withheld = <T,>(reply: Promise<T>): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   void reply.catch(() => undefined);
@@ -193,11 +197,15 @@ export class TargetResolver {
   private readonly sendBinding: TargetResolverContext["send"];
   private readonly pendingAttachmentsCount: TargetResolverContext["pendingAttachments"];
   private readonly pendingFrameCount: TargetResolverContext["pendingFrames"];
+  private readonly freshFrameCount: TargetResolverContext["freshFrames"];
+  /** Embedded documents that answered by their tree and not by a role query. */
+  private readonly undrawn = new Set<string>();
   constructor(context: TargetResolverContext) {
     this.directory = context.directory;
     this.sendBinding = context.send;
     this.pendingAttachmentsCount = context.pendingAttachments;
     this.pendingFrameCount = context.pendingFrames;
+    this.freshFrameCount = context.freshFrames;
   }
   /** `firstOfMany` (reads only): several matches resolve to the first in page order and the count is reported; actions stay exact.
    * A read takes the first match among the frames that are ready; an action needs every frame searched, to rule out a second match.
@@ -210,7 +218,8 @@ export class TargetResolver {
     this.directory.binding(page, 1);
     const pending = this.pendingAttachmentsCount() + this.pendingFrameCount();
     const loading = pending ? `${pending} frame(s) were still loading.` : undefined;
-    if (loading && !firstOfMany && !leaveOut) throw new EngineError("search_incomplete", undefined, `${loading} A second match could not be ruled out; retry once the page settles, or act on a ref from observe.`);
+    // A frame has its moment to load from when it appeared, not again at every action.
+    if (loading && !firstOfMany && !leaveOut && this.isSettling()) throw new EngineError("search_incomplete", undefined, `${loading} A second match could not be ruled out; retry once the page settles, or act on a ref from observe.`);
     if (target.kind === "semantic") return this.semantic(context, page, target, firstOfMany, loading, leaveOut);
     const matches: NodeBinding[] = [];
     let count = 0;
@@ -335,36 +344,53 @@ export class TargetResolver {
     // A child frame with no rendered box cannot hold an actionable target, and
     // Chromium may never answer an AX query for it (a hidden 0x0 cart-sync frame).
     if (!await this.rendered(context, frame)) return {};
-    const nodeId = await this.documentRoot(context, frame, base);
+    // By the document's lasting id: the frames of one renderer are searched at once, and each DOM.getDocument there takes
+    // back the short ids the others were just given, which read as a frame replaced on every try.
+    const root = { backendNodeId: await this.documentNode(context, frame, base) };
     // Chromium filters inside the renderer; unrelated article text and its
     // inline layout fragments never become a giant protocol response.
     const send = (method: string, params: RecordValue) => context.read(() => this.sendBinding(base, method, params));
     // Many roles with one name take one query, filtered here. Each query walks the frame's whole tree, so on a long page
     // the many without a name go a few at a time: together they would share, and spend, one bound.
-    const present = axRoles.length > 4 && accessibleName === undefined ? await this.rolesPresent(send, nodeId) : undefined;
+    const present = axRoles.length > 4 && accessibleName === undefined ? await this.rolesPresent(send, root) : undefined;
     const queries = axRoles.length > 4 && accessibleName !== undefined ? [{ accessibleName }] : axRoles.filter(role => !present || present.has(role)).map(role => ({ role, ...(accessibleName === undefined ? {} : { accessibleName }) }));
+    const byRole = (tree: readonly RecordValue[]) => [{ nodes: tree.filter(node => axRoles.includes(string(object(node.role).value))) }];
+    // Chromium answers a role query only after the frame draws, and an embedded frame out of view does not draw: its
+    // query waits for good, while its whole tree reads at once. So the tree is read beside a query that is slow to
+    // answer, at once for a frame known to withhold, and the first to come back is the answer.
+    const key = `${frame.frameId}:${frame.documentGeneration}`;
+    let done = false, timer: ReturnType<typeof setTimeout> | undefined;
+    const walked = this.owner(frame) ? new Promise<RecordValue[] | undefined>(resolve => {
+      const walk = () => { if (done) return; void walkAXTree(send, frame.frameId).then(resolve, () => resolve(undefined)); };
+      if (this.undrawn.has(key)) walk(); else timer = setTimeout(walk, WALK_AFTER_MS);
+    }).then(tree => { if (tree && !done) { this.undrawn.delete(key); this.undrawn.add(key); if (this.undrawn.size > 256) this.undrawn.delete(this.undrawn.values().next().value!); } return tree; }) : undefined;
     try {
-      const results: RecordValue[] = [];
-      for (let index = 0; index < queries.length; index += 4) {
-        const replies = queries.slice(index, index + 4).map(query => withheld(send("Accessibility.queryAXTree", { nodeId, ...query })));
-        releaseRoleQueries(send, { nodeId });
-        results.push(...await Promise.all(replies));
-      }
-      return { results };
+      const asked = (async () => {
+        const results: RecordValue[] = [];
+        for (let index = 0; index < queries.length; index += 4) {
+          const replies = queries.slice(index, index + 4).map(query => withheld(send("Accessibility.queryAXTree", { ...root, ...query })));
+          releaseRoleQueries(send, root);
+          results.push(...await Promise.all(replies));
+        }
+        return results;
+      })();
+      if (!walked) return { results: await asked };
+      void asked.catch(() => undefined);
+      // A cross-site frame tests hits in its own document only, so it would take a click on content its hidden owner
+      // keeps from view; such a frame holds no actionable target.
+      return { results: await Promise.race([asked, walked.then(async tree => !tree ? await asked : await this.shown(context, frame) ? byRole(tree) : [])]) };
     }
     catch (error) {
       if (!(error instanceof EngineError) || error.code !== "search_incomplete" || error.detail) throw error;
-    }
-    // A cross-site frame tests hits in its own document only, so it would take a click on content its hidden owner
-    // keeps from view; such a frame holds no actionable target.
+    } finally { done = true; clearTimeout(timer); }
     if (!await this.shown(context, frame)) return {};
     const tree = await walkAXTree(send, frame.frameId);
     if (!tree) return { unanswered: `${this.owner(frame) !== undefined ? "An embedded frame" : "The page"} did not answer the accessibility search within ${AX_QUERY_MS / 1000} s.` };
-    return { results: [{ nodes: tree.filter(node => axRoles.includes(string(object(node.role).value))) }] };
+    return { results: byRole(tree) };
   }
   /** Roles worth asking Chromium for, or undefined for all of them: each it is asked for walks the whole page. */
-  private async rolesPresent(send: (method: string, params: RecordValue) => Promise<RecordValue>, nodeId: number): Promise<Set<string> | undefined> {
-    const objectId = string(object((await send("DOM.resolveNode", { nodeId })).object).objectId);
+  private async rolesPresent(send: (method: string, params: RecordValue) => Promise<RecordValue>, root: { backendNodeId: number }): Promise<Set<string> | undefined> {
+    const objectId = string(object((await send("DOM.resolveNode", root)).object).objectId);
     if (!objectId) return undefined;
     try {
       const found = object((await send("Runtime.callFunctionOn", { objectId, returnByValue: true, silent: true, functionDeclaration: ROLES_PRESENT })).result).value;
@@ -421,6 +447,20 @@ export class TargetResolver {
     const nodeId = await this.documentRoot(context, frame, base);
     const described = await context.read(() => this.sendBinding(base, "DOM.describeNode", { nodeId }));
     return this.directory.binding(frame, Number(object(described.node).backendNodeId));
+  }
+  /** The backend id of a frame's document, which no other read takes back. */
+  private async documentNode(context: CommandContext, frame: EnginePageStamp, base: NodeBinding): Promise<number> {
+    const parent = this.directory.parent(frame);
+    const own = !parent || this.directory.route(this.directory.binding(parent, 1)) !== this.directory.route(base);
+    // DOM.getDocument is a CDP-session root, not necessarily this frame's document.
+    const document = own ? object((await context.read(() => this.sendBinding(base, "DOM.getDocument", { depth: 0 }))).root) : await (async () => {
+      const owner = await context.read(() => this.sendBinding(base, "DOM.getFrameOwner", { frameId: frame.frameId }));
+      const described = await context.read(() => this.sendBinding(base, "DOM.describeNode", { backendNodeId: owner.backendNodeId, depth: 1 }));
+      return object(object(described.node).contentDocument);
+    })();
+    const id = Number(document.backendNodeId);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new EngineError("search_incomplete");
+    return id;
   }
   private async documentRoot(context: CommandContext, frame: EnginePageStamp, base: NodeBinding): Promise<number> {
     // DOM.getDocument is a CDP-session root, not necessarily this frame's document.
@@ -529,4 +569,6 @@ export class TargetResolver {
     return matches[0]!;
   }
   isSearchIncomplete(): boolean { return this.pendingAttachmentsCount() > 0 || this.pendingFrameCount() > 0; }
+  /** Whether a frame that came a moment ago may still show something. */
+  isSettling(): boolean { return this.pendingAttachmentsCount() > 0 || this.freshFrameCount() > 0; }
 }

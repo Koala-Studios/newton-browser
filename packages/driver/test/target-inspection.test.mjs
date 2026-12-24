@@ -6,7 +6,7 @@ import { CommandContext } from '../src/command-context.ts';
 
 test('verification preserves exact ordinary field values and refuses incomplete facts', async () => {
   const facts={sensitive:false,editable:true,connected:true,disabled:false,readonly:false,visible:true,focused:true,value:'support@example.com'};
-  const resolver=new TargetResolver({directory:{},pendingAttachments:()=>0,pendingFrames:()=>0,async send(_b,method){return method==='DOM.resolveNode'?{object:{objectId:'o'}}:method==='Runtime.callFunctionOn'?{result:{value:facts}}:{};}});
+  const resolver=new TargetResolver({directory:{},pendingAttachments:()=>0,pendingFrames: () => 0, freshFrames: () => 0,async send(_b,method){return method==='DOM.resolveNode'?{object:{objectId:'o'}}:method==='Runtime.callFunctionOn'?{result:{value:facts}}:{};}});
   const context=new CommandContext(1000);
   try {
     assert.equal((await resolver.inspect(context,{})).value,facts.value);
@@ -26,7 +26,7 @@ for (const allowSensitive of [false, true]) test(`sensitive inspection never acc
     get selectionEnd() { throw new Error('sensitive selection accessed'); },
   };
   element.ownerDocument = { activeElement: element };
-  const resolver = new TargetResolver({ directory: {}, pendingAttachments: () => 0, pendingFrames: () => 0,
+  const resolver = new TargetResolver({ directory: {}, pendingAttachments: () => 0, pendingFrames: () => 0, freshFrames: () => 0,
     async send(_binding, method, params) {
       if (method === 'DOM.resolveNode') return { object: { objectId: 'test-object' } };
       if (method === 'Runtime.releaseObject') return {};
@@ -57,7 +57,7 @@ test('a fixed box is in view even inside a clipped ancestor that does not contai
   const view = { innerWidth: 390, innerHeight: 844 };
   const inspectWith = async element => {
     element.ownerDocument = { defaultView: view, activeElement: null };
-    const resolver = new TargetResolver({ directory: {}, pendingAttachments: () => 0, pendingFrames: () => 0,
+    const resolver = new TargetResolver({ directory: {}, pendingAttachments: () => 0, pendingFrames: () => 0, freshFrames: () => 0,
       async send(_binding, method, params) {
         if (method === 'DOM.resolveNode') return { object: { objectId: 'o' } };
         if (method === 'Runtime.releaseObject') return {};
