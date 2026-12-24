@@ -4006,3 +4006,11 @@ Regressions: told-clicks, session-comes-back, frame-zones, guessed-shapes.
 other things; the rest ran a project's own browser tests, clicked and dragged, or rendered art. Saved picture and sheet scripts
 were run hundreds of times more. `newton-browser shots` replaces the first kind. Not covered: PDF printing, frames of a video
 or animation, transparent backgrounds, Safari's engine, and pages that need a sign-in. Regression: page-pictures.
+
+## 2026-12-24: a page that asks before it is left
+
+`navigate` away from a page with a `beforeunload` handler: its renderer answers nothing until the dialog is answered, and
+the reads asked it to draw a frame first, or reported the navigation as pending without the dialog. In the operator's own
+browser 10 s and "completed" on the old page (now 0.1 s and the dialog); in an owned one "pending" on every read. Every
+read now looks for a dialog before anything the renderer must answer. An answered dialog counted as open until its closed
+event came, a moment after the answer. leave-prompt fails on 0.8.3.

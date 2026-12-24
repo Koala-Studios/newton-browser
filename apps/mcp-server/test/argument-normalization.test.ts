@@ -147,6 +147,7 @@ test("commands in the shapes agents send reach the contract", () => {
     [{ kind: "scroll", target: ref }, { kind: "scroll", x: 0, y: 0, target: ref }],
     [{ kind: "scroll_into_view", ref: "e1" }, { kind: "scroll", x: 0, y: 0, target: ref }],
     [{ kind: "select", ref: "e1", values: ["Large"] }, { kind: "select", target: ref, value: "Large" }],
+    [{ kind: "click", at: { captureId: "c1", x: 1, y: 2 }, button: "right" }, { kind: "click_at", captureId: "c1", x: 1, y: 2, button: "right" }],
     ['{"type":"click","ref":"e1"}', { kind: "click", target: ref }],
   ];
   for (const [action, expected] of cases) {
@@ -158,7 +159,7 @@ test("commands in the shapes agents send reach the contract", () => {
   const command = parseEngineCommand((steps.args as { command: unknown }).command);
   assert.equal(command.action.kind, "sequence"); assert.equal(command.timeoutMs, 120_000);
   // Two ways to name the element, or a pause with a condition, stay refused.
-  for (const action of [{ kind: "click", x: 1, y: 2 }, { kind: "click", ref: "e1", x: 1, y: 2 }, { kind: "wait_for", text: "Saved", ms: 500 }, { kind: "click", at: { captureId: "c1", x: 1, y: 2 }, button: "right" }])
+  for (const action of [{ kind: "click", x: 1, y: 2 }, { kind: "click", ref: "e1", x: 1, y: 2 }, { kind: "wait_for", text: "Saved", ms: 500 }])
     assert.throws(() => parseEngineCommand((normalizeToolArguments("browser.act", { sessionId: "s1", command: { commandId: 1, action } }).args as { command: unknown }).command), JSON.stringify(action));
   assert.throws(() => parseEngineCommand({ commandId: 1, action: { kind: "navigate", url: "file:///tmp/a.html" } }), (error: { detail?: string }) => /Serve a local file over http/.test(error.detail ?? ""));
 });

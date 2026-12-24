@@ -13,7 +13,7 @@ const identity=(binding:NodeBinding)=>'n'+createHash('sha256').update(JSON.strin
 const previewRef='e9007199254740991';
 
 export async function readStructuredRecords(context:CommandContext,page:EnginePageStamp,budget:EngineObservationBudget,shape:Exclude<EngineRecordShape,'controls'>,scope:EngineTarget|undefined,
-  dependencies:{directory:PageDirectory;resolver:TargetResolver;send:(binding:NodeBinding,method:string,params:Value)=>Promise<Value>},query?:EngineControlQuery):Promise<EngineObservation>{
+  dependencies:{directory:PageDirectory;resolver:TargetResolver;held:boolean;send:(binding:NodeBinding,method:string,params:Value)=>Promise<Value>},query?:EngineControlQuery):Promise<EngineObservation>{
   const {directory,resolver,send}=dependencies;
   const read=(binding:NodeBinding,method:string,params:Value)=>context.read(()=>send(binding,method,params));
   const view=(records:readonly EngineObservationRecord[],complete:boolean,reason:'output_limit'|'work_limit'|'rendered_subset'='rendered_subset'):EngineObservation=>({
@@ -50,7 +50,7 @@ export async function readStructuredRecords(context:CommandContext,page:EnginePa
     if(described.localName!=='form'&&object(ax.nodes.find(node=>node.backendDOMNodeId===root.backendNodeId)?.role).value!=='form')throw new EngineError('unsupported_structure');
     const projection=readAXControls(ax.nodes,root.backendNodeId);
     if(!projection.foundScope)throw new EngineError('evidence_unavailable');
-    await showHeld(projection.controls,item=>read(root,'DOM.describeNode',{backendNodeId:item.backendNodeId,depth:0}));
+    if(dependencies.held)await showHeld(projection.controls,item=>read(root,'DOM.describeNode',{backendNodeId:item.backendNodeId,depth:0}));
     const name=String(object(ax.nodes.find(node=>node.backendDOMNodeId===root.backendNodeId)?.name).value??'').slice(0,256);
     const fields:Omit<EngineFieldView,'ref'>[]=[],bindings=[root];
     const build=(refs:readonly string[],complete:boolean)=>view([{kind:'form',recordId:identity(root),ref:refs[0]!,name,fields:fields.map((field,index)=>({...field,ref:refs[index+1]!})),complete}],complete,'output_limit');

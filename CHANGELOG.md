@@ -22,7 +22,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `click` and `click_at` take any `button`, `clickCount` and held `modifiers`; `drag` also goes along points of a
   screenshot (`captureId`, `path`); `close_page` closes a tab the session opened. Test: pointer-actions.
 - A read and a form record say what each field holds, cut to a line, so checking a prefilled form takes no picture.
-  Password, one-time-code, card and WebAuthn fields never do. Test: field-values.
+  Password, one-time-code, card and WebAuthn fields never do, nor any field once a person or a saved sign-in typed in the
+  session. Test: field-values, host-live-control.
 - `adapter update` brings an installed add-on from the permissions it asked for until 0.8.3 to the present ones, under the
   same identity, and makes no other change to what it asks for. Test: adapter-update-transaction-adversarial.
 - The command line takes a tool by its shown name and arguments as flags (`newton-browser call browser_observe --session-id
@@ -49,6 +50,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   as soon as another extension adds a frame to it; the add-on now takes that frame out and holds the tab again within
   milliseconds, and a step that had sent no input starts over. The add-on asks for `scripting` on web pages for this and
   has to be updated (`adapter update`). Test: tab-held-again, read-lost-before-input; `scripts/qa/existing-leftover-sessions.mjs`.
+- A page that asks whether to leave ("Leave site?") says so at once, in every read and picture. Reads said only that it was
+  loading, for good; in the operator's own browser a `navigate` took its whole budget and then said completed. Test: leave-prompt.
 - Several servers starting at once on a new computer no longer fail on the identity store. Test: profile-store-first-start.
 - A click or move on something without a name tells the words in it or beside it (`near`), never a field's value, and an
   embedded frame that starts loading tells its address, without the query. Test: told-clicks.

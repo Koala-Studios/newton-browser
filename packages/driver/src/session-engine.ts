@@ -31,7 +31,7 @@ export interface EngineExecutor {
   takeStepFacts?(): EngineStepFacts | undefined;
   observe(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, recordMode?: boolean, scope?: EngineTarget, query?: EngineControlQuery): Promise<EngineObservation>;
   observeAfterAction?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<EngineObservation>;
-  readyPage?(context: CommandContext, page: EnginePageStamp): Promise<{ page: EnginePageStamp } | { observation: EngineObservation }>;
+  readyPage?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<{ page: EnginePageStamp } | { observation: EngineObservation }>;
   readRecords?(context:CommandContext,page:EnginePageStamp,budget:EngineObservationBudget,shape:EngineRecordShape,scope?:EngineTarget,query?:EngineControlQuery):Promise<EngineObservation>;
   readDocument?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, cursor?: string, scope?: EngineTarget): Promise<EngineObservation>;
   screenshot?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, options: unknown): Promise<EngineObservation>;
@@ -323,7 +323,7 @@ export class SessionEngine {
   /** The text an action asked for, of the page it led to, as browser.document.read gives it. */
   private async documentAfterAction(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, scope?: EngineTarget): Promise<EngineObservation> {
     if (!this.executor.readDocument) throw new EngineError("unsupported_capability");
-    const ready = this.executor.readyPage ? await this.executor.readyPage(context, page) : { page };
+    const ready = this.executor.readyPage ? await this.executor.readyPage(context, page, budget) : { page };
     return "observation" in ready ? ready.observation : this.executor.readDocument(context, ready.page, budget, undefined, scope);
   }
   private async runRead(item: ReadItem): Promise<void> {
@@ -340,7 +340,7 @@ export class SessionEngine {
       // A read during a document navigation waits for the new document, or reports it pending.
       // A watch's read never brings its page to the front (the agent may be working on another) and reports a
       // navigation itself, as a new document generation.
-      const ready = item.mode !== "screenshot" && item.mode !== "text" && this.executor.readyPage ? await this.executor.readyPage(item.context, item.page) : { page: item.page };
+      const ready = item.mode !== "screenshot" && item.mode !== "text" && this.executor.readyPage ? await this.executor.readyPage(item.context, item.page, budget) : { page: item.page };
       if ("observation" in ready) return ready.observation;
       const page = ready.page;
       if (item.mode === "text") return this.executor.readText!(item.context, page, item.scope);

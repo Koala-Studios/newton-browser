@@ -380,6 +380,8 @@ export class PageExecutor implements EngineExecutor {
   private nextDialog = 1;
   private readonly dialogWaiters = new Set<(pageId: string) => void>();
   private readonly suspendedInputs = new Set<NativeInput>();
+  /** A person typed in this session, or the host filled a sign-in: what fields hold may be theirs, and reads no longer say it. */
+  private personal = false;
   private readonly dialogs = new Map<string, { id: string; pageId: string; route: string; type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string }>();
   constructor(connection: EngineConnection) {
     this.connection = connection;
@@ -608,6 +610,7 @@ export class PageExecutor implements EngineExecutor {
     return facts;
   }
   async act(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
+    if (host) this.personal = true;
     this.stepFacts = undefined;
     if(!this.actionPages.has(context))this.actionPages.set(context,new Set(this.directory.inventory().map(item=>item.pageId)));
     if (this.input) throw new EngineError("queue_full");
@@ -631,7 +634,7 @@ export class PageExecutor implements EngineExecutor {
       try {
         // A modal can withhold an input acknowledgement until it is answered.
         // Preserve only its held releases; ordinary actions are fenced below.
-        if ([...this.dialogs.values()].some(dialog => dialog.pageId === page.pageId)) {
+        if (this.dialogOpen(page.pageId)) {
           if (input.pending) this.suspendedInputs.add(input);
         } else await input.finish();
       } finally { if (this.input === input) this.input = undefined; }
@@ -719,12 +722,14 @@ export class PageExecutor implements EngineExecutor {
       if (!dialog) throw new EngineError("stale_target");
       if (action.promptText !== undefined && dialog.type !== "prompt") throw new EngineError("invalid_arguments");
       await context.input(() => this.connection.wire.send("Page.handleJavaScriptDialog", { accept: action.kind === "dialog_accept", ...(action.promptText === undefined ? {} : { promptText: action.promptText }) }, dialog.route));
+      // Chrome answers once it is closed, and its event may follow; a next dialog comes after that event.
+      if (this.dialogs.get(dialog.route)?.id === dialog.id) this.dialogs.delete(dialog.route);
       if (!this.dialogs.size) {
         for (const held of this.suspendedInputs) { await held.finish(); this.suspendedInputs.delete(held); }
       }
-      return { state: this.dialogs.get(dialog.route)?.id === dialog.id ? "unknown" : "met", kind: "visible" };
+      return { state: "met", kind: "visible" };
     }
-    if ([...this.dialogs.values()].some(dialog => dialog.pageId === page.pageId)) throw new EngineError("target_not_editable", undefined, "A page dialog (alert, confirm or prompt) is open; accept or dismiss it first.");
+    if (this.dialogOpen(page.pageId)) throw new EngineError("target_not_editable", undefined, "A page dialog (alert, confirm or prompt) is open; accept or dismiss it first.");
     if (action.kind === "press" && action.keys) this.input!.preflight(action.keys, action.text === undefined ? 1 : 2);
     if (action.kind === "sign_in_fill") return this.signInFill(context, page, action, host);
     if (action.kind === "navigate") return this.navigate(context, page, action.url);
@@ -1516,7 +1521,7 @@ export class PageExecutor implements EngineExecutor {
     // document, not the one being replaced. Keep part of the budget for the read.
     const navigated = await this.awaitCommittedNavigation(context, page);
     if (navigated) { page = navigated; this.localField = undefined; this.localFileNames = undefined; }
-    if (this.pendingNavigations.has(page.pageId)) { this.localField = undefined; this.localFileNames = undefined; return this.pendingNavigationView(page); }
+    if (this.leaving(page.pageId)) { this.localField = undefined; this.localFileNames = undefined; return this.pendingNavigationView(page); }
     let observed:EngineObservation;
     const field=this.localField;
     try{observed=await this.observeLocalFeedback(context,page,budget);}
@@ -1623,6 +1628,7 @@ export class PageExecutor implements EngineExecutor {
     if (this.closed) throw new EngineError("session_closed");
     const page = this.bindPage(pageId);
     if ((input.type === "mouse" && input.action === "down") || (input.type === "key" && input.action === "down") || input.type === "text") await this.front(page);
+    this.personal = true;
     await this.live.operatorInput(this.directory.route(this.directory.binding(page, 1)), input);
   }
   /** Host-only, never model-facing: a person's sign-in in this owned browser, to carry into another session. Cookies; for
@@ -1786,12 +1792,16 @@ export class PageExecutor implements EngineExecutor {
     try { route = this.directory.route(this.directory.binding(page, 1)); } catch { return; }
     await this.connection.wire.send("Page.bringToFront", {}, route).catch(() => undefined);
   }
-  async readyPage(context: CommandContext, page: EnginePageStamp): Promise<{ page: EnginePageStamp } | { observation: EngineObservation }> {
+  async readyPage(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<{ page: EnginePageStamp } | { observation: EngineObservation }> {
     await this.front(page);
-    if (!this.pendingNavigations.has(page.pageId)) return { page };
-    const committed = await this.awaitCommittedNavigation(context, page);
+    const committed = this.pendingNavigations.has(page.pageId) ? await this.awaitCommittedNavigation(context, page) : undefined;
+    // Its renderer answers nothing before the dialog is answered.
+    if (this.dialogOpen(page.pageId)) return { observation: await this.observe(context, page, budget) };
     return this.pendingNavigations.has(page.pageId) && !committed ? { observation: this.pendingNavigationView(page) } : { page: committed ?? page };
   }
+  private dialogOpen(pageId: string): boolean { return [...this.dialogs.values()].some(dialog => dialog.pageId === pageId); }
+  /** The page is on its way to another document, and not held by a dialog that asks whether to leave: only an answer ends that. */
+  private leaving(pageId: string): boolean { return this.pendingNavigations.has(pageId) && !this.dialogOpen(pageId); }
   // Chromium stalls accessibility reads of a document whose replacement is
   // still loading. Report the pending navigation; the next read gets the new page.
   private pendingNavigationView(page: EnginePageStamp): EngineObservation {
@@ -1807,7 +1817,7 @@ export class PageExecutor implements EngineExecutor {
     const remaining = context.deadline - performance.now();
     const deadline = performance.now() + Math.max(0, remaining - Math.min(2_000, remaining / 4));
     while (this.pendingNavigations.has(page.pageId) && this.directory.stamp(page.pageId).documentGeneration === page.documentGeneration) {
-      if ([...this.dialogs.values()].some(dialog => dialog.pageId === page.pageId) || performance.now() >= deadline) return undefined;
+      if (this.dialogOpen(page.pageId) || performance.now() >= deadline) return undefined;
       try { await this.waitForCondition(context, deadline); } catch (error) { if (error instanceof EngineError && error.code === "timed_out") return undefined; throw error; }
     }
     const current = this.directory.stamp(page.pageId);
@@ -1823,7 +1833,7 @@ export class PageExecutor implements EngineExecutor {
     const budget=asObservationBudget(budgetValue);
     const binding = this.localField; this.localField = undefined;
     const fileNames=this.localFileNames;this.localFileNames=undefined;
-    if (!binding || [...this.dialogs.values()].some(dialog => dialog.pageId === page.pageId)) return this.observe(context, page, budget);
+    if (!binding || this.dialogOpen(page.pageId)) return this.observe(context, page, budget);
     this.directory.route(binding);
     const facts = await this.resolver.inspect(context, binding, { actionable: false, editable: false, allowSensitive: true });
     const tree = await context.read(() => this.send(binding, "Accessibility.getPartialAXTree", { backendNodeId: binding.backendNodeId, fetchRelatives: true }));
@@ -1904,7 +1914,6 @@ export class PageExecutor implements EngineExecutor {
   async observe(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, recordMode = false, scope?: EngineTarget, query?: EngineControlQuery): Promise<EngineObservation> {
     const budget=asObservationBudget(budgetValue);
     context.checkpoint();
-    await this.renderHidden(context, page);
     const dialog = [...this.dialogs.values()].find(item => item.pageId === page.pageId);
     if (dialog) {
       const view=(end:number):EngineObservation=>({state:end===dialog.message.length?"available":"incomplete",trust:"untrusted_page_content",scope:"dialog",page,nodes:[],...(end===dialog.message.length?{}:{incompleteReason:"output_limit" as const}),dialog:{dialogId:dialog.id,type:dialog.type,message:dialog.message.slice(0,end)}});
@@ -1914,6 +1923,7 @@ export class PageExecutor implements EngineExecutor {
       if(!budget.fits(view(low)))throw new EngineError("output_budget");
       return view(low);
     }
+    await this.renderHidden(context, page);
     // Wait for known attachment work, not arbitrary page/network quietness.
     if (this.pendingAttachments.size) await context.read(() => Promise.all([...this.pendingAttachments]));
     // A scope that matches several containers observes the first; the result says how many matched.
@@ -2039,7 +2049,7 @@ export class PageExecutor implements EngineExecutor {
       for (let index = candidates.length - 1; index >= 0; index--) if (!matches(candidates[index]!.view)) candidates.splice(index, 1);
     }
     candidates.sort((left, right) => priority(left.view, left.binding) - priority(right.view, right.binding) || Number(right.primary) - Number(left.primary));
-    await showHeld(candidates, item => context.read(() => this.send(item.binding, "DOM.describeNode", { backendNodeId: item.binding.backendNodeId, depth: 0 })));
+    if (!this.personal) await showHeld(candidates, item => context.read(() => this.send(item.binding, "DOM.describeNode", { backendNodeId: item.binding.backendNodeId, depth: 0 })));
     context.checkpoint();
     const escapedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(JSON.stringify(value))) - 2;
     let usedBytes = budget.bytes?.(preview([]));
@@ -2154,13 +2164,13 @@ export class PageExecutor implements EngineExecutor {
     return readGeometry(context, page, budgetValue, root, scope !== undefined, { directory: this.directory, send: (binding, method, params) => this.send(binding, method, params) });
   }
   async readRecords(context:CommandContext,page:EnginePageStamp,budget:EngineObservationBudget,shape:EngineRecordShape,scope?:EngineTarget,query?:EngineControlQuery):Promise<EngineObservation>{
-    if(shape==='controls'||[...this.dialogs.values()].some(dialog=>dialog.pageId===page.pageId))return this.observe(context,page,budget,true,scope,query);
+    if(shape==='controls')return this.observe(context,page,budget,true,scope,query);
     await this.renderHidden(context,page);
-    return readStructuredRecords(context,page,budget,shape,scope,{directory:this.directory,resolver:this.resolver,send:(binding,method,params)=>this.send(binding,method,params)},query);
+    return readStructuredRecords(context,page,budget,shape,scope,{directory:this.directory,resolver:this.resolver,held:!this.personal,send:(binding,method,params)=>this.send(binding,method,params)},query);
   }
   async readDocument(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, cursor?: string, scope?: EngineTarget): Promise<EngineObservation> {
     const budget=asObservationBudget(budgetValue);
-    if ([...this.dialogs.values()].some(dialog => dialog.pageId === page.pageId)) return this.observe(context, page, budget);
+    if (this.dialogOpen(page.pageId)) return this.observe(context, page, budget);
     if (!cursor) await this.renderHidden(context, page);
     for (const [id,snapshot] of this.documents) if(snapshot.expiresAt<=performance.now()) {this.documentBytes-=snapshot.bytes;this.documents.delete(id);}
     let snapshotId: string;
@@ -2327,7 +2337,8 @@ export class PageExecutor implements EngineExecutor {
     // A document that starts loading while the page finishes its transitions is what the action led to: again on that one.
     for (let round = 0; round < 3; round++) {
       page = await this.awaitCommittedNavigation(context, page) ?? page;
-      if (this.pendingNavigations.has(page.pageId)) return this.pendingNavigationView(page);
+      if (this.dialogOpen(page.pageId)) break;
+      if (this.leaving(page.pageId)) return this.pendingNavigationView(page);
       const until = Math.min(performance.now() + 2_000, context.deadline - 500);
       while (performance.now() < until && await this.pageLoading(context, page)) await this.waitForCondition(context, context.deadline, 50);
       const root = this.directory.binding(this.directory.stamp(page.pageId), 1);
@@ -2392,7 +2403,7 @@ export class PageExecutor implements EngineExecutor {
   }
   private async captureScreenshot(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, rawOptions: unknown, recaptured: boolean, observed = false): Promise<EngineObservation> {
     const budget=asObservationBudget(budgetValue),maxBytes=budget.maxBytes;
-    if ([...this.dialogs.values()].some(dialog => dialog.pageId === page.pageId)) return this.observe(context, page, budget);
+    if (this.dialogOpen(page.pageId)) return this.observe(context, page, budget);
     const options = rawOptions && typeof rawOptions === "object" && !Array.isArray(rawOptions) ? rawOptions as Record<string, unknown> : {};
     const zones = Array.isArray(options.sensitiveZones) ? options.sensitiveZones : [];
     if(this.pendingAttachments.size)await context.read(()=>Promise.all([...this.pendingAttachments]));
@@ -2652,7 +2663,7 @@ export class PageExecutor implements EngineExecutor {
     const opened = new Promise<never>((_resolve, reject) => {
       wake = openedPage => { if (openedPage === pageId) reject(new EngineError("dialog_opened")); };
       this.dialogWaiters.add(wake);
-      if ([...this.dialogs.values()].some(dialog => dialog.pageId === pageId)) wake(pageId);
+      if (this.dialogOpen(pageId)) wake(pageId);
     });
     try { return await Promise.race([operation, opened]); }
     finally { this.dialogWaiters.delete(wake); }
@@ -2782,7 +2793,7 @@ export class PageExecutor implements EngineExecutor {
     if (page.pageId === this.connection.rootTargetId) throw new EngineError("invalid_arguments", undefined, "This is the session's first page: browser.session.stop closes it. To close another, give its pageId from browser.pages.list as command.pageId.");
     const gone = () => !this.directory.inventory().some(item => item.pageId === page.pageId);
     await context.input(() => this.connection.wire.send("Target.closeTarget", { targetId: page.pageId }));
-    for (const until = performance.now() + 2_000; !gone() && performance.now() < until && ![...this.dialogs.values()].some(dialog => dialog.pageId === page.pageId);) await this.waitForCondition(context, Math.min(context.deadline, until), 100).catch(() => undefined);
+    for (const until = performance.now() + 2_000; !gone() && performance.now() < until && !this.dialogOpen(page.pageId);) await this.waitForCondition(context, Math.min(context.deadline, until), 100).catch(() => undefined);
     context.checkpoint();
     return { state: gone() ? "met" : "not_met", kind: "visible" };
   }
@@ -3256,7 +3267,7 @@ export class PageExecutor implements EngineExecutor {
    */
   private async waitForDocument(context: CommandContext, loaderId: string, pageId: string, afterGeneration?: number, until?: number): Promise<boolean> {
     context.checkpoint();
-    if ([...this.dialogs.values()].some(dialog => dialog.pageId === pageId)) throw new EngineError("dialog_opened");
+    if (this.dialogOpen(pageId)) throw new EngineError("dialog_opened");
     const parsed = () => {
       if (this.lifecycle.get(loaderId)?.has("DOMContentLoaded")) return true;
       if (afterGeneration === undefined) return false;

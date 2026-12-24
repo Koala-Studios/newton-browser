@@ -55,7 +55,7 @@ test('embedding host: live frames, operator takeover on the same page, and passk
     host.resume(sessionId);
     await assert.rejects(host.operatorInput(sessionId, { type: 'text', text: 'late' }), /operator_control/);
     const field = await call('browser.observe', { sessionId, query: { text: 'Name' } });
-    assert.equal(field.observation.nodes[0].value ?? '', '', 'observation never exposes a value the model did not verify');
+    assert.equal(field.observation.nodes[0].value ?? '', '', 'what the operator typed is not told');
     const read = await call('browser.act', { sessionId, command: { commandId: 1, action: { kind: 'type', target: { kind: 'selector', selector: '#field' }, value: '!' } } });
     assert.equal(read.observation.nodes.find(node => node.name === 'Name').value, 'operator!', 'the operator typed into the same page the model continues on');
 
