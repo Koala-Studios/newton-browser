@@ -92,5 +92,6 @@ for (const zoom of [0.8, 1.25]) test(`a page zoomed to ${zoom * 100}% is picture
   assert.deepEqual(whole.at(50, 2050), [255, 255, 0]);
   const scrolled = await call("browser.act", { sessionId, command: { commandId: 2, action: { kind: "scroll", x: 0, y: 1800 }, observe: "screenshot" } });
   assert.equal(scrolled.observation.state, "available", JSON.stringify(scrolled));
-  assert.deepEqual(scrolled.png.at(50, 250), [255, 255, 0]);
+  // Chrome on Linux moves a zoomed page by the wheel's pixels over its zoom, so the place is read, not assumed.
+  assert.deepEqual(scrolled.png.at(50, 2050 - scrolled.observation.provenance.clip.y), [255, 255, 0]);
 }));
