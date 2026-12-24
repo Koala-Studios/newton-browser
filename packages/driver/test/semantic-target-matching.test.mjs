@@ -16,8 +16,8 @@ function resolverOver(nodes, { pending = 0, withhold = false, tree } = {}) {
     binding: (frame, backendNodeId) => ({ ...frame, backendNodeId }),
     frames: () => [page], parent: () => undefined, route: () => 'route',
   };
-  const resolver = new TargetResolver({ directory, pendingAttachments: () => 0, pendingFrames: () => pending, async send(_binding, method, params) {
-    if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+  const resolver = new TargetResolver({ directory, pendingAttachments: () => 0, pendingFrames: () => pending, freshFrames: () => pending, async send(_binding, method, params) {
+    if (method === 'DOM.getDocument') return { root: { nodeId: 1, backendNodeId: 1 } };
     if (method === 'Accessibility.getPartialAXTree') return {};
     // The tree read Chromium still answers for a frame it throttles: the root with its children, then one node's children.
     if (method === 'Accessibility.getFullAXTree') return tree ? { nodes: [tree[0]] } : new Promise(() => {});
@@ -174,10 +174,10 @@ test('a 0x0 frame that keeps its 2 px border is not searched, so its stalled acc
     frames: () => [page, child, shown], parent: frame => frame.frameId === 'f1' ? undefined : page,
     route: binding => binding.frameId === 'f1' ? 'route' : `${binding.frameId}-route`,
   };
-  const resolver = new TargetResolver({ directory, pendingAttachments: () => 0, pendingFrames: () => 0, async send(binding, method, params) {
+  const resolver = new TargetResolver({ directory, pendingAttachments: () => 0, pendingFrames: () => 0, freshFrames: () => 0, async send(binding, method, params) {
     if (method === 'DOM.getFrameOwner') return { backendNodeId: owners[params.frameId] };
     if (method === 'DOM.getBoxModel') return { model: models[params.backendNodeId] };
-    if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+    if (method === 'DOM.getDocument') return { root: { nodeId: 1, backendNodeId: 1 } };
     if (method === 'Accessibility.getPartialAXTree') return {};
     asked.push(binding.frameId);
     if (binding.frameId === 'sandbox') return new Promise(() => {});
@@ -193,8 +193,8 @@ test('a 0x0 frame that keeps its 2 px border is not searched, so its stalled acc
 test('a selector that is not CSS says so instead of evidence_unavailable', async () => {
   const directory = { resolve: () => { throw new EngineError('stale_target'); }, binding: (frame, backendNodeId) => ({ ...frame, backendNodeId }),
     frames: () => [page], parent: () => undefined, route: () => 'route' };
-  const resolver = new TargetResolver({ directory, pendingAttachments: () => 0, pendingFrames: () => 0, async send(_binding, method) {
-    if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+  const resolver = new TargetResolver({ directory, pendingAttachments: () => 0, pendingFrames: () => 0, freshFrames: () => 0, async send(_binding, method) {
+    if (method === 'DOM.getDocument') return { root: { nodeId: 1, backendNodeId: 1 } };
     assert.equal(method, 'DOM.querySelectorAll');
     throw new Error('CDP command failed.: DOM Error while querying');
   } });

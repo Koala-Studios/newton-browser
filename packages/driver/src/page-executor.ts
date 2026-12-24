@@ -361,6 +361,7 @@ export class PageExecutor implements EngineExecutor {
       pendingAttachments: () => this.pendingAttachments.size,
       // A frame that never committed stops counting after ten seconds, as it does for observe.
       pendingFrames: () => { this.prunePendingFrames(); return this.pendingFrames.size; },
+      freshFrames: () => { const since = performance.now() - SETTLE_MS; return [...this.pendingFrames.values()].filter(seen => seen > since).length; },
     });
     connection.signal.addEventListener("abort", () => { this.closed = true; this.unsubscribe?.(); }, { once: true });
   }
@@ -970,7 +971,7 @@ export class PageExecutor implements EngineExecutor {
    * is one element, or none, whatever they turn out to hold. Nothing was dispatched yet. */
   private async focused(context: CommandContext, page: EnginePageStamp, inspection?: { editable?: boolean; actionable?: boolean; allowSensitive?: boolean }): Promise<NodeBinding> {
     const started = performance.now();
-    while (this.resolver.isSearchIncomplete() && performance.now() - started < SETTLE_MS && context.deadline - performance.now() >= 100) await this.waitForCondition(context, context.deadline, 50);
+    while (this.resolver.isSettling() && performance.now() - started < SETTLE_MS && context.deadline - performance.now() >= 100) await this.waitForCondition(context, context.deadline, 50);
     return this.resolver.focused(context, page, inspection);
   }
   private async pressGlobal(context: CommandContext, page: EnginePageStamp, keys: readonly string[] | undefined, text: string | undefined): Promise<EnginePostcondition> {

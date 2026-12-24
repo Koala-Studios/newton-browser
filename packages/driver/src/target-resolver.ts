@@ -89,6 +89,8 @@ interface TargetResolverContext {
   send(binding: NodeBinding, method: string, params: RecordValue): Promise<RecordValue>;
   pendingAttachments(): number;
   pendingFrames(): number;
+  /** Of those, the ones that appeared a moment ago and may still show something to match. */
+  freshFrames(): number;
 }
 // Chromium can withhold an AX query reply for a frame; an unanswered frame leaves the search incomplete.
 const AX_QUERY_MS = 2500;
@@ -175,6 +177,7 @@ export class TargetResolver {
   private readonly sendBinding: TargetResolverContext["send"];
   private readonly pendingAttachmentsCount: TargetResolverContext["pendingAttachments"];
   private readonly pendingFrameCount: TargetResolverContext["pendingFrames"];
+  private readonly freshFrameCount: TargetResolverContext["freshFrames"];
   /** Embedded documents that answered by their tree and not by a role query. */
   private readonly undrawn = new Set<string>();
   constructor(context: TargetResolverContext) {
@@ -182,6 +185,7 @@ export class TargetResolver {
     this.sendBinding = context.send;
     this.pendingAttachmentsCount = context.pendingAttachments;
     this.pendingFrameCount = context.pendingFrames;
+    this.freshFrameCount = context.freshFrames;
   }
   /** `firstOfMany` (reads only): several matches resolve to the first in page order and the count is reported; actions stay exact.
    * A read takes the first match among the frames that are ready; an action needs every frame searched, to rule out a second match.
@@ -194,7 +198,8 @@ export class TargetResolver {
     this.directory.binding(page, 1);
     const pending = this.pendingAttachmentsCount() + this.pendingFrameCount();
     const loading = pending ? `${pending} frame(s) were still loading.` : undefined;
-    if (loading && !firstOfMany && !leaveOut) throw new EngineError("search_incomplete", undefined, `${loading} A second match could not be ruled out; retry once the page settles, or act on a ref from observe.`);
+    // A frame has its moment to load from when it appeared, not again at every action.
+    if (loading && !firstOfMany && !leaveOut && this.isSettling()) throw new EngineError("search_incomplete", undefined, `${loading} A second match could not be ruled out; retry once the page settles, or act on a ref from observe.`);
     if (target.kind === "semantic") return this.semantic(context, page, target, firstOfMany, loading, leaveOut);
     const matches: NodeBinding[] = [];
     let count = 0;
@@ -523,4 +528,6 @@ export class TargetResolver {
     return matches[0]!;
   }
   isSearchIncomplete(): boolean { return this.pendingAttachmentsCount() > 0 || this.pendingFrameCount() > 0; }
+  /** Whether a frame that came a moment ago may still show something. */
+  isSettling(): boolean { return this.pendingAttachmentsCount() > 0 || this.freshFrameCount() > 0; }
 }
