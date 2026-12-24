@@ -84,6 +84,7 @@ interface TargetResolverContext {
     binding(page: EnginePageStamp, backendNodeId: number): NodeBinding;
     frames(pageId: string): readonly EnginePageStamp[];
     parent(page: EnginePageStamp): EnginePageStamp | undefined;
+    owner(page: EnginePageStamp): EnginePageStamp | undefined | null;
     route(binding: NodeBinding): string;
     publish(bindings: readonly NodeBinding[]): { refs: readonly string[] };
   };
@@ -225,7 +226,7 @@ export class TargetResolver {
     let count = 0;
     let skipped = 0;
     for (const frame of this.directory.frames(page.pageId)) {
-      const owner = this.owner(frame);
+      const owner = this.directory.owner(frame);
       // A frame that cannot be placed (its owner already left) shows nothing to read or act on.
       if (owner === null) continue;
       let base: NodeBinding, result: RecordValue;
@@ -314,7 +315,7 @@ export class TargetResolver {
     // Every frame is searched at once, so frames that each withhold their reply cost one bound, not one each.
     const frames = await Promise.all(this.directory.frames(page.pageId).map(async frame => ({ frame, ...await this.searchFrame(context, frame, axRoles, accessibleName).catch((error: unknown): { results?: RecordValue[]; unanswered?: string } => {
       // An embedded frame replaced during the search ("no node with given id") says nothing about the page around it.
-      if (context.cancellation || !this.owner(frame) || !frameLeft(error)) throw error;
+      if (context.cancellation || !this.directory.owner(frame) || !frameLeft(error)) throw error;
       return { unanswered: "An embedded frame was replaced during the search." };
     }) })));
     const nodes: SemanticNode[] = [];
@@ -360,7 +361,7 @@ export class TargetResolver {
     // answer, at once for a frame known to withhold, and the first to come back is the answer.
     const key = `${frame.frameId}:${frame.documentGeneration}`;
     let done = false, timer: ReturnType<typeof setTimeout> | undefined;
-    const walked = this.owner(frame) ? new Promise<RecordValue[] | undefined>(resolve => {
+    const walked = this.directory.owner(frame) ? new Promise<RecordValue[] | undefined>(resolve => {
       const walk = () => { if (done) return; void walkAXTree((method, params) => done ? Promise.reject(new EngineError("cancelled")) : send(method, params), frame.frameId).then(resolve, () => resolve(undefined)); };
       if (this.undrawn.has(key)) walk(); else timer = setTimeout(walk, WALK_AFTER_MS);
     }).then(tree => { if (tree && !done) { this.undrawn.delete(key); this.undrawn.add(key); if (this.undrawn.size > 256) this.undrawn.delete(this.undrawn.values().next().value!); } return tree; }) : undefined;
@@ -385,7 +386,7 @@ export class TargetResolver {
     } finally { done = true; clearTimeout(timer); }
     if (!await this.shown(context, frame)) return {};
     const tree = await walkAXTree(send, frame.frameId);
-    if (!tree) return { unanswered: `${this.owner(frame) !== undefined ? "An embedded frame" : "The page"} did not answer the accessibility search within ${AX_QUERY_MS / 1000} s.` };
+    if (!tree) return { unanswered: `${this.directory.owner(frame) !== undefined ? "An embedded frame" : "The page"} did not answer the accessibility search within ${AX_QUERY_MS / 1000} s.` };
     return { results: byRole(tree) };
   }
   /** Roles worth asking Chromium for, or undefined for all of them: each it is asked for walks the whole page. */
@@ -399,7 +400,7 @@ export class TargetResolver {
   }
   /** Whether the frame's owner shows (checkVisibility: no hidden visibility, display or content-visibility on its path). */
   private async shown(context: CommandContext, frame: EnginePageStamp): Promise<boolean> {
-    const parent = this.owner(frame);
+    const parent = this.directory.owner(frame);
     if (parent === null) return false;
     if (!parent) return true;
     const base = this.directory.binding(parent, 1);
@@ -415,7 +416,7 @@ export class TargetResolver {
     } finally { void this.sendBinding(base, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
   }
   private async rendered(context: CommandContext, frame: EnginePageStamp): Promise<boolean> {
-    const parent = this.owner(frame);
+    const parent = this.directory.owner(frame);
     if (parent === null) return false;
     if (!parent) return true;
     const base = this.directory.binding(parent, 1);
@@ -436,11 +437,6 @@ export class TargetResolver {
       if (/box model/i.test(String((error as Error | undefined)?.message))) return false;
       throw error;
     }
-  }
-  /** The parent, undefined for a top frame, or null for a frame that cannot be placed now (replaced, or its parent already left). */
-  private owner(frame: EnginePageStamp): EnginePageStamp | undefined | null {
-    try { return this.directory.parent(frame); }
-    catch (error) { if (error instanceof EngineError && (error.code === "stale_target" || error.code === "search_incomplete")) return null; throw error; }
   }
   async document(context: CommandContext, frame: EnginePageStamp): Promise<NodeBinding> {
     const base = this.directory.binding(frame, 1);
@@ -471,11 +467,8 @@ export class TargetResolver {
       if (!Number.isSafeInteger(id) || id <= 0) throw new EngineError("search_incomplete");
       return id;
     }
-    const owner = await context.read(() => this.sendBinding(base, "DOM.getFrameOwner", { frameId: frame.frameId }));
-    const described = await context.read(() => this.sendBinding(base, "DOM.describeNode", { backendNodeId: owner.backendNodeId, depth: 1 }));
-    const content = object(object(described.node).contentDocument);
-    if (!Number.isSafeInteger(content.backendNodeId) || Number(content.backendNodeId) <= 0) throw new EngineError("search_incomplete");
-    const pushed = await context.read(() => this.sendBinding(base, "DOM.pushNodesByBackendIdsToFrontend", { backendNodeIds: [content.backendNodeId] }));
+    const content = await this.documentNode(context, frame, base);
+    const pushed = await context.read(() => this.sendBinding(base, "DOM.pushNodesByBackendIdsToFrontend", { backendNodeIds: [content] }));
     const id = Number(Array.isArray(pushed.nodeIds) ? pushed.nodeIds[0] : undefined);
     if (!Number.isSafeInteger(id) || id <= 0) throw new EngineError("search_incomplete");
     return id;
