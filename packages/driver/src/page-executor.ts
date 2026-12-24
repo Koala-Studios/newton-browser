@@ -297,6 +297,8 @@ const ACTION_SCREENSHOT_BYTES = 1_536 * 1024;
 const JPEG_QUALITIES = [80, 60, 40] as const;
 // Frames must be still this long before a screenshot proves its masks.
 const FRAME_QUIET_MS = 300;
+/** How long a capture waits for that on a page whose frames keep changing. */
+const FRAME_CHURN_MS = 1_000;
 // How long a read waits for a hidden borrowed tab to render a frame before reading what is there.
 const HIDDEN_FRAME_MS = 1500;
 // Shadow-root children fetched natively per read to find closed roots.
@@ -1357,18 +1359,19 @@ export class PageExecutor implements EngineExecutor {
     return { state: "met", kind: "condition", condition: "still_changing" };
   }
   /** Waits until a frame of the page changed (or the browser reported something about it), not before `notBefore`, at
-   * most a second. Each frame has at most one question open, so a page that changes all the time piles up none. */
+   * most a second. Each frame has at most one question open, so a page that changes all the time piles up none. A page of
+   * ads holds a hundred frames, nearly all of them helpers that show nothing: those are asked once. */
   private async pageChange(context: CommandContext, page: EnginePageStamp, pulses: PagePulses, notBefore: number, deadline: number, pulseMs = PULSE_MS): Promise<void> {
-    const frames = this.directory.frames(page.pageId).slice(0, 16), keys = new Set<string>();
+    const keys = new Set<string>();
     let wake!: () => void;
     const changed = new Promise<void>(resolve => { wake = resolve; });
-    for (const frame of frames) {
+    for (const frame of this.directory.frames(page.pageId)) {
+      const key = `${frame.frameId}:${frame.documentGeneration}`, known = pulses.frames.get(key);
+      keys.add(key);
+      if (known?.small && frame.frameId !== page.frameId || pulses.pending.size >= FRAMES_ASKED && !pulses.pending.has(key)) continue;
       let binding: NodeBinding, route: string;
       try { binding = this.directory.binding(frame, 1); route = this.directory.route(binding); } catch { continue; }
       if (this.requests.claim(route) && !this.diagnostics.isEnabled("network")) void this.connection.wire.send("Network.enable", { maxTotalBufferSize: 1, maxResourceBufferSize: 1 }, route).catch(() => undefined);
-      const key = `${frame.frameId}:${frame.documentGeneration}`;
-      keys.add(key);
-      const known = pulses.frames.get(key);
       const asked = pulses.pending.get(key) ?? (async () => {
         const contextId = await this.readonlyWorlds.context(binding);
         const reply = await this.connection.wire.send("Runtime.evaluate", { expression: pulseExpression(known?.count ?? -1, pulseMs, pulses.from === undefined ? undefined : 15_000 + performance.now() - pulses.from), contextId, awaitPromise: true, returnByValue: true, silent: true }, route);
@@ -1394,7 +1397,6 @@ export class PageExecutor implements EngineExecutor {
     // A tab's first wait may not know of a request already going, so there the page has to be still for longer.
     const own = pulses.frames.get(`${page.frameId}:${this.directory.stamp(page.pageId).documentGeneration}`);
     if (own && (repeating ? own.freshMs : own.quietMs) < ms * 2 && this.requests.missed(this.directory.route(this.directory.binding(this.directory.stamp(page.pageId), 1)), own.ageMs)) return false;
-    if (frames.length > 16) return false;
     return frames.every(frame => {
       const pulse = pulses.frames.get(`${frame.frameId}:${frame.documentGeneration}`);
       if (!pulse) return false;
@@ -2361,9 +2363,12 @@ export class PageExecutor implements EngineExecutor {
     const capture=async(observed:boolean)=>{
       for(let attempt=0;;attempt++){
         if(attempt||this.freshFrames()||this.pendingAttachments.size)await this.frameQuiet(context);
+        const frames=this.lastFrameChange;
         try{return await this.captureScreenshot(context,page,budgetValue,rawOptions,false,observed);}
         catch(error){
-          const phase=error instanceof EngineError?error.phase:undefined;
+          // A frame that left while it was asked fails its own way.
+          const left=this.lastFrameChange!==frames&&(frameLeft(error)||error instanceof EngineError&&error.code==='evidence_unavailable')&&this.directory.stamp(page.pageId).documentGeneration===page.documentGeneration;
+          const phase=left?'frame_churn':error instanceof EngineError?error.phase:undefined;
           if(phase!=='frame_churn'&&phase!=='geometry'||context.cancellation)throw error;
           if(attempt>=6||context.deadline-performance.now()<FRAME_QUIET_MS*3){
             if(phase==='geometry')throw new EngineError('stale_target',undefined,'the page kept scrolling or resizing during capture; retry may help');
@@ -2443,7 +2448,8 @@ export class PageExecutor implements EngineExecutor {
         if(!regions.some(existing=>existing.x===mapped.x&&existing.y===mapped.y&&existing.width===mapped.width&&existing.height===mapped.height))regions.push(mapped);
         if(regions.length>32)throw new EngineError('work_limit');
       }
-    return {regions,frames:discovered.frames};
+    // How many frames left counts too: one that came and went between the two searches was seen by neither.
+    return {regions,frames:discovered.frames,left:this.directory.framesLeft(page.pageId)};
     };
     const collected=await collectRegions(),regions=collected.regions;
     const shoot=(format:'png'|'jpeg',quality?:number)=>context.read(()=>this.send(root,"Page.captureScreenshot",{
@@ -2494,7 +2500,7 @@ export class PageExecutor implements EngineExecutor {
       // and rebuild all evidence once, sharing the original cancellation/deadline.
       if(beyondViewport&&!recaptured&&!this.pendingAttachments.size&&!this.freshFrames()){
         const after=await again;
-        if(!this.pendingAttachments.size&&!this.freshFrames()&&JSON.stringify(collected.frames)===JSON.stringify(after.frames))return this.captureScreenshot(context,page,budget,rawOptions,true,observed);
+        if(!this.pendingAttachments.size&&!this.freshFrames()&&JSON.stringify(collected.frames)===JSON.stringify(after.frames)&&collected.left===after.left)return this.captureScreenshot(context,page,budget,rawOptions,true,observed);
       }
       // Its last messages would take node ids from the capture that follows.
       await again.catch(()=>undefined);
@@ -2615,13 +2621,18 @@ export class PageExecutor implements EngineExecutor {
     if (!this.pendingFrames.has(frameId)) this.pendingFrames.set(frameId, performance.now());
     this.loadingFrames.add(frameId);
   }
-  /** Wait, within the command budget, until no frame has changed for FRAME_QUIET_MS and none is attaching. */
+  /** Wait, within the command budget, until no frame has changed for FRAME_QUIET_MS and none is attaching. Frames that
+   * go on changing leave no such moment: then until just after a change, when the next one is furthest away. */
   private async frameQuiet(context: CommandContext): Promise<void> {
-    for(;;){
+    const from=performance.now();
+    for(let seen=this.lastFrameChange;;){
       context.checkpoint();
-      const wait=Math.max(this.freshFrames()||this.pendingAttachments.size?50:0,this.lastFrameChange+FRAME_QUIET_MS-performance.now());
+      const coming=this.freshFrames()||this.pendingAttachments.size;
+      const wait=Math.max(coming?50:0,this.lastFrameChange+FRAME_QUIET_MS-performance.now());
       if(wait<=0||context.deadline-performance.now()<wait+FRAME_QUIET_MS)return;
-      await context.read(()=>new Promise(resolve=>setTimeout(resolve,Math.min(wait,100))));
+      if(!coming&&performance.now()-from>FRAME_CHURN_MS&&this.lastFrameChange!==seen)return;
+      if(!coming)seen=this.lastFrameChange;
+      await this.waitForCondition(context,context.deadline,Math.min(wait,100));
     }
   }
   /** A frame that has not committed within ten seconds is treated as abandoned; one that loads nothing is not waited for. */
@@ -3370,6 +3381,8 @@ const SETTLED_MS = 500, SETTLE_WAIT_MS = 8_000;
 const REPEATING_MS = 1_500;
 /** A wait looks at the page this often when the page announces nothing (a closed shadow root, a style rule). */
 const PULSE_MS = 1_000;
+/** Frames with a question open at once, of the 64 messages the link to a person's own browser holds. */
+const FRAMES_ASKED = 32;
 type PagePulses = { frames: Map<string, FramePulse>; pending: Map<string, Promise<void>>; /** When a wait of a set length began. */ from?: number };
 /** A wait's check that failed because the page moved under it, not because the request is wrong. */
 function retryableProbe(error: unknown): boolean {
