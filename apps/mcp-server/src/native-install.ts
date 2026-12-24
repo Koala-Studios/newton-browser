@@ -14,30 +14,25 @@ import { plainDirectory, publishDirectory, publishWhole, removeStage } from './w
 const execute = promisify(execFile);
 type NativeLocalOptions = { browser?: NativeBrowserFamily };
 
-export async function installNativeLocal(
-  root: string,
-  extensionId: string,
-  options: NativeLocalOptions = {},
-) {
+function nativeLayout(extensionId: string, browser: NativeBrowserFamily = 'chrome') {
   if (!/^[a-p]{32}$/.test(extensionId)) throw new Error('native_install_arguments');
-  const browser = options.browser ?? 'chrome';
-  const platform = process.platform;
-  const homeDirectory = platform === 'linux' || platform === 'darwin' ? os.homedir() : undefined;
-  const hostName = `newton.browser.${extensionId}`;
-  const layout = nativePlatformLayout({
+  const platform = process.platform, hostName = `newton.browser.${extensionId}`;
+  return { hostName, ...nativePlatformLayout({
     platform,
     browser,
     hostName,
-    ...(homeDirectory ? {homeDirectory} : {}),
+    ...(platform === 'linux' || platform === 'darwin' ? {homeDirectory: os.homedir()} : {}),
     ...(platform === 'linux' && process.env.XDG_CONFIG_HOME ? {configDirectory: process.env.XDG_CONFIG_HOME} : {}),
-  });
+  }) };
+}
+
+export async function installNativeLocal(root: string, extensionId: string, options: NativeLocalOptions = {}): Promise<void> {
+  const layout = nativeLayout(extensionId, options.browser);
   root = path.resolve(root);
   await plainDirectory(path.dirname(root), 'native_directory_invalid');
   await ensureNativeOwner(root, extensionId);
   await plainDirectory(root, "native_directory_invalid", 'private');
-  if (platform === 'linux') {
-    await ensureLinuxConfigBase(homeDirectory!, layout.registration.kind === 'file' ? layout.registration.path : undefined);
-  }
+  if (process.platform === 'linux' && layout.registration.kind === 'file') await ensureLinuxConfigBase(os.homedir(), layout.registration.path);
   const connections = path.join(root, 'connections');
   try {
     await fs.mkdir(connections, { mode: 0o700 });
@@ -53,7 +48,7 @@ export async function installNativeLocal(
   await publishNativeJson(root, 'launcher.json', { digest });
   const manifest = path.join(root, 'manifest.json');
   await publishNativeJson(root, 'manifest.json', {
-    name: hostName,
+    name: layout.hostName,
     description: 'Newton local tab connection',
     path: launcher,
     type: 'stdio',
@@ -61,36 +56,14 @@ export async function installNativeLocal(
   });
   if (layout.registration.kind === 'registry') {
     await execute('reg.exe', ['add', layout.registration.key, '/ve', '/t', 'REG_SZ', '/d', manifest, '/f'], { windowsHide: true });
-    return {
-      root,
-      digest,
-      registry: layout.registration.key,
-      registration: layout.registration,
-      unregister: () => unregisterNativeLocal(root, extensionId, { browser }),
-    };
+    return;
   }
   await publishNativeRegistrationFile(root, layout.registration.path);
-  return {
-    root,
-    digest,
-    registration: layout.registration,
-    unregister: () => unregisterNativeLocal(root, extensionId, { browser }),
-  };
 }
 
 export async function unregisterNativeLocal(root: string, extensionId: string, options: NativeLocalOptions = {}): Promise<void> {
-  if (!/^[a-p]{32}$/.test(extensionId)) throw new Error('native_install_arguments');
-  const browser = options.browser ?? 'chrome';
-  const platform = process.platform;
-  const hostName = `newton.browser.${extensionId}`;
-  const layout = nativePlatformLayout({
-    platform,
-    browser,
-    hostName,
-    ...(platform === 'linux' || platform === 'darwin' ? {homeDirectory: os.homedir()} : {}),
-    ...(platform === 'linux' && process.env.XDG_CONFIG_HOME ? {configDirectory: process.env.XDG_CONFIG_HOME} : {}),
-  });
-  const canonical = await plainDirectory(path.resolve(root), 'native_directory_invalid');
+  const layout = nativeLayout(extensionId, options.browser);
+  const canonical = await plainDirectory(root, 'native_directory_invalid');
   if (layout.registration.kind === 'registry') {
     const manifest = path.join(canonical, 'manifest.json');
     const { stdout } = await execute('reg.exe', ['query', layout.registration.key, '/ve'], { windowsHide: true });
@@ -180,8 +153,7 @@ export async function publishNativeJson(root: string, name: 'launcher.json' | 'm
   }
 }
 
-async function ensureLinuxConfigBase(homeDirectory: string, registrationPath?: string): Promise<void> {
-  if (!registrationPath) return;
+async function ensureLinuxConfigBase(homeDirectory: string, registrationPath: string): Promise<void> {
   const configDirectory = path.dirname(path.dirname(path.dirname(registrationPath)));
   await plainDirectory(homeDirectory, 'native_install_arguments', 'shared');
   const expected = path.join(homeDirectory, '.config');
