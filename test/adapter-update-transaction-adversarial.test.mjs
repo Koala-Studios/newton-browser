@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { prepareAdapterDirectory, readAdapterDirectory } from "../apps/mcp-server/src/adapter-directory.ts";
 import { openUpdateJournal } from "../apps/mcp-server/src/adapter-update-journal.ts";
 import {
