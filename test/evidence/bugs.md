@@ -3961,3 +3961,30 @@ Chrome on a loaded Mac (load 79 to 105).
   settled while it still counts.
 
 idle-frames fails all three of its tests on 0.8.3.
+
+## The browser's own time and long pauses in a day of calls — 2026-12-24 (unreleased)
+
+From 2,510 real calls of one day. 2,890 of 3,107 waits were pauses of a set length, 17,450 s together; a replay by position
+puts the most that ending them early can save at 7,112 s, less wherever the page was still working. Causes found on
+fixtures and public pages:
+- A pause could not know that the page was done. Stillness counts from the start of the pause, and a spinner that already
+  turned then holds it to its end. A canvas or GIF spinner is not seen, nor a server asked less than once a second.
+- A click waited up to 60 ms for a page load that mostly never comes. A document the page starts later than its next frame
+  is no longer named in the step; the picture that follows still waits for it.
+- A picture waited for 300 ms without a frame change before its first try, and then searched one renderer at a time.
+- The password searches before and after a picture compared the frames then present. A frame that came and went between
+  them changed neither list: the picture showed its field. The number of frames that left is now compared too.
+- The wait before another try of a picture had no end on a page that replaces a frame all the time.
+- A frame that left during a search failed the picture with `stale_target`, without another try.
+- The text reader trimmed everything read so far at each block, so its time grew with the square of the page.
+- An accessibility tree over the reply limit was asked for four times at the same depth.
+- A settled wait gave up on a page of more than sixteen frames: 97 of 121 such waits in the day ended `still_changing`.
+- A key looked for the focus in every frame of the page, one message after another.
+
+Medians of six alternating runs, 0.8.3 against the fix, headless on a loaded Mac: a click that loads nothing 72 ms, now 32;
+with its picture 126, now 83; `click_at` 148, now 108; a key on a page of ten frames 18, now 6; the text of 1,500 parts
+936, now 17; an observe of 9,000 rows 1,133, now 449; settled with forty helper frames 8,002, now 654; a picture of a page
+replacing a frame every 250 ms 29,587, now 58; a pause of 8 s on a still page 8,001, now 6,066. A picture of a still page
+(50), a fill, a scroll and a stop take as long as before.
+
+page-waits, own-pauses, changing-frames, long-pages, focus-read and native-sensitive-regions each fail without their change.
