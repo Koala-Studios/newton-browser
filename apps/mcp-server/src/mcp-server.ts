@@ -54,7 +54,7 @@ export async function startNewtonBrowserMcpServer(input: { host?: EngineHost; re
     since = Date.parse(next.at);
     if (next.version === NEWTON_BROWSER_VERSION) return;
     try {
-      const { openBrowserConnection: open } = await importEntry(next.entry) as { openBrowserConnection?: typeof openBrowserConnection };
+      const { openBrowserConnection: open } = await importEntry(next) as { openBrowserConnection?: typeof openBrowserConnection };
       if (typeof open !== "function") return;
       const opened = open(current.client()), old = current;
       current = opened;

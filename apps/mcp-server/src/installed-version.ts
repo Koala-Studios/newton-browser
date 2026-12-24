@@ -32,4 +32,5 @@ function ownFile(file: string): string {
   return fs.readFileSync(file, "utf8");
 }
 
-export const importEntry = (entry: string): Promise<unknown> => import(pathToFileURL(entry).href);
+/** The version in the address: a package replaced in place would otherwise come back as the one already loaded. */
+export const importEntry = ({ entry, version, at }: InstalledVersion): Promise<unknown> => import(`${pathToFileURL(entry).href}?${encodeURIComponent(`${version} ${at}`)}`);

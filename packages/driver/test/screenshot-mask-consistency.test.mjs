@@ -186,7 +186,7 @@ test('frames still loading at the deadline refuse with what failed',async()=>{
 
 test('full-page spatial transition recaptures once with fresh masks and only one published ID',async()=>{
   const {executor,page,context,calls}=fixture({
-    spatialReads:[spatial(),spatial({pageX:1}),spatial({pageX:1}),spatial({pageX:1})],
+    spatialReads:[spatial({clientHeight:3}),spatial({clientHeight:3,pageX:1}),spatial({clientHeight:3,pageX:1}),spatial({clientHeight:3,pageX:1})],
     discoveryReads:[{regions:[]},{regions:[]},{regions:[{x:2,y:2,width:1,height:1}]},{regions:[{x:2,y:2,width:1,height:1}]}],
   });
   try{
