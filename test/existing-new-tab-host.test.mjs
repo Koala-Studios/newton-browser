@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {EngineHost} from '../apps/mcp-server/src/browser-runtime/engine-host.ts';
+import {createDefaultEngineHost} from '../apps/mcp-server/src/browser-runtime/default-engine-host.ts';
+import {temporaryRoot} from '../scripts/prototypes/support.mjs';
 
 test('new existing-browser session attaches before navigating its normalized URL',async()=>{
   const calls=[];let location='about:blank',input;
@@ -31,4 +35,30 @@ test('invalid new-tab URL and conflicting target fields fail before connecting',
     {kind:'tab',instanceId:'epoch',tabId:1,url:'https://example.test/'},
   ])await assert.rejects(host.start({mode:'existing',target}));
   assert.equal(connects,0);await host.close();
+});
+
+// Workers listed every open tab only to copy two identifiers that were always the same into a start that needed neither.
+test('an address alone opens a new tab in the one connected browser',async()=>{
+  const requests=[];
+  const host=new EngineHost(async()=>{throw Error('standalone_forbidden');},async request=>{requests.push(request);throw new Error('adapter_unavailable');});
+  const start=args=>assert.rejects(host.start({mode:'existing',...args}));
+  await start({url:'https://example.test/'});
+  await start({target:{kind:'new_tab',url:'https://example.test/'}});
+  await start({url:'https://example.test/',connectionId:'selected'});
+  assert.deepEqual(requests,[{},{},{connectionId:'selected'}]);
+  // A tab's ID means nothing without its browser, and an address cannot go with a target.
+  await start({target:{kind:'tab',tabId:3}});
+  await start({url:'https://example.test/',target:{kind:'tab',tabId:3,instanceId:'epoch'}});
+  await start({url:'file:///secret'});
+  assert.equal(requests.length,3);await host.close();
+});
+test('with several browsers connected, or none, the start says which and opens nothing',async()=>{
+  const temp=temporaryRoot('existing-short-start');
+  const host=createDefaultEngineHost({...process.env,NEWTON_BROWSER_CONFIG_DIR:temp.root,NEWTON_BROWSER_NATIVE_ADVERTISEMENT:undefined});
+  try{
+    await assert.rejects(host.start({mode:'existing',url:'https://example.test/'}),{code:'browser_launch_failed',phase:'adapter_unavailable'});
+    const directory=path.join(temp.root,'tab-adapter-native','connections');fs.mkdirSync(directory,{recursive:true});
+    for(const id of ['11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222'])fs.writeFileSync(path.join(directory,`connection-${id}.json`),JSON.stringify({pid:process.pid}));
+    await assert.rejects(host.start({mode:'existing',url:'https://example.test/'}),error=>error.code==='invalid_arguments'&&/browser\.existing\.discover/u.test(error.detail));
+  }finally{await host.close();temp.remove();}
 });

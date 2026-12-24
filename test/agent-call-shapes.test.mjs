@@ -13,7 +13,7 @@ const text=reply=>JSON.parse(reply.result.content.at(-1).text);
 test('session.start says which mode takes each field, existing mode takes timeoutMs, and a wrong-mode field names its mode',async()=>{
   const catalog=await handleEngineMcp({},{id:1,method:'tools/list',params:{}},context);
   const schema=catalog.result.tools.find(tool=>tool.name==='browser.session.start').inputSchema;
-  for(const key of ['url','sourceId','viewport','locale','timezone','collect'])assert.match(schema.properties[key].description,/^Mode owned only\./u,key);
+  for(const key of ['sourceId','viewport','locale','timezone','collect'])assert.match(schema.properties[key].description,/^Mode owned only\./u,key);
   for(const key of ['connectionId','target'])assert.match(schema.properties[key].description,/^Mode existing only\./u,key);
   assert.equal(schema.properties.timeoutMs.description,'Start budget; default 30000.','both modes take a start budget');
   assert.equal(schema.properties.mode.description,undefined);

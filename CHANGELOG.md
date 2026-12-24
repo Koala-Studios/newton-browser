@@ -12,6 +12,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - An action's answer brings the page's text (`observe: "document"`) and takes the options of the call it replaces:
   `{ kind: "screenshot", scale, fullPage, clip }`, `{ kind: "document", scope }`. Of 1,576 real actions 217 were followed
   by such a call. Test: look-after-action.
+- A new tab in the operator's own browser starts from `{ mode: "existing", url }`, without listing their tabs first, when
+  one browser is connected; with several, the refusal says to choose. Test: existing-new-tab-host.
 
 ### Changed
 
