@@ -2333,16 +2333,16 @@ export class PageExecutor implements EngineExecutor {
   }
   async screenshot(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, rawOptions: unknown): Promise<EngineObservation> {
     await this.front(page);
-    // Storefronts attach and drop third-party frames for seconds after a load. Masks are
-    // only proven against a still frame set, so wait for one and retry within the budget.
+    // Storefronts attach and drop third-party frames for seconds after a load. Masks are only proven against a still
+    // frame set, which the capture checks itself: a page that changed it meanwhile is waited for and taken again.
     const capture=async(observed:boolean)=>{
       for(let attempt=0;;attempt++){
-        await this.frameQuiet(context);
+        if(attempt||this.freshFrames()||this.pendingAttachments.size)await this.frameQuiet(context);
         try{return await this.captureScreenshot(context,page,budgetValue,rawOptions,false,observed);}
         catch(error){
           const phase=error instanceof EngineError?error.phase:undefined;
           if(phase!=='frame_churn'&&phase!=='geometry'||context.cancellation)throw error;
-          if(attempt>=5||context.deadline-performance.now()<FRAME_QUIET_MS*3){
+          if(attempt>=6||context.deadline-performance.now()<FRAME_QUIET_MS*3){
             if(phase==='geometry')throw new EngineError('stale_target',undefined,'the page kept scrolling or resizing during capture; retry may help');
             const pending=this.freshFrames()+this.pendingAttachments.size;
             throw new EngineError('evidence_unavailable',undefined,pending
@@ -2429,12 +2429,13 @@ export class PageExecutor implements EngineExecutor {
       clip: captureClip(clip, spatial, scale),
     }));
     // Said, not waited for: a page that loads for long still gets its picture, marked as maybe unfinished.
-    const loading = await this.pageLoading(context, page);
+    const unfinished = this.pageLoading(context, page);
+    void unfinished.catch(() => undefined);
     const result = await shoot("png").catch((error: unknown) => { if (replyTooLarge(error)) return undefined; throw error; });
     // Read while the picture is encoded, so its controls are the ones it shows; the checks below refuse a page that moved.
     const marked = this.markControls(context, page, `c${this.nextCapture}`);
     void marked.catch(() => undefined);
-    const data = result ? string(result.data) : "";
+    const loading = await unfinished, data = result ? string(result.data) : "";
     if (result && !data) throw new EngineError("evidence_unavailable");
     let masked: ReturnType<typeof maskCapturedPng> | undefined;
     if (data) { try { masked = maskCapturedPng(data, clip, regions); } catch { throw new EngineError("evidence_unavailable"); } }
@@ -2463,16 +2464,20 @@ export class PageExecutor implements EngineExecutor {
       if (!observation) throw new EngineError("output_budget");
     }
     this.directory.route(root);
+    const again=collectRegions();
+    void again.catch(()=>undefined);
     if(!sameCaptureSpatial(spatial,await this.captureSpatialState(context,root))){
       // Native full-page capture can change scrollbar geometry. Discard its pixels
       // and rebuild all evidence once, sharing the original cancellation/deadline.
       if(beyondViewport&&!recaptured&&!this.pendingAttachments.size&&!this.freshFrames()){
-        const after=await collectRegions();
+        const after=await again;
         if(!this.pendingAttachments.size&&!this.freshFrames()&&JSON.stringify(collected.frames)===JSON.stringify(after.frames))return this.captureScreenshot(context,page,budget,rawOptions,true,observed);
       }
+      // Its last messages would take node ids from the capture that follows.
+      await again.catch(()=>undefined);
       throw new EngineError('stale_target','geometry');
     }
-    if(this.pendingAttachments.size||this.freshFrames()||JSON.stringify(collected)!==JSON.stringify(await collectRegions()))throw new EngineError('stale_target','frame_churn');
+    if(this.pendingAttachments.size||this.freshFrames()||JSON.stringify(collected)!==JSON.stringify(await again))throw new EngineError('stale_target','frame_churn');
     this.nextCapture++;
     await marked;
     this.captures.set(captureId, {
@@ -3247,10 +3252,10 @@ export class PageExecutor implements EngineExecutor {
     return done;
   }
   private async captureSpatialState(context: CommandContext, root: NodeBinding): Promise<CaptureSpatialState> {
-    const metrics = await context.read(() => this.send(root, "Page.getLayoutMetrics", {}));
+    const [metrics, dpr] = await Promise.all([context.read(() => this.send(root, "Page.getLayoutMetrics", {})),
+      context.read(() => this.send(root, "Runtime.evaluate", { expression: "window.devicePixelRatio", returnByValue: true, silent: true }))]);
     const visual = object(metrics.cssVisualViewport??metrics.visualViewport);
     const layout = object(metrics.cssLayoutViewport??metrics.layoutViewport);
-    const dpr = await context.read(() => this.send(root, "Runtime.evaluate", { expression: "window.devicePixelRatio", returnByValue: true, silent: true }));
     const deviceScaleFactor = Number(object(dpr.result).value);
     if (!Number.isFinite(deviceScaleFactor) || deviceScaleFactor <= 0) throw new EngineError("evidence_unavailable");
     return {

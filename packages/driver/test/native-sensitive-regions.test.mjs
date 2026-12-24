@@ -313,3 +313,20 @@ test('a frame whose owner renders no box (a hidden payment or wallet frame) is p
   const empty=fixture({withChild:true,childRoute:'child-route',overrides:crossProcessOverrides({ownerContent:{'root-route':[10,20,10,20,10,20,10,20]}})});
   try{assert.deepEqual((await read(empty)).regions,[]);}finally{empty.context.dispose();}
 });
+
+test('renderers are searched side by side: none waits for another to answer',async()=>{
+  const asked=[],answers=[];
+  const state=fixture({extraFrames:['a','b','c'].map(name=>({frameId:name,parentId:'root',route:`route-${name}`,loaderId:name})),overrides:{
+    'DOM.performSearch':({sessionId})=>{asked.push(sessionId);const held=deferred();answers.push(()=>held.resolve({searchId:`search-${sessionId}`,resultCount:0}));if(answers.length===4)for(const answer of answers)answer();return held.promise;},
+  }});
+  try{
+    assert.deepEqual((await read(state)).regions,[]);
+    assert.deepEqual([...asked].sort(),['root-route','route-a','route-b','route-c']);
+    for(const route of asked){
+      const own=state.calls.filter(call=>call.sessionId===route).map(call=>call.method);
+      assert.ok(own.indexOf('DOM.getDocument')<own.indexOf('DOM.performSearch'),'a search needs its document asked for first');
+    }
+    await flushCleanup();
+    assert.equal(state.calls.filter(call=>call.method==='DOM.discardSearchResults').length,4);
+  }finally{state.context.dispose();}
+});
