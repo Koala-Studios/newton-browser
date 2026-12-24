@@ -15,6 +15,7 @@ function resolverOver(nodes, { pending = 0, withhold = false, tree } = {}) {
     resolve: () => { throw new EngineError('stale_target'); },
     binding: (frame, backendNodeId) => ({ ...frame, backendNodeId }),
     frames: () => [page], parent: () => undefined, route: () => 'route',
+    publish: bindings => ({ refs: bindings.map((_binding, index) => `e${index + 1}`) }),
   };
   const resolver = new TargetResolver({ directory, pendingAttachments: () => 0, pendingFrames: () => pending, freshFrames: () => pending, async send(_binding, method, params) {
     if (method === 'DOM.getDocument') return { root: { nodeId: 1, backendNodeId: 1 } };

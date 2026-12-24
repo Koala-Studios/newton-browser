@@ -187,7 +187,7 @@ test("allows a uniquely targeted hidden file input but reports an accepted-name 
     const result = await harness.executor.act(context, harness.page, action([file]));
     assert.deepEqual(result, { state: "not_met", kind: "files" });
     assert.equal(context.dispatch, "acknowledged");
-    assert.deepEqual(methods(harness.calls), ["DOM.setFileInputFiles", "DOM.resolveNode", "Runtime.callFunctionOn", "Runtime.releaseObject"]);
+    assert.deepEqual(methods(harness.calls), ["DOM.resolveNode", "Runtime.callFunctionOn", "DOM.setFileInputFiles", "Runtime.callFunctionOn", "Runtime.releaseObject"]);
   } finally {
     context.dispose();
     await closeHarness(harness);
@@ -207,7 +207,7 @@ test("renderer read failure after acknowledged selection stays evidence-uncertai
     await assert.rejects(harness.executor.act(context, harness.page, action([file])), (error) => error?.code === "evidence_unavailable");
     assert.equal(context.dispatch, "acknowledged");
     await nextTurn();
-    assert.deepEqual(methods(harness.calls), ["DOM.setFileInputFiles", "DOM.resolveNode", "Runtime.callFunctionOn", "Runtime.releaseObject"]);
+    assert.deepEqual(methods(harness.calls), ["DOM.resolveNode", "Runtime.callFunctionOn", "DOM.setFileInputFiles", "Runtime.callFunctionOn", "Runtime.releaseObject"]);
     assert.equal(methods(harness.calls).filter((method) => method === "DOM.setFileInputFiles").length, 1);
   } finally {
     context.dispose();
