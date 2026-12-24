@@ -20,8 +20,6 @@ export class SessionDownloads {
   private readonly directory: string | undefined;
   constructor(directory: string | undefined) { this.directory = directory; }
 
-  get enabled(): boolean { return this.directory !== undefined; }
-
   async enable(send: Send): Promise<void> {
     if (!this.directory) return;
     fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });

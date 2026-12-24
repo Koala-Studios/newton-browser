@@ -32,9 +32,9 @@ await build({
   logLevel: "warning",
 });
 fs.chmodSync(path.join(outputDirectory, "index.js"), 0o755);
-for (const entry of ["native-install", "embedding"]) await build({
-  entryPoints: [path.join(root, "apps", "mcp-server", "src", `${entry}.ts`)],
-  outfile: path.join(outputDirectory, `${entry}.js`), bundle: true, platform: "node", format: "esm", target: "node24", logLevel: "warning",
+await build({
+  entryPoints: [path.join(root, "apps", "mcp-server", "src", "embedding.ts")],
+  outfile: path.join(outputDirectory, "embedding.js"), bundle: true, platform: "node", format: "esm", target: "node24", logLevel: "warning",
 });
 fs.copyFileSync(path.join(root, "apps", "mcp-server", "src", "native-launcher.cjs"), path.join(outputDirectory, "native-launcher.cjs"));
 await build({

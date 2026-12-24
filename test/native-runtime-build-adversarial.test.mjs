@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { ensureNativeRuntimeBuild, hashNativeFile } from "../apps/mcp-server/src/native-runtime-build.ts";
+import { buildNativeRuntime } from "../apps/mcp-server/src/native-artifacts.ts";
+import { hashNativeFile } from "../apps/mcp-server/src/native-file.ts";
 
 const RUNTIME = process.platform === "win32" ? "node.exe" : "node";
+const ensureNativeRuntimeBuild = (root, entry, runtime) => buildNativeRuntime(root, entry, runtime, RUNTIME);
 
 async function makeTempRoot(t, name = "root") {
   const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), `newton-native-build-${name}-`));

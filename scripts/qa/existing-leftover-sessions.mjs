@@ -20,7 +20,7 @@ const temp = temporaryRoot('leftover-sessions'), packed = path.join(temp.root, '
 await fs.mkdir(packed);
 await promisify(execFile)('tar', ['-xf', path.join(ROOT, `artifacts/newton-browser-${version}.tgz`), '-C', packed]);
 const dist = path.join(packed, 'package/dist'), cli = path.join(dist, 'index.js');
-const { unregisterNativeLocal } = await import(pathToFileURL(path.join(dist, 'native-install.js')).href);
+const { unregisterNativeLocal } = await from('apps/mcp-server/src/native-install.ts');
 const mac = process.platform === 'darwin', home = path.join(temp.root, 'home');
 const userConfig = mac ? path.join(home, 'Library', 'Application Support') : path.join(home, '.config');
 await fs.mkdir(userConfig, { recursive: true, mode: 0o700 });

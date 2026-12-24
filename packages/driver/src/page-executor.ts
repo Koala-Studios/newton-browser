@@ -779,15 +779,12 @@ export class PageExecutor implements EngineExecutor {
     await this.input!.selectRange(binding,commands);
     const selected=await this.focusedFacts(context,binding,true);
     if(selected.value!==initial.value)throw new EngineError('stale_target');
-    const resolved=await context.read(()=>this.send(binding,'DOM.resolveNode',{backendNodeId:binding.backendNodeId}));
-    const objectId=string(object(resolved.object).objectId);
-    if(!objectId)throw new EngineError('stale_target');
-    try{
+    await this.onElement(context, binding, async objectId => {
       const result=await context.read(()=>this.send(binding,'Runtime.callFunctionOn',{objectId,functionDeclaration:EDIT_SELECTION_READ,arguments:[{value:initial.value}],returnByValue:true,silent:true}));
       const selection=object(object(result.result).value);
       if(selection.valid===false)throw new EngineError('stale_target');
       if(result.exceptionDetails||selection.start!==range.start||selection.end!==range.end)throw new EngineError('unsupported_structure');
-    }finally{void this.send(binding,'Runtime.releaseObject',{objectId}).catch(()=>undefined);}
+    });
     // No composition or temporary replacement text exists to recover. Between
     // selection and this one mutation, cancellation leaves the field untouched.
     if(action.replacement)await context.input(()=>this.send(binding,'Input.insertText',{text:action.replacement}));
@@ -1024,10 +1021,7 @@ export class PageExecutor implements EngineExecutor {
   private async select(context: CommandContext, binding: NodeBinding, facts: Awaited<ReturnType<TargetResolver["inspect"]>>, value: string): Promise<EnginePostcondition> {
     if (facts.tag === "select") {
       if (facts.multiple) throw new EngineError("unsupported_capability");
-      const resolved = await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId }));
-      const objectId = string(object(resolved.object).objectId);
-      if (!objectId) throw new EngineError("stale_target");
-      try {
+      return this.onElement(context, binding, async objectId => {
         const option = await context.read(() => this.send(binding, "Runtime.callFunctionOn", {
           objectId,
           functionDeclaration: "function(value){if(!this.options||this.options.length>4096)return {limited:true};const options=[];for(let index=0;index<this.options.length;index++){const option=this.options[index],label=String(option.textContent||'').trim(),candidate=String(option.value);if(label.length>65536||candidate.length>65536)return {limited:true};options.push({index,value:candidate,label,disabled:!!option.disabled||(option.parentElement?.localName==='optgroup'&&option.parentElement.disabled)});}return {matches:options.filter(option=>option.value===value||option.label===value),enabled:options.filter(option=>!option.disabled).map(option=>({index:option.index,label:option.label}))};}",
@@ -1066,7 +1060,7 @@ export class PageExecutor implements EngineExecutor {
         }
         const after = await this.resolver.inspect(context, binding, { editable: false });
         return { state: after.value === String(selected.value) ? "met" : "not_met", kind: "value" };
-      } finally { void this.send(binding, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
+      });
     }
     throw new EngineError("unsupported_capability");
   }
@@ -1192,10 +1186,7 @@ export class PageExecutor implements EngineExecutor {
     const hit = await context.read(() => this.send(binding, "DOM.getNodeForLocation", { ...documentPoint, includeUserAgentShadowDOM: false }));
     const frame = this.directory.frames(page.pageId).find(item => item.frameId === hit.frameId) ?? binding;
     const node = this.directory.binding(frame, Number(hit.backendNodeId));
-    const resolved = await context.read(() => this.send(node, "DOM.resolveNode", { backendNodeId: node.backendNodeId }));
-    const objectId = string(object(resolved.object).objectId);
-    if (!objectId) throw new EngineError("stale_target");
-    try {
+    return this.onElement(context, node, async objectId => {
       const offsets = async () => {
         const result = await context.read(() => this.send(node, "Runtime.callFunctionOn", { objectId, returnByValue: true, silent: true,
           functionDeclaration: "function(){const d=this.ownerDocument,s=[d.visibilityState,d.defaultView.scrollX,d.defaultView.scrollY];for(let n=this,i=0;n&&i<256;i++,n=n.parentElement||(n.getRootNode&&n.getRootNode().host)||null)s.push(n.scrollLeft,n.scrollTop);return s.join(',');}" }));
@@ -1209,7 +1200,7 @@ export class PageExecutor implements EngineExecutor {
       void frameShown.catch(() => undefined);
       await wheel;
       return await this.scrolled(context, binding, before.startsWith("visible"), async () => await offsets() !== before);
-    } finally { void this.send(node, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
+    });
   }
   /** Whether a wheel moved anything. A busy page applies it with its next frame, so a page in view has not stayed put
    * until it drew two frames after the wheel; a hidden one draws none and gets the short look only. */
@@ -2122,16 +2113,13 @@ export class PageExecutor implements EngineExecutor {
     const raw = array(tree.nodes).find(node => node.backendDOMNodeId === binding.backendNodeId);
     const view = readAXControls(array(tree.nodes)).controls.find(item => item.backendNodeId === binding.backendNodeId)?.view
       ?? { role: string(object(raw?.role).value).slice(0, 80) || "generic", name: string(object(raw?.name).value).slice(0, 256) };
-    const resolved = await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId }));
-    const objectId = string(object(resolved.object).objectId);
-    if (!objectId) throw new EngineError("stale_target");
-    let style: RecordValue;
-    try {
+    const style = await this.onElement(context, binding, async objectId => {
       const result = await context.read(() => this.send(binding, "Runtime.callFunctionOn", { objectId, returnByValue: true, silent: true,
         functionDeclaration: "function(){const s=getComputedStyle(this);let visible=false;try{visible=this.matches(':focus-visible');}catch{}return {visible,style:s.outlineStyle,width:s.outlineWidth,color:s.outlineColor,offset:s.outlineOffset,shadow:s.boxShadow};}" }));
-      style = object(object(result.result).value);
+      const style = object(object(result.result).value);
       if (result.exceptionDetails || typeof style.visible !== "boolean") throw new EngineError("evidence_unavailable");
-    } finally { void this.send(binding, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
+      return style;
+    });
     const focus = { found: true, ...(binding.frameId !== page.frameId ? { inFrame: true } : {}), focusVisible: style.visible as boolean,
       outline: { style: string(style.style).slice(0, 40), width: string(style.width).slice(0, 40), color: string(style.color).slice(0, 80), offset: string(style.offset).slice(0, 40) },
       ...(string(style.shadow) && style.shadow !== "none" ? { boxShadow: string(style.shadow).slice(0, 200) } : {}) };
@@ -2269,11 +2257,7 @@ export class PageExecutor implements EngineExecutor {
     }finally{for(const objectId of [rootId,childId])if(objectId)void this.send(container,'Runtime.releaseObject',{objectId}).catch(()=>undefined);}
   }
   private async readBoundText(context:CommandContext,binding:NodeBinding,maxChars:number,maxNodes:number,useThis:boolean,preferMain=true,matchText?:string):Promise<{text:string;truncated:boolean;loading?:boolean;visited?:number;matched?:boolean;characters?:number;excluded?:boolean}> {
-    const resolved=await context.read(()=>this.send(binding,"DOM.resolveNode",{backendNodeId:binding.backendNodeId}));
-    const objectId=string(object(resolved.object).objectId);
-    if(!objectId)throw new EngineError("evidence_unavailable");
-    const temporary:string[]=[];
-    try {
+    return this.onElement(context, binding, async (objectId, temporary) => {
       // Page JS cannot see closed shadow roots; resolve them natively so their text is read.
       const closed=await this.closedRoots(context,binding,objectId,maxNodes,temporary);
       const result=await context.read(()=>this.send(binding,"Runtime.callFunctionOn",{objectId,functionDeclaration:DOCUMENT_READ_FUNCTION,arguments:[{value:maxChars},{value:maxNodes},{value:useThis},{value:matchText===undefined},{value:preferMain},{value:matchText??null},closed.mapId?{objectId:closed.mapId}:{value:null}],returnByValue:true,silent:true}));
@@ -2284,7 +2268,7 @@ export class PageExecutor implements EngineExecutor {
       if(typeof read.text!=="string"||typeof read.truncated!=="boolean")throw new EngineError("evidence_unavailable");
       if(matchText!==undefined&&!read.loading&&typeof read.matched!=='boolean'&&!(read.text===''&&!read.truncated))throw new EngineError('evidence_unavailable');
       return {text:read.text,truncated:read.truncated,...(typeof read.matched==='boolean'?{matched:read.matched}:{}),...(Number.isSafeInteger(read.characters)&&Number(read.characters)>=0?{characters:Number(read.characters)}:{}),...(Number.isSafeInteger(read.visited)&&Number(read.visited)>=0?{visited:Number(read.visited)}:{}),...(read.loading===true?{loading:true}:{}),...(read.excluded===true?{excluded:true}:{})};
-    } finally {for(const id of [objectId,...temporary])void this.send(binding,"Runtime.releaseObject",{objectId:id}).catch(()=>undefined);}
+    }, "evidence_unavailable");
   }
   /** Maps host → closed shadow root for this binding's document, in the reading world.
    * Native CSS search pierces every author shadow root, so the top-level children of all roots
@@ -2635,6 +2619,14 @@ export class PageExecutor implements EngineExecutor {
     return method.startsWith("Input.") || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === 'DOM.setFileInputFiles' || ["Page.navigate", "Page.reload", "Page.navigateToHistoryEntry"].includes(method)
       ? this.dialogAware(operation, binding.pageId) : operation;
   }
+  /** Runs `work` with a script handle on an element, then lets go of it and of any other handle `work` put in `kept`. */
+  private async onElement<T>(context: CommandContext, binding: NodeBinding, work: (objectId: string, kept: string[]) => Promise<T>, missing: EngineErrorCode = "stale_target"): Promise<T> {
+    const objectId = string(object((await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId }))).object).objectId);
+    if (!objectId) throw new EngineError(missing);
+    const kept = [objectId];
+    try { return await work(objectId, kept); }
+    finally { for (const id of kept) void this.send(binding, "Runtime.releaseObject", { objectId: id }).catch(() => undefined); }
+  }
   private async dialogAware(operation: Promise<RecordValue>, pageId: string): Promise<RecordValue> {
     let wake!: (openedPage: string) => void;
     const opened = new Promise<never>((_resolve, reject) => {
@@ -2651,10 +2643,7 @@ export class PageExecutor implements EngineExecutor {
   }
   private async deleteSelection(context: CommandContext, binding: NodeBinding): Promise<void> { await this.key(context, binding, "Backspace"); }
   private async verifyHit(context: CommandContext, binding: NodeBinding, x: number, y: number): Promise<void> {
-    const resolved = await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId }));
-    const objectId = string(object(resolved.object).objectId);
-    if (!objectId) throw new EngineError("stale_target");
-    try {
+    await this.onElement(context, binding, async objectId => {
       const result = await context.read(() => this.send(binding, "Runtime.callFunctionOn", {
         objectId, functionDeclaration: HIT_TARGET,
         arguments: [{ value: x }, { value: y }], returnByValue: true, silent: true,
@@ -2662,7 +2651,7 @@ export class PageExecutor implements EngineExecutor {
       const value = object(result.result).value;
       if (typeof value === "string" && value) throw new EngineError("target_covered", undefined, value);
       if (value !== true) throw new EngineError("target_moved", undefined, "The element is not under its own middle point (it is moving, or drawn outside its box); retry once it settles.");
-    } finally { void this.send(binding, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
+    });
   }
   private async pointerPoint(context: CommandContext, binding: NodeBinding): Promise<{ x: number; y: number }> {
     const geometry = await context.read(() => this.send(binding, "DOM.getContentQuads", { backendNodeId: binding.backendNodeId }));
@@ -2673,15 +2662,12 @@ export class PageExecutor implements EngineExecutor {
     let y = (quad[1]! + quad[3]! + quad[5]! + quad[7]!) / 4;
     // A zero-size control is drawn and hit by its children; aim at the middle of the part of them that shows.
     if (Math.abs((quad[2]! - quad[0]!) * (quad[5]! - quad[1]!) - (quad[4]! - quad[0]!) * (quad[3]! - quad[1]!)) < 1) {
-      const drawn = await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId }));
-      const drawnId = string(object(drawn.object).objectId);
-      if (!drawnId) throw new EngineError("stale_target");
-      try {
+      await this.onElement(context, binding, async drawnId => {
         const box = object(object((await context.read(() => this.send(binding, "Runtime.callFunctionOn", { objectId: drawnId,
           functionDeclaration: `function(){const b=(${DRAWN_BOX})(this),l=Math.max(b.left,0),t=Math.max(b.top,0),r=Math.min(b.left+b.width,innerWidth),u=Math.min(b.top+b.height,innerHeight);return r>l&&u>t?{left:l,top:t,width:r-l,height:u-t}:b;}`, returnByValue: true, silent: true }))).result).value);
         if (!finiteNumber(box.left) || !finiteNumber(box.top) || !finiteNumber(box.width) || !finiteNumber(box.height) || !box.width || !box.height) throw new EngineError("target_not_editable");
         x = box.left + box.width / 2; y = box.top + box.height / 2;
-      } finally { void this.send(binding, "Runtime.releaseObject", { objectId: drawnId }).catch(() => undefined); }
+      });
     }
     const scroll = await context.read(() => this.send(binding,"Runtime.evaluate",{expression:"({x:scrollX,y:scrollY})",returnByValue:true,silent:true}));
     const offset = object(object(scroll.result).value);
@@ -2695,14 +2681,12 @@ export class PageExecutor implements EngineExecutor {
     try { hit = await context.read(() => this.send(binding, "DOM.getNodeForLocation", { ...documentPoint, includeUserAgentShadowDOM: false })); }
     catch (error) { if (context.cancellation) throw error; }
     if (hit.backendNodeId !== binding.backendNodeId) {
-      const target = await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId }));
-      const objectId = string(object(target.object).objectId);
-      if (!objectId) throw new EngineError("target_moved");
-      let hitId: string | undefined;
-      try {
+      await this.onElement(context, binding, async (objectId, kept) => {
+        let hitId: string | undefined;
         if (Number.isSafeInteger(hit.backendNodeId)) {
           const hitNode = await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: hit.backendNodeId })).catch(() => ({} as RecordValue));
           hitId = string(object(hitNode.object).objectId);
+          if (hitId) kept.push(hitId);
         }
         // The browser's hit node is the target when it is inside it in the flat tree (shadow roots and slots included);
         // otherwise the page-side check decides, as for verifyHit.
@@ -2710,10 +2694,7 @@ export class PageExecutor implements EngineExecutor {
         const value = object(contains.result).value;
         if (typeof value === "string" && value) throw new EngineError("target_covered", undefined, value);
         if (value !== true) throw new EngineError("target_moved");
-      } finally {
-        void this.send(binding, "Runtime.releaseObject", { objectId }).catch(() => undefined);
-        if (hitId) void this.send(binding, "Runtime.releaseObject", { objectId: hitId }).catch(() => undefined);
-      }
+      }, "target_moved");
     }
     return { x, y };
   }
@@ -3127,14 +3108,11 @@ export class PageExecutor implements EngineExecutor {
    * each), every box of that input in order. A password, payment or passkey field is never a code field. Only the
    * boxes' node IDs come back, never a value. With `check`, the boxes are only counted. */
   private async codeBoxes(context: CommandContext, binding: NodeBinding, length: number, check = false): Promise<NodeBinding[]> {
-    const resolved = await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId }));
-    const objectId = string(object(resolved.object).objectId);
-    if (!objectId) throw new EngineError("stale_target");
-    let groupId = "";
-    try {
+    return this.onElement(context, binding, async (objectId, kept) => {
       const found = await context.read(() => this.send(binding, "Runtime.callFunctionOn", { objectId, functionDeclaration: CODE_BOXES, arguments: [{ value: length }], returnByValue: false, silent: true }));
       if (found.exceptionDetails || object(found.result).subtype !== "array") throw new EngineError("not_code_field");
-      groupId = string(object(found.result).objectId);
+      const groupId = string(object(found.result).objectId);
+      if (groupId) kept.push(groupId);
       const properties = await context.read(() => this.send(binding, "Runtime.getProperties", { objectId: groupId, ownProperties: true }));
       const boxes: NodeBinding[] = [];
       for (const property of Array.isArray(properties.result) ? properties.result.map(object) : []) {
@@ -3147,10 +3125,7 @@ export class PageExecutor implements EngineExecutor {
       }
       if ((boxes.length !== 1 && boxes.length !== length) || boxes.some(box => !box)) throw new EngineError("not_code_field");
       return check ? [] : boxes;
-    } finally {
-      void this.send(binding, "Runtime.releaseObject", { objectId }).catch(() => undefined);
-      if (groupId) void this.send(binding, "Runtime.releaseObject", { objectId: groupId }).catch(() => undefined);
-    }
+    });
   }
   /** A sign-in code typed into its field, or one character per box of a split code input, each box focused in turn. When
    * the boxes do not hold it after typing (an input that reads a code only from a paste), the code is offered once as a
@@ -3167,13 +3142,10 @@ export class PageExecutor implements EngineExecutor {
     }
     if (await this.codeHolds(context, binding, code)) return true;
     const first = boxes[0]!;
-    const resolved = await context.read(() => this.send(first, "DOM.resolveNode", { backendNodeId: first.backendNodeId }));
-    const objectId = string(object(resolved.object).objectId);
-    if (!objectId) throw new EngineError("stale_target");
-    try {
+    await this.onElement(context, first, async objectId => {
       await context.input(() => this.send(first, "DOM.focus", { backendNodeId: first.backendNodeId }));
       await context.input(() => this.send(first, "Runtime.callFunctionOn", { objectId, functionDeclaration: CODE_PASTE, arguments: [{ value: code }], returnByValue: true, silent: true }));
-    } finally { void this.send(first, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
+    });
     // A paste handler may write the boxes on its next frame.
     const until = Math.min(context.deadline, performance.now() + 1_000);
     for (;;) {
@@ -3204,13 +3176,10 @@ export class PageExecutor implements EngineExecutor {
   }
   /** Whether the field now holds exactly the value, read inside the field's own frame; only a yes/no comes back. */
   private async fieldHolds(context: CommandContext, binding: NodeBinding, value: string): Promise<boolean> {
-    const resolved = await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId }));
-    const objectId = string(object(resolved.object).objectId);
-    if (!objectId) throw new EngineError("stale_target");
-    try {
+    return this.onElement(context, binding, async objectId => {
       const result = await context.read(() => this.send(binding, "Runtime.callFunctionOn", { objectId, functionDeclaration: "function(value){return this.value===value;}", arguments: [{ value }], returnByValue: true, silent: true }));
       return !result.exceptionDetails && object(result.result).value === true;
-    } finally { void this.send(binding, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
+    });
   }
   private async selectAll(context: CommandContext, binding: NodeBinding, allowSensitive = false): Promise<void> {
     context.checkpoint();

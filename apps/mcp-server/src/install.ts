@@ -1,10 +1,10 @@
-import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { ENGINE_TOOL_CATALOG } from "./engine-mcp.ts";
+import { writeWhole } from "./whole-file.ts";
 
 export type InstallClient = "codex" | "claude-code" | "generic";
 
@@ -206,7 +206,7 @@ function exactInvocationFile(value: string, executable: boolean): string {
 }
 
 export type ClientConfigTarget =
-  | { kind: "file"; format: "toml"; path: string }
+  | { kind: "file"; path: string }
   | { kind: "client_command"; program: string; scope: "user"; entry: string }
   | { kind: "manual"; command: string };
 
@@ -224,13 +224,12 @@ const runClientCommand: ClientCommandRunner = (program, args) => {
 export function clientConfigTarget(
   client: InstallClient,
   env: NodeJS.ProcessEnv = process.env,
-  _platform: NodeJS.Platform = process.platform,
   invocation: ServerInvocation = serverInvocation(),
 ): ClientConfigTarget {
   const home = env.HOME || env.USERPROFILE || os.homedir();
   switch (client) {
     case "codex":
-      return { kind: "file", format: "toml", path: path.join(home, ".codex", "config.toml") };
+      return { kind: "file", path: path.join(home, ".codex", "config.toml") };
     // Claude Code keeps user servers in a large state file of its own; its CLI is the supported way to change it.
     case "claude-code":
       return { kind: "client_command", program: "claude", scope: "user", entry: renderGenericConfig(invocation, false) };
@@ -247,8 +246,6 @@ export type InstallPlan = {
   client: InstallClient;
   action: InstallAction;
   path?: string;
-  format?: "toml";
-  previousContent?: string;
   nextContent?: string;
   entryExists: boolean;
   manualCommand?: string;
@@ -263,7 +260,6 @@ export function planClientInstall(input: {
   client: InstallClient;
   existing?: string;
   env?: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
   force?: boolean;
   invocation?: ServerInvocation;
   /** Claude Code only: whether `claude mcp get` already finds the server. */
@@ -271,7 +267,7 @@ export function planClientInstall(input: {
 }): InstallPlan {
   const env = input.env ?? process.env;
   const invocation = input.invocation ?? serverInvocation();
-  const target = clientConfigTarget(input.client, env, input.platform ?? process.platform, invocation);
+  const target = clientConfigTarget(input.client, env, invocation);
   if (target.kind === "client_command") {
     const entryExists = Boolean(input.claudeEntryExists);
     const command = claudeAddArgs(target);
@@ -294,14 +290,11 @@ export function planClientInstall(input: {
       message: `Newton Browser cannot edit ${input.client} configuration directly. Add the printed server entry to that client.`,
     };
   }
-  const existing = input.existing;
-  const merge = mergeCodexToml(existing, invocation, Boolean(input.force));
+  const merge = mergeCodexToml(input.existing, invocation, Boolean(input.force));
   return {
     client: input.client,
     action: merge.action,
     path: target.path,
-    format: target.format,
-    ...(existing === undefined ? {} : { previousContent: existing }),
     ...(merge.nextContent === undefined ? {} : { nextContent: merge.nextContent }),
     entryExists: merge.entryExists,
     message: merge.message(target.path),
@@ -320,7 +313,6 @@ export type InstallResult = InstallPlan & {
 export function runInstall(input: {
   client: InstallClient;
   env?: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
   force?: boolean;
   dryRun?: boolean;
   invocation?: ServerInvocation;
@@ -329,7 +321,7 @@ export function runInstall(input: {
 }): InstallResult {
   const env = input.env ?? process.env;
   const invocation = input.invocation ?? serverInvocation();
-  const target = clientConfigTarget(input.client, env, input.platform ?? process.platform, invocation);
+  const target = clientConfigTarget(input.client, env, invocation);
   if (target.kind === "client_command") return runClaudeInstall({ ...input, env, invocation }, target, input.runClient ?? runClientCommand);
   if (target.kind === "manual") {
     const plan = planClientInstall({ ...input, env });
@@ -358,7 +350,7 @@ export function runInstall(input: {
     backupPath = `${target.path}.${installTimestamp()}.bak`;
     fs.writeFileSync(backupPath, existing, { encoding: "utf8", flag: "wx", mode: 0o600 });
   }
-  atomicWriteConfig(target.path, plan.nextContent);
+  try { writeWhole(target.path, plan.nextContent); } catch { throw new Error("client_config_write_failed"); }
   return {
     ...plan,
     ...(backupPath === undefined ? {} : { backupPath }),
@@ -376,48 +368,6 @@ function ensureSafeConfigTarget(file: string): void {
   if (!fs.existsSync(file)) return;
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("unsafe_client_config_path");
-}
-
-function atomicWriteConfig(file: string, content: string): void {
-  const nonce = randomBytes(16).toString("hex");
-  const temporary = path.join(path.dirname(file), `.newton-browser-config.${process.pid}.${nonce}.tmp`);
-  const displaced = path.join(path.dirname(file), `.newton-browser-config.${process.pid}.${nonce}.old`);
-  let handle: number | undefined;
-  let displacedExisting = false;
-  try {
-    handle = fs.openSync(temporary, "wx", 0o600);
-    fs.writeFileSync(handle, content, "utf8");
-    fs.fsyncSync(handle);
-    fs.closeSync(handle);
-    handle = undefined;
-    if (fs.existsSync(file)) {
-      fs.renameSync(file, displaced);
-      displacedExisting = true;
-    }
-    fs.renameSync(temporary, file);
-    if (displacedExisting) {
-      try {
-        fs.rmSync(displaced);
-        displacedExisting = false;
-      } catch {
-        // The new file is already installed, but the replacement is not
-        // complete until the displaced original has been removed. Restore the
-        // exact original instead of leaving two authoritative config copies.
-        fs.renameSync(file, temporary);
-        fs.renameSync(displaced, file);
-        try { fs.rmSync(temporary); } catch { /* the authoritative original is restored */ }
-        displacedExisting = false;
-        throw new Error("client_config_write_failed");
-      }
-    }
-  } catch {
-    if (handle !== undefined) try { fs.closeSync(handle); } catch { /* cleanup below */ }
-    try { fs.rmSync(temporary, { force: true }); } catch { /* preserve bounded failure */ }
-    if (displacedExisting && fs.existsSync(displaced) && !fs.existsSync(file)) {
-      try { fs.renameSync(displaced, file); } catch { /* caller receives bounded failure */ }
-    }
-    throw new Error("client_config_write_failed");
-  }
 }
 
 function installTimestamp(): string {

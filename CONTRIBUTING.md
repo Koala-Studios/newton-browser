@@ -68,7 +68,6 @@ Run the checks that match the change:
 pnpm lint
 pnpm typecheck
 pnpm test
-pnpm smoke:quick
 ```
 
 Use `pnpm release:deterministic` for the browser-free source/packed checkpoint. Before a

@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { configDirectory, ensureConfigDirectory } from "./config.ts";
+import { writeWhole } from "./whole-file.ts";
 
 /** What the last `install` registered. Clients keep their server running for days, so without this an installed fix
  * reaches a session only once its client is started again (of the 2,211 calls after one release, 1,545 ran an older one). */
@@ -10,9 +11,7 @@ export type InstalledVersion = Readonly<{ entry: string; version: string; at: st
 const RECORD = "installed.json";
 
 export function recordInstalledVersion(input: { entry: string; version: string }, directory = configDirectory()): void {
-  const file = path.join(ensureConfigDirectory(directory), RECORD), staged = `${file}.${process.pid}`;
-  fs.writeFileSync(staged, `${JSON.stringify({ entry: input.entry, version: input.version, at: new Date().toISOString() })}\n`, { flag: "w", mode: 0o600 });
-  fs.renameSync(staged, file);
+  writeWhole(path.join(ensureConfigDirectory(directory), RECORD), `${JSON.stringify({ entry: input.entry, version: input.version, at: new Date().toISOString() })}\n`);
 }
 
 /** The version installed after `since` (ms), when it is this product's, whole and only this user's to write. */

@@ -11,7 +11,7 @@ import { EngineHost, ownedEngineConnection, engineConnectionFromRuntime, type Ex
 import { SiteNotes } from "../site-notes.ts";
 import { callLogDirectory, openCallLog } from "../call-log.ts";
 import type { BrowserDisplay } from "./chromium-process.ts";
-import { connectExistingTab,createExistingTab,discoverExistingBrowser,discoverExistingDirectory,nativeAdvertisements,existingConnectionId } from "../existing-connection.ts";
+import { connectExistingTab,discoverExistingBrowser,discoverExistingDirectory,nativeAdvertisements,existingConnectionId } from "../existing-connection.ts";
 
 export function createDefaultEngineHost(env: NodeJS.ProcessEnv = process.env): EngineHost {
   const directory = configDirectory(env);
@@ -58,7 +58,7 @@ export function createDefaultEngineHost(env: NodeJS.ProcessEnv = process.env): E
       ?new EngineError('invalid_arguments',undefined,"More than one of the operator's browsers is connected; call browser.existing.discover and give the connectionId of the one they mean.")
       :Object.assign(new Error('adapter_unavailable'),{detail:"The operator's browser is not connected: it is closed, or its tab add-on is not running."});
     if(matches.length!==1)throw new Error(matches.length?'browser_connection_required':'browser_instance_changed');
-    return input.tabId===undefined?createExistingTab(matches[0]!,input.instanceId):connectExistingTab(matches[0]!,input.tabId,input.instanceId);
+    return connectExistingTab(matches[0]!,input.tabId,input.instanceId);
   };
   // Sign-in for a shared login source runs as an ordinary session; Done publishes, anything else cancels.
   const maintenance: LoginMaintenance = { async begin(sourceId, display) {

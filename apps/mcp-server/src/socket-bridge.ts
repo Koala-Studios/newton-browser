@@ -14,6 +14,7 @@ import type { EngineHost } from "./browser-runtime/engine-host.ts";
 import { ENGINE_INSTRUCTIONS, handleEngineMcp } from "./engine-mcp.ts";
 import { MAX_MCP_IN_FLIGHT_REQUESTS, MAX_MCP_LINE_BYTES, type JsonRpcId, type ModernMcpRequest, type ModernMcpResponse } from "./modern-mcp-stdio.ts";
 import { NEWTON_BROWSER_VERSION } from "./package-metadata.ts";
+import { writeWhole } from "./whole-file.ts";
 
 export const BRIDGE_PATH = "/mcp";
 const BRIDGE_FILE = "bridge.json";
@@ -78,7 +79,7 @@ export async function startSocketBridge(input: { host: EngineHost; directory: st
   } finally { process.umask(umask); }
   try {
     fs.chmodSync(socket, 0o600);
-    writeAdvertisement(tokenFile, { version: BRIDGE_FILE_VERSION, socket, token, pid: process.pid, engine: NEWTON_BROWSER_VERSION });
+    writeWhole(tokenFile, `${JSON.stringify({ version: BRIDGE_FILE_VERSION, socket, token, pid: process.pid, engine: NEWTON_BROWSER_VERSION } satisfies BridgeAdvertisement)}\n`);
   } catch (error) { await closeServer(server); removeSocket(socket); throw error; }
   let closing: Promise<void> | undefined;
   return Object.freeze({
@@ -188,16 +189,6 @@ function readAdvertisement(file: string): BridgeAdvertisement | undefined {
       || !/^[a-f0-9]{64}$/u.test(value.token) || !Number.isSafeInteger(value.pid) || typeof value.engine !== "string") return undefined;
     return value as BridgeAdvertisement;
   } catch { return undefined; }
-}
-
-function writeAdvertisement(file: string, advertisement: BridgeAdvertisement): void {
-  const temporary = `${file}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
-  try {
-    // Created readable by this user only, then moved into place whole.
-    fs.writeFileSync(temporary, `${JSON.stringify(advertisement)}\n`, { mode: 0o600, flag: "wx" });
-    fs.chmodSync(temporary, 0o600);
-    fs.renameSync(temporary, file);
-  } catch (error) { fs.rmSync(temporary, { force: true }); throw error; }
 }
 
 function readBody(request: http.IncomingMessage): Promise<Buffer> {

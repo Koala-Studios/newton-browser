@@ -9,10 +9,9 @@ import { CdpPipeTransport, type PrivateCdpTransport } from "./cdp-pipe.ts";
 import { browserMajorVersion, headedUserAgent } from "./browser-user-agent.ts";
 import { egressProxyArgs } from "./egress-proxy.ts";
 import type { GuardianProfileCleanupPlan } from "./profile-store.ts";
-import { ProcessCleanupError, ProcessSupervisor, type SupervisedChild } from "./process-supervisor.ts";
+import { ProcessSupervisor, type SupervisedChild } from "./process-supervisor.ts";
 
 const DEFAULT_READY_DEADLINE_MS = 20_000;
-const DEFAULT_STDERR_DIAGNOSTIC_BYTES = 16 * 1024;
 const SAFE_CHROMIUM_ARGS = [
   "--remote-debugging-pipe",
   "--no-first-run",
@@ -36,26 +35,14 @@ export class ChromiumLaunchError extends Error {
   readonly code = "browser_launch_failed";
   readonly phase: ChromiumLaunchPhase;
   readonly cleanupUncertain: boolean;
-  private readonly cleanupRetry: (() => Promise<void>) | undefined;
 
-  constructor(phase: ChromiumLaunchPhase, cleanupUncertain = false, cleanupRetry?: () => Promise<void>) {
+  constructor(phase: ChromiumLaunchPhase, cleanupUncertain = false) {
     super("Browser process launch failed.");
     this.name = "ChromiumLaunchError";
     this.phase = phase;
     this.cleanupUncertain = cleanupUncertain;
-    this.cleanupRetry = cleanupRetry;
-  }
-
-  retryCleanup(): Promise<void> {
-    return this.cleanupRetry ? this.cleanupRetry() : Promise.resolve();
   }
 }
-
-export type ChromiumDiagnostics = Readonly<{
-  stderrBytesObserved: number;
-  stderrBytesRetained: number;
-  stderrTruncated: boolean;
-}>;
 
 type SpawnLike = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
@@ -70,7 +57,6 @@ export type ChromiumLaunchOptions = Readonly<{
   userAgent?: string;
   display?: BrowserDisplay;
   readyDeadlineMs?: number;
-  stderrDiagnosticBytes?: number;
   spawn?: SpawnLike;
   transportFactory?: (readable: Readable, writable: Writable) => PrivateCdpTransport;
   profileLease?: unknown;
@@ -84,19 +70,15 @@ export class ChromiumProcess {
   readonly transport: PrivateCdpTransport;
   readonly supervisor: ProcessSupervisor;
   readonly pid: number;
-  readonly args: readonly string[];
   readonly rootTargetId: string;
   readonly exited: Promise<void>;
   readonly guardianManagedProfileCleanup: boolean;
-  private readonly diagnosticState: MutableDiagnostics;
   private readonly exitState: ProcessExitState;
 
   constructor(input: {
     transport: PrivateCdpTransport;
     supervisor: ProcessSupervisor;
     pid: number;
-    args: readonly string[];
-    diagnostics: MutableDiagnostics;
     rootTargetId: string;
     exitState: ProcessExitState;
     guardianManagedProfileCleanup: boolean;
@@ -104,20 +86,10 @@ export class ChromiumProcess {
     this.transport = input.transport;
     this.supervisor = input.supervisor;
     this.pid = input.pid;
-    this.args = input.args;
     this.rootTargetId = input.rootTargetId;
-    this.diagnosticState = input.diagnostics;
     this.exitState = input.exitState;
     this.exited = input.exitState.promise;
     this.guardianManagedProfileCleanup = input.guardianManagedProfileCleanup;
-  }
-
-  diagnostics(): ChromiumDiagnostics {
-    return {
-      stderrBytesObserved: this.diagnosticState.observed,
-      stderrBytesRetained: this.diagnosticState.retained,
-      stderrTruncated: this.diagnosticState.truncated,
-    };
   }
 
   exitedConfirmed(): boolean { return this.exitState.confirmed; }
@@ -131,7 +103,6 @@ export class ChromiumProcess {
   }
 }
 
-type MutableDiagnostics = { observed: number; retained: number; truncated: boolean };
 type ProcessExitState = { confirmed: boolean; promise: Promise<void> };
 
 export async function launchChromium(options: ChromiumLaunchOptions): Promise<ChromiumProcess> {
@@ -169,17 +140,15 @@ export async function launchChromium(options: ChromiumLaunchOptions): Promise<Ch
   const cdpInput = child.stdio[3];
   const cdpOutput = child.stdio[4];
   if (!Number.isSafeInteger(pid) || Number(pid) <= 0 || !writableStream(cdpInput) || !readableStream(cdpOutput)) {
-    const cleanup = await cleanupFailedLaunch(child, options, pid);
-    throw new ChromiumLaunchError("pipe_acquisition", !cleanup.confirmed, cleanup.retry);
+    throw new ChromiumLaunchError("pipe_acquisition", !await failedLaunchCleaned(child, options, pid));
   }
 
-  const diagnostics = captureBoundedStderr(child.stderr, boundedDiagnosticBytes(options.stderrDiagnosticBytes));
+  child.stderr?.resume(); // an unread pipe would fill and stall the browser
   const exitState = monitorProcessExit(child);
   const transportFactory = options.transportFactory ?? ((readable, writable) => new CdpPipeTransport(readable, writable));
   let transport: PrivateCdpTransport;
   try { transport = transportFactory(cdpOutput, cdpInput); } catch {
-    const cleanup = await cleanupFailedLaunch(child, options, pid);
-    throw new ChromiumLaunchError("pipe_acquisition", !cleanup.confirmed, cleanup.retry);
+    throw new ChromiumLaunchError("pipe_acquisition", !await failedLaunchCleaned(child, options, pid));
   }
 
   const supervisedChild = supervisedBrowserProcess(child, Number(pid));
@@ -191,16 +160,12 @@ export async function launchChromium(options: ChromiumLaunchOptions): Promise<Ch
   });
   try {
     const rootTargetId = await protocolReadyWhileRunning(transport, child, boundedReadyDeadline(options.readyDeadlineMs));
-    return new ChromiumProcess({ transport, supervisor, pid: Number(pid), args, diagnostics, rootTargetId, exitState, guardianManagedProfileCleanup: options.spawn === undefined });
+    return new ChromiumProcess({ transport, supervisor, pid: Number(pid), rootTargetId, exitState, guardianManagedProfileCleanup: options.spawn === undefined });
   } catch {
     let uncertain = false;
     try { await supervisor.terminate(); } catch { uncertain = true; }
     transport.close();
-    throw new ChromiumLaunchError(
-      uncertain ? "launch_cleanup" : "protocol_readiness",
-      uncertain,
-      uncertain ? () => supervisor.terminate() : undefined,
-    );
+    throw new ChromiumLaunchError(uncertain ? "launch_cleanup" : "protocol_readiness", uncertain);
   }
 
 }
@@ -299,23 +264,6 @@ function boundedReadyDeadline(value: number | undefined): number {
   return Number.isSafeInteger(value) && Number(value) > 0 && Number(value) <= 60_000 ? Number(value) : DEFAULT_READY_DEADLINE_MS;
 }
 
-function boundedDiagnosticBytes(value: number | undefined): number {
-  return Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 64 * 1024 ? Number(value) : DEFAULT_STDERR_DIAGNOSTIC_BYTES;
-}
-
-function captureBoundedStderr(stderr: Readable | null, cap: number): MutableDiagnostics {
-  const state: MutableDiagnostics = { observed: 0, retained: 0, truncated: false };
-  stderr?.on("data", (chunk: Buffer | string) => {
-    const bytes = Buffer.byteLength(chunk);
-    const observedCap = Math.min(Number.MAX_SAFE_INTEGER, cap + 1);
-    state.observed = Math.min(observedCap, state.observed + Math.min(bytes, observedCap));
-    const available = Math.max(0, cap - state.retained);
-    state.retained += Math.min(available, bytes);
-    if (bytes > available) state.truncated = true;
-  });
-  return state;
-}
-
 function protocolReadyWhileRunning(transport: PrivateCdpTransport, child: ChildProcess, timeoutMs: number): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     let settled = false;
@@ -351,11 +299,7 @@ function protocolReadyWhileRunning(transport: PrivateCdpTransport, child: ChildP
   });
 }
 
-async function cleanupFailedLaunch(
-  child: ChildProcess,
-  options: ChromiumLaunchOptions,
-  browserPid = child.pid,
-): Promise<Readonly<{ confirmed: boolean; retry?: () => Promise<void> }>> {
+async function failedLaunchCleaned(child: ChildProcess, options: ChromiumLaunchOptions, browserPid: number | undefined): Promise<boolean> {
   const supervisor = new ProcessSupervisor({
     child: supervisedBrowserProcess(child, Number(browserPid)),
     ...(options.platform === undefined ? {} : { platform: options.platform }),
@@ -363,10 +307,7 @@ async function cleanupFailedLaunch(
     gracefulDeadlineMs: 1,
     killDeadlineMs: 5_000,
   });
-  try { await supervisor.terminate(); return { confirmed: true }; } catch (error) {
-    if (error instanceof ProcessCleanupError) return { confirmed: false, retry: () => supervisor.terminate() };
-    return { confirmed: false, retry: () => supervisor.terminate() };
-  }
+  try { await supervisor.terminate(); return true; } catch { return false; }
 }
 
 async function spawnGuardedChromium(
@@ -415,7 +356,7 @@ async function spawnGuardedChromium(
       else {
         void stopGuardian(child).then(
           () => reject(new ChromiumLaunchError("process_spawn")),
-          () => reject(new ChromiumLaunchError("process_spawn", true, () => stopGuardian(child))),
+          () => reject(new ChromiumLaunchError("process_spawn", true)),
         );
       }
     };

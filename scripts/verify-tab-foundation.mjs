@@ -13,7 +13,7 @@ import { temporaryRoot, pageConnection, navigate, deadline, readBoolean } from '
 const temp = temporaryRoot('tab-foundation');
 const packed=path.join(temp.root,'packed');await fs.mkdir(packed);
 await promisify(execFile)('tar',['-xf',path.resolve('artifacts/newton-browser-0.7.47.tgz'),'-C',packed],{windowsHide:true});
-const {unregisterNativeLocal}=await import(pathToFileURL(path.join(packed,'package/dist/native-install.js')).href);
+const {unregisterNativeLocal}=await import('../apps/mcp-server/src/native-install.ts');
 const candidate=pathToFileURL(path.join(packed,'package/dist/embedding.js')).href;
 const {connectNative,developmentUpdateControl,updateInstalledAdapter}=await import(candidate);
 const cli=path.join(packed,'package/dist/index.js');

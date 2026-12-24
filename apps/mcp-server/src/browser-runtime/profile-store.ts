@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { writeWhole } from "../whole-file.ts";
+
 const STORE_MARKER = ".newton-browser-profile-store";
 const IDENTITY_MARKER = ".newton-browser-profile-identity";
 const IDENTITY_MANIFEST = ".newton-browser-profile.json";
@@ -12,11 +14,11 @@ const MAX_IMPORT_FILES = 4_096;
 const MAX_IMPORT_BYTES = 512 * 1024 * 1024;
 const MAX_IMPORT_DEPTH = 12;
 
-export const OPAQUE_PROFILE_ALLOWLIST = Object.freeze({
-  rootFiles: ["Local State"],
+/** What an import copies besides Local State. History, saved passwords, form entries, downloads, extensions, session
+ * storage, service workers and caches stay behind. */
+const OPAQUE_PROFILE_ALLOWLIST = Object.freeze({
   profileFiles: ["Cookies", "Cookies-journal", "Network/Cookies", "Network/Cookies-journal"],
   profileDirectories: ["Local Storage/leveldb", "IndexedDB"],
-  excludedByDefault: ["History", "Login Data", "Web Data", "Autofill", "Downloads", "Extensions", "Sessions", "Session Storage", "Service Worker", "Cache", "Code Cache", "GPUCache"],
 });
 
 export type ProfileStore = Readonly<{ root: string }>;
@@ -97,13 +99,7 @@ type PreparedSource = {
   totalBytes: number;
 };
 
-type LeaseFileIdentity = {
-  dev: bigint;
-  ino: bigint;
-  size: bigint;
-  mtimeNs: bigint;
-  ctimeNs: bigint;
-};
+type FileIdentity = Omit<FileFact, "relative">;
 
 type RegisteredLease = {
   store: ProfileStore;
@@ -112,7 +108,7 @@ type RegisteredLease = {
   nonce: string;
   pid: number;
   createdAt: string;
-  fileIdentity: LeaseFileIdentity;
+  fileIdentity: FileIdentity;
   active: boolean;
 };
 
@@ -382,7 +378,7 @@ export function recoverStaleNewtonIdentityLease(
     try { fs.renameSync(leasePath, quarantine); } catch { fail("profile_identity_lease_recovery_failed"); }
     try {
       const moved = leaseFileIdentity(quarantine);
-      if (!sameLeaseFileIdentity(moved, fileIdentity, true)) fail("profile_identity_lease_recovery_failed");
+      if (!sameFile(moved, fileIdentity, true)) fail("profile_identity_lease_recovery_failed");
       const movedMetadata = readLeaseMetadata(quarantine);
       if (movedMetadata.nonce !== metadata.nonce || movedMetadata.pid !== metadata.pid || movedMetadata.createdAt !== metadata.createdAt) {
         fail("profile_identity_lease_recovery_failed");
@@ -444,25 +440,21 @@ export function collectOrphanedIdentities(store: ProfileStore, input: { keep: Re
 }
 
 function removeIdentityLocked(store: ProfileStore, identity: string): void {
-  {
-    const target = identityPath(store, identity);
-    const marker = readMarker(target, IDENTITY_MARKER, "identity");
-    if (marker.identity !== identity) fail("profile_identity_invalid");
-    assertMarkerIdentity(target, marker, "profile_identity_invalid");
-    const quarantine = path.join(store.root, `.removing-${identity}-${nonce()}`);
-    try {
-      fs.renameSync(target, quarantine);
-    } catch {
-      fail("profile_identity_cleanup_failed");
-    }
-    assertDirectChild(store.root, quarantine, "profile_identity_cleanup_failed");
-    assertMarkerIdentity(quarantine, marker, "profile_identity_cleanup_failed");
-    try {
-      fs.rmSync(quarantine, { recursive: true });
-    } catch {
-      fail("profile_identity_cleanup_failed");
-    }
-  }
+  const target = identityPath(store, identity);
+  const marker = readMarker(target, IDENTITY_MARKER, "identity");
+  if (marker.identity !== identity) fail("profile_identity_invalid");
+  assertMarkerIdentity(target, marker, "profile_identity_invalid");
+  removeMarked(target, marker, `.removing-${identity}`);
+}
+
+/** Moves exactly the marked directory aside and proves it is still that one before deleting it. */
+function removeMarked(directory: string, marker: Marker, aside: string): void {
+  const code = "profile_identity_cleanup_failed", root = path.dirname(directory);
+  const quarantine = path.join(root, `${aside}-${nonce()}`);
+  try { fs.renameSync(directory, quarantine); } catch { fail(code); }
+  assertDirectChild(root, quarantine, code);
+  assertMarkerIdentity(quarantine, marker, code);
+  try { fs.rmSync(quarantine, { recursive: true }); } catch { fail(code); }
 }
 
 function verifyPreparedSource(source: PreparedSource): void {
@@ -482,7 +474,7 @@ function validateLeaseState(state: RegisteredLease, directory: string, leasePath
   const currentMarker = readMarker(identity.path, IDENTITY_MARKER, "identity");
   if (!sameMarker(currentMarker, state.identityMarker)) fail("profile_identity_lease_invalid");
   const currentFileIdentity = leaseFileIdentity(leasePath);
-  if (!sameLeaseFileIdentity(currentFileIdentity, state.fileIdentity, renamed)) fail("profile_identity_lease_invalid");
+  if (!sameFile(currentFileIdentity, state.fileIdentity, renamed)) fail("profile_identity_lease_invalid");
   const metadata = readLeaseMetadata(leasePath);
   if (metadata.id !== state.identity.id || metadata.browserFamily !== state.identity.browserFamily || metadata.nonce !== state.nonce
     || metadata.pid !== state.pid || metadata.createdAt !== state.createdAt) fail("profile_identity_lease_invalid");
@@ -507,7 +499,7 @@ function readLeaseMetadata(leasePath: string): { id: string; browserFamily: "chr
   return metadata as { id: string; browserFamily: "chrome" | "edge"; nonce: string; pid: number; createdAt: string; pidNamespace?: string };
 }
 
-function leaseFileIdentity(leasePath: string): LeaseFileIdentity {
+function leaseFileIdentity(leasePath: string): FileIdentity {
   let stat: fs.BigIntStats;
   let real: string;
   try {
@@ -520,7 +512,7 @@ function leaseFileIdentity(leasePath: string): LeaseFileIdentity {
   return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs };
 }
 
-function sameLeaseFileIdentity(left: LeaseFileIdentity, right: LeaseFileIdentity, renamed: boolean): boolean {
+function sameFile(left: FileIdentity, right: FileIdentity, renamed: boolean): boolean {
   return left.dev === right.dev && left.ino === right.ino && left.size === right.size
     && (renamed || (left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs));
 }
@@ -627,8 +619,7 @@ function copyOpaqueFile(from: string, to: string, expected: FileFact): void {
   try {
     sourceHandle = fs.openSync(from, fs.constants.O_RDONLY | noFollow);
     const opened = fs.fstatSync(sourceHandle, { bigint: true });
-    if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== expected.dev || opened.ino !== expected.ino
-      || opened.size !== expected.size || opened.mtimeNs !== expected.mtimeNs || opened.ctimeNs !== expected.ctimeNs) fail("profile_source_changed");
+    if (!opened.isFile() || opened.nlink !== 1n || !sameFile(opened, expected, false)) fail("profile_source_changed");
     destinationHandle = fs.openSync(to, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
     let copied = 0n;
     while (true) {
@@ -673,8 +664,7 @@ function sameSnapshot(left: FileFact[], right: FileFact[]): boolean {
 }
 
 function sameFact(left: FileFact, right: FileFact | undefined): boolean {
-  return right !== undefined && left.relative === right.relative && left.dev === right.dev && left.ino === right.ino
-    && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+  return right !== undefined && left.relative === right.relative && sameFile(left, right, false);
 }
 
 function assertNoBrowserLocks(userDataRoot: string): void {
@@ -721,19 +711,7 @@ function publishStage(stage: string, destination: string): void {
 function removeOwnedStage(stage: { path: string; marker: Marker }): void {
   if (!fs.existsSync(stage.path)) return;
   assertMarkerIdentity(stage.path, stage.marker, "profile_identity_cleanup_failed");
-  const quarantine = path.join(path.dirname(stage.path), `.discarded-${nonce()}`);
-  try {
-    fs.renameSync(stage.path, quarantine);
-  } catch {
-    fail("profile_identity_cleanup_failed");
-  }
-  assertDirectChild(path.dirname(stage.path), quarantine, "profile_identity_cleanup_failed");
-  assertMarkerIdentity(quarantine, stage.marker, "profile_identity_cleanup_failed");
-  try {
-    fs.rmSync(quarantine, { recursive: true });
-  } catch {
-    fail("profile_identity_cleanup_failed");
-  }
+  removeMarked(stage.path, stage.marker, ".discarded");
 }
 
 function describeIdentity(store: ProfileStore, target: string, identity: string): NewtonProfileIdentity {
@@ -821,17 +799,7 @@ function writeManifest(directory: string, manifest: IdentityManifest): void {
 
 function readManifest(directory: string): IdentityManifest {
   const manifestPath = path.join(directory, IDENTITY_MANIFEST);
-  let stat: fs.Stats;
-  let value: unknown;
-  try {
-    stat = fs.lstatSync(manifestPath);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) fail("profile_identity_manifest_invalid");
-    value = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  } catch (error) {
-    if (error instanceof Error && error.message === "profile_identity_manifest_invalid") throw error;
-    fail("profile_identity_manifest_invalid");
-  }
-  if (!value || typeof value !== "object") fail("profile_identity_manifest_invalid");
+  const value = readOwnRecord(manifestPath, "profile_identity_manifest_invalid");
   const manifest = value as Partial<IdentityManifest>;
   if (manifest.version !== 1 || typeof manifest.id !== "string" || !IDENTITY_PATTERN.test(manifest.id)
     || (manifest.browserFamily !== "chrome" && manifest.browserFamily !== "edge")
@@ -840,6 +808,17 @@ function readManifest(directory: string): IdentityManifest {
     || Object.keys(manifest).sort().join(",") !== "browserFamily,createdAt,id,source,version") fail("profile_identity_manifest_invalid");
   if (manifest.id !== path.basename(directory)) fail("profile_identity_manifest_invalid");
   return Object.freeze(manifest as IdentityManifest);
+}
+
+/** One of this store's own JSON records: a plain file with no second name. */
+function readOwnRecord(file: string, code: string): object {
+  let value: unknown;
+  try {
+    const stat = fs.lstatSync(file);
+    if (stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1) value = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch { fail(code); }
+  if (!value || typeof value !== "object") fail(code);
+  return value;
 }
 
 function writeMarker(directory: string, input: Marker): Marker {
@@ -855,17 +834,7 @@ function writeMarker(directory: string, input: Marker): Marker {
 
 function readMarker(directory: string, filename: string, expectedType: Marker["type"]): Marker {
   const markerPath = path.join(directory, filename);
-  let stat: fs.Stats;
-  let value: unknown;
-  try {
-    stat = fs.lstatSync(markerPath);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) fail("profile_owner_marker_invalid");
-    value = JSON.parse(fs.readFileSync(markerPath, "utf8"));
-  } catch (error) {
-    if (error instanceof Error && error.message === "profile_owner_marker_invalid") throw error;
-    fail("profile_owner_marker_invalid");
-  }
-  if (!value || typeof value !== "object") fail("profile_owner_marker_invalid");
+  const value = readOwnRecord(markerPath, "profile_owner_marker_invalid");
   const marker = value as Partial<Marker>;
   if (marker.version !== 1 || marker.type !== expectedType || typeof marker.nonce !== "string" || !/^[a-f0-9]{64}$/.test(marker.nonce)
     || typeof marker.storeNonce !== "string" || typeof marker.dev !== "string" || typeof marker.ino !== "string") fail("profile_owner_marker_invalid");
@@ -880,14 +849,7 @@ function restampDevice(directory: string, markerPath: string, marker: Marker): M
   const current = directoryIdentity(directory);
   if (current.ino !== marker.ino || current.dev === marker.dev) return marker;
   const updated = { ...marker, dev: current.dev };
-  const staged = `${markerPath}.${nonce()}.tmp`;
-  try {
-    fs.writeFileSync(staged, `${JSON.stringify(updated)}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
-    fs.renameSync(staged, markerPath);
-  } catch {
-    fs.rmSync(staged, { force: true });
-    fail("profile_owner_marker_failed");
-  }
+  try { writeWhole(markerPath, `${JSON.stringify(updated)}\n`); } catch { fail("profile_owner_marker_failed"); }
   return updated;
 }
 

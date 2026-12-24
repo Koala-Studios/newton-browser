@@ -1,7 +1,8 @@
-import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+import { writeWhole } from "./whole-file.ts";
 
 export type BrowserPreference = "auto" | "chrome" | "edge";
 
@@ -71,48 +72,8 @@ export function writeBrowserPreference(input: {
   const directory = resolveConfigDirectory(input.directory ?? configDirectory());
   ensureConfigDirectory(directory);
   readConfigObject(directory);
-  writeConfigObject(directory, Object.freeze({ browser: input.browser }));
+  try { writeWhole(path.join(directory, "config.json"), `${JSON.stringify({ browser: input.browser }, null, 2)}\n`); } catch { throw new Error("config_write_failed"); }
   return Object.freeze({ browser: input.browser });
-}
-
-function writeConfigObject(directory: string, next: Readonly<Record<string, unknown>>): void {
-  if (Object.keys(next).length > MAX_CONFIG_KEYS) throw new Error("config_invalid");
-  const serialized = `${JSON.stringify(next, null, 2)}\n`;
-  if (Buffer.byteLength(serialized) > MAX_CONFIG_BYTES) throw new Error("config_invalid");
-  const file = path.join(directory, "config.json");
-  const temporary = path.join(directory, `.config.${process.pid}.${randomBytes(16).toString("hex")}.tmp`);
-  const displaced = path.join(directory, `.config.${process.pid}.${randomBytes(16).toString("hex")}.old`);
-  let handle: number | undefined;
-  let displacedExisting = false;
-  try {
-    handle = fs.openSync(temporary, "wx", 0o600);
-    fs.writeFileSync(handle, serialized, "utf8");
-    fs.fsyncSync(handle);
-    fs.fchmodSync(handle, 0o600);
-    fs.closeSync(handle);
-    handle = undefined;
-    if (fs.existsSync(file)) {
-      fs.renameSync(file, displaced);
-      displacedExisting = true;
-    }
-    fs.renameSync(temporary, file);
-    if (displacedExisting) {
-      fs.rmSync(displaced);
-      displacedExisting = false;
-    }
-  } catch {
-    if (handle !== undefined) try { fs.closeSync(handle); } catch { /* cleanup below */ }
-    try { fs.rmSync(temporary, { force: true }); } catch { /* bounded caller error */ }
-    if (displacedExisting && fs.existsSync(displaced)) {
-      if (fs.existsSync(file)) {
-        try { fs.rmSync(file); } catch { /* restoration attempted below */ }
-      }
-      if (!fs.existsSync(file)) {
-        try { fs.renameSync(displaced, file); } catch { /* bounded caller error */ }
-      }
-    }
-    throw new Error("config_write_failed");
-  }
 }
 
 function parseBrowserPreference(value: unknown, label: string): BrowserPreference {

@@ -14,7 +14,7 @@ function resolverOver(nodes, { pending = 0, withhold = false, tree } = {}) {
   const directory = {
     resolve: () => { throw new EngineError('stale_target'); },
     binding: (frame, backendNodeId) => ({ ...frame, backendNodeId }),
-    frames: () => [page], parent: () => undefined, route: () => 'route',
+    frames: () => [page], parent: () => undefined, owner: () => undefined, route: () => 'route',
     publish: bindings => ({ refs: bindings.map((_binding, index) => `e${index + 1}`) }),
   };
   const resolver = new TargetResolver({ directory, pendingAttachments: () => 0, pendingFrames: () => pending, freshFrames: () => pending, async send(_binding, method, params) {
@@ -172,7 +172,7 @@ test('a 0x0 frame that keeps its 2 px border is not searched, so its stalled acc
   const directory = {
     resolve: () => { throw new EngineError('stale_target'); },
     binding: (frame, backendNodeId) => ({ ...frame, backendNodeId }),
-    frames: () => [page, child, shown], parent: frame => frame.frameId === 'f1' ? undefined : page,
+    frames: () => [page, child, shown], parent: frame => frame.frameId === 'f1' ? undefined : page, owner: frame => frame.frameId === 'f1' ? undefined : page,
     route: binding => binding.frameId === 'f1' ? 'route' : `${binding.frameId}-route`,
   };
   const resolver = new TargetResolver({ directory, pendingAttachments: () => 0, pendingFrames: () => 0, freshFrames: () => 0, async send(binding, method, params) {
@@ -193,7 +193,7 @@ test('a 0x0 frame that keeps its 2 px border is not searched, so its stalled acc
 
 test('a selector that is not CSS says so instead of evidence_unavailable', async () => {
   const directory = { resolve: () => { throw new EngineError('stale_target'); }, binding: (frame, backendNodeId) => ({ ...frame, backendNodeId }),
-    frames: () => [page], parent: () => undefined, route: () => 'route' };
+    frames: () => [page], parent: () => undefined, owner: () => undefined, route: () => 'route' };
   const resolver = new TargetResolver({ directory, pendingAttachments: () => 0, pendingFrames: () => 0, freshFrames: () => 0, async send(_binding, method) {
     if (method === 'DOM.getDocument') return { root: { nodeId: 1, backendNodeId: 1 } };
     assert.equal(method, 'DOM.querySelectorAll');

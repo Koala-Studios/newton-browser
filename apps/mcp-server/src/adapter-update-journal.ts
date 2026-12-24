@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {createHash,randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {acquireInstallationLock} from './installation-lock.ts';
+import {publishWhole} from './whole-file.ts';
 
 export type UpdatePhase='prepared'|'publishing'|'published'|'verified'|'committed';
 export type UpdateJournal={version:1;installationId:string;ticket:string;previous:string;next:string;previousCode:string;nextCode:string;phase:UpdatePhase;target:string;epoch?:string};
@@ -33,16 +34,12 @@ export async function openUpdateJournal(directory:string){
   };
   const save=async(next:UpdateJournal)=>{
     await assertOwned();validate(next);
-    const stage=path.join(lease.directory,`update-${randomUUID()}.stage`);
-    const handle=await fs.open(stage,'wx',0o600);
     try{
-      try{await handle.writeFile(JSON.stringify(next)+'\n');await handle.sync();}finally{await handle.close();}
-      await assertOwned();await fs.rename(stage,filename);
+      await publishWhole(filename,JSON.stringify(next)+'\n',assertOwned);
       // POSIX directory fsync makes the rename durable as well as the file data.
       if(process.platform!=='win32'){const directoryHandle=await fs.open(lease.directory,'r');try{await directoryHandle.sync();}finally{await directoryHandle.close();}}
       record=next;
     }catch(error){poisoned=true;throw error;}
-    finally{await fs.unlink(stage).catch(error=>{if(error.code!=='ENOENT'){poisoned=true;throw error;}});}
   };
   return {
     signal:lease.signal,

@@ -44,7 +44,7 @@ export interface EngineExecutor {
   close(): Promise<void>;
 }
 interface QueueItem { kind: "command"; command: EngineCommand; page: EnginePageStamp; record: CommandRecord; bytes: number; context: CommandContext; host?: EngineHostFill; picture?: boolean; }
-interface ReadItem { kind: "read"; page: EnginePageStamp; maxBytes: number; bytes: number; context: CommandContext; mode?: "document" | "screenshot" | "records" | "focus" | "geometry" | "text"; recordShape?:EngineRecordShape; cursor?: string; previousSnapshotId?: string; scope?: EngineTarget; query?: EngineControlQuery; options?: unknown; beforeRead?: () => void; complete(value: EngineObservation): void; }
+interface ReadItem { kind: "read"; page: EnginePageStamp; maxBytes: number; bytes: number; context: CommandContext; mode?: "controls" | "document" | "screenshot" | "records" | "focus" | "geometry" | "text" | undefined; recordShape?:EngineRecordShape | undefined; cursor?: string | undefined; previousSnapshotId?: string | undefined; scope?: EngineTarget | undefined; query?: EngineControlQuery | undefined; options?: unknown; beforeRead?: (() => void) | undefined; complete(value: EngineObservation): void; }
 
 export class SessionEngine {
   readonly sessionId: string;
@@ -163,62 +163,41 @@ export class SessionEngine {
     this.pump();
     return record;
   }
-  observe(options: { pageId?: string; maxBytes?: number; timeoutMs?: number; mode?: "controls" | "document" | "records" | "focus" | "geometry"; recordShape?:EngineRecordShape; cursor?: string; previousSnapshotId?: string; scope?: EngineTarget; query?: EngineControlQuery; beforeRead?: () => void } = {}): Promise<EngineObservation> {
+  observe(options: { pageId?: string; maxBytes?: number; timeoutMs?: number; mode?: "controls" | "document" | "records" | "focus" | "geometry"; recordShape?:EngineRecordShape; cursor?: string; previousSnapshotId?: string; scope?: EngineTarget; query?: EngineControlQuery; /** Runs in the lane, after earlier queued work, for example selecting the page to read. */ beforeRead?: () => void } = {}): Promise<EngineObservation> {
     if(options.recordShape!==undefined&&(options.mode!=='records'||!['controls','links','table','form'].includes(options.recordShape)))throw new EngineError('invalid_arguments');
     if (this.admission !== "open") throw new EngineError("session_closed");
     if (this.queue.length + (this.active ? 1 : 0) >= ENGINE_LIMITS.queueItems) throw new EngineError("queue_full");
     this.looksAtPictures = false; this.actedBlind = false;
     const maxBytes = boundedInteger(options.maxBytes ?? 8192, 2048, 65536);
-    const page = this.executor.bindPage(options.pageId);
-    const context = new CommandContext(boundedInteger(options.timeoutMs ?? 10000, 1, 120000), this.clock);
-    let complete!: (value: EngineObservation) => void;
-    const result = new Promise<EngineObservation>(resolve => { complete = resolve; });
-    const item: ReadItem = { kind: "read", page, maxBytes, bytes: 0, context, complete, ...(options.mode === "document" ? { mode: "document" as const } : options.mode === "records" ? { mode: "records" as const } : options.mode === "focus" ? { mode: "focus" as const } : options.mode === "geometry" ? { mode: "geometry" as const } : {}), ...(options.cursor === undefined ? {} : { cursor: options.cursor }), ...(options.previousSnapshotId === undefined ? {} : { previousSnapshotId: options.previousSnapshotId }) };
-    this.queue.push(item);
-    if (options.scope) item.scope = options.scope;
-    if (options.query) item.query = options.query;
-    if (options.recordShape) item.recordShape=options.recordShape;
-    // Runs in the lane, after earlier queued work, for example selecting the page to read.
-    if (options.beforeRead) item.beforeRead = options.beforeRead;
-    void context.aborted.then(() => {
-      const index = this.queue.indexOf(item);
-      if (index !== -1) { this.queue.splice(index, 1); context.dispose(); complete({ state: "unavailable", errorCode: context.cancellation! }); }
+    const { mode, recordShape, cursor, previousSnapshotId, scope, query, beforeRead } = options;
+    return this.read(options.pageId, boundedInteger(options.timeoutMs ?? 10000, 1, 120000), { maxBytes, mode, recordShape, cursor, previousSnapshotId, scope, query, beforeRead });
+  }
+  /** Puts a read in the lane; one whose time ends while it still waits there answers then. */
+  private read(pageId: string | undefined, timeoutMs: number, read: Omit<ReadItem, "kind" | "page" | "bytes" | "context" | "complete">): Promise<EngineObservation> {
+    const page = this.executor.bindPage(pageId), context = new CommandContext(timeoutMs, this.clock);
+    return new Promise(complete => {
+      const item: ReadItem = { ...read, kind: "read", page, bytes: 0, context, complete };
+      this.queue.push(item);
+      void context.aborted.then(() => {
+        const index = this.queue.indexOf(item);
+        if (index !== -1) { this.queue.splice(index, 1); context.dispose(); complete({ state: "unavailable", errorCode: context.cancellation! }); }
+      });
+      this.pump();
     });
-    this.pump(); return result;
   }
   /** One bounded read of a scope's text in the lane, for a watch. */
   private readText(pageId: string, scope: EngineTarget | undefined): Promise<EngineObservation> {
     if (!this.executor.readText) return Promise.reject(new EngineError("unsupported_capability"));
     if (this.admission !== "open") return Promise.reject(new EngineError("session_closed"));
     if (this.queue.length + (this.active ? 1 : 0) >= ENGINE_LIMITS.queueItems) return Promise.resolve({ state: "unavailable", errorCode: "queue_full" });
-    const page = this.executor.bindPage(pageId);
-    const context = new CommandContext(10_000, this.clock);
-    let complete!: (value: EngineObservation) => void;
-    const result = new Promise<EngineObservation>(resolve => { complete = resolve; });
-    const item: ReadItem = { kind: "read", page, maxBytes: ENGINE_LIMITS.maxOutputBytes, bytes: 0, context, complete, mode: "text", ...(scope ? { scope } : {}) };
-    this.queue.push(item);
-    void context.aborted.then(() => {
-      const index = this.queue.indexOf(item);
-      if (index !== -1) { this.queue.splice(index, 1); context.dispose(); complete({ state: "unavailable", errorCode: context.cancellation! }); }
-    });
-    this.pump(); return result;
+    return this.read(pageId, 10_000, { maxBytes: ENGINE_LIMITS.maxOutputBytes, mode: "text", scope });
   }
   screenshot(options: { pageId?: string; maxBytes?: number; timeoutMs?: number; options?: unknown } = {}): Promise<EngineObservation> {
     this.looksAtPictures = true; this.actedBlind = false;
     if (this.admission !== "open") throw new EngineError("session_closed");
     if (this.queue.length + (this.active ? 1 : 0) >= ENGINE_LIMITS.queueItems) throw new EngineError("queue_full");
     const maxBytes = boundedInteger(options.maxBytes ?? ENGINE_LIMITS.defaultScreenshotBytes, 8192, ENGINE_LIMITS.maxScreenshotBytes);
-    const page = this.executor.bindPage(options.pageId);
-    const context = new CommandContext(boundedInteger(options.timeoutMs ?? 30000, 1, 120000), this.clock);
-    let complete!: (value: EngineObservation) => void;
-    const result = new Promise<EngineObservation>(resolve => { complete = resolve; });
-    const item: ReadItem = { kind: "read", page, maxBytes, bytes: 0, context, complete, mode: "screenshot", options: options.options };
-    this.queue.push(item);
-    void context.aborted.then(() => {
-      const index = this.queue.indexOf(item);
-      if (index !== -1) { this.queue.splice(index, 1); context.dispose(); complete({ state: "unavailable", errorCode: context.cancellation! }); }
-    });
-    this.pump(); return result;
+    return this.read(options.pageId, boundedInteger(options.timeoutMs ?? 30000, 1, 120000), { maxBytes, mode: "screenshot", options: options.options });
   }
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;

@@ -30,12 +30,10 @@ export class OwnedBrowserRuntimeError extends Error {
   readonly identityBusy: boolean;
   /** The browser process phase that failed, when the browser itself did not start. */
   readonly launchPhase: string | undefined;
-  private readonly cleanupRetry: (() => Promise<void>) | undefined;
 
   constructor(
     phase: OwnedBrowserRuntimePhase,
     cleanupUncertain = false,
-    cleanupRetry?: () => Promise<void>,
     identityBusy = false,
     launchPhase?: string,
   ) {
@@ -43,16 +41,8 @@ export class OwnedBrowserRuntimeError extends Error {
     this.name = "OwnedBrowserRuntimeError";
     this.phase = phase;
     this.cleanupUncertain = cleanupUncertain;
-    this.cleanupRetry = cleanupRetry;
     this.identityBusy = identityBusy;
     this.launchPhase = launchPhase;
-  }
-
-  retryCleanup(): Promise<void> {
-    if (this.cleanupRetry) return this.cleanupRetry();
-    return this.cleanupUncertain
-      ? Promise.reject(new OwnedBrowserRuntimeError(this.phase, true))
-      : Promise.resolve();
   }
 }
 
@@ -80,7 +70,6 @@ export type LaunchOwnedBrowserRuntimeOptions = Readonly<{
   headless?: boolean;
   display?: BrowserDisplay;
   readyDeadlineMs?: number;
-  stderrDiagnosticBytes?: number;
   spawn?: SpawnLike;
   transportFactory?: ChromiumLaunchOptions["transportFactory"];
   killTree?: ChromiumLaunchOptions["killTree"];
@@ -172,12 +161,7 @@ export class OwnedBrowserRuntime {
 
   private handleUnexpectedProcessExit(): void {
     if (this.state !== "ready") return;
-    this.state = "closing";
-    const operation = this.closeAttempt();
-    this.closeOperation = operation;
-    void operation.finally(() => {
-      if (this.closeOperation === operation) this.closeOperation = undefined;
-    }).catch(() => {});
+    void this.close();
   }
 }
 
@@ -187,11 +171,11 @@ export async function launchOwnedBrowserRuntime(options: LaunchOwnedBrowserRunti
     const code = error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
       ? (error as { code: string }).code
       : error instanceof Error ? error.message : "";
-    throw new OwnedBrowserRuntimeError("identity_lease", false, undefined, code === "profile_identity_busy");
+    throw new OwnedBrowserRuntimeError("identity_lease", false, code === "profile_identity_busy");
   }
 
   if (lease.browserFamily !== options.browserFamily) {
-    await rollbackLease(lease);
+    rollbackLease(lease);
     throw new OwnedBrowserRuntimeError("identity_lease");
   }
 
@@ -205,7 +189,6 @@ export async function launchOwnedBrowserRuntime(options: LaunchOwnedBrowserRunti
       ...(options.display === undefined ? {} : { display: options.display }),
       ...(options.proxyServer === undefined ? {} : { proxyServer: options.proxyServer }),
       ...(options.readyDeadlineMs === undefined ? {} : { readyDeadlineMs: options.readyDeadlineMs }),
-      ...(options.stderrDiagnosticBytes === undefined ? {} : { stderrDiagnosticBytes: options.stderrDiagnosticBytes }),
       ...(options.spawn === undefined ? {} : { spawn: options.spawn }),
       ...(options.transportFactory === undefined ? {} : { transportFactory: options.transportFactory }),
       profileLease: lease,
@@ -215,36 +198,18 @@ export async function launchOwnedBrowserRuntime(options: LaunchOwnedBrowserRunti
       guardianProfileCleanup: guardianProfileCleanupPlan(lease, options.ephemeralIdentity === true),
     });
   } catch (error) {
-    if (error instanceof ChromiumLaunchError && error.cleanupUncertain) {
-      const retry = async () => {
-        await error.retryCleanup();
-        await rollbackLease(lease, options.spawn === undefined);
-      };
-      throw new OwnedBrowserRuntimeError("browser_start", true, retry, false, error.phase);
-    }
-    await rollbackLease(lease, options.spawn === undefined);
-    throw new OwnedBrowserRuntimeError("browser_start", false, undefined, false, error instanceof ChromiumLaunchError ? error.phase : undefined);
+    // A browser that may still run keeps its lease.
+    const uncertain = error instanceof ChromiumLaunchError && error.cleanupUncertain;
+    if (!uncertain) rollbackLease(lease, options.spawn === undefined);
+    throw new OwnedBrowserRuntimeError("browser_start", uncertain, false, error instanceof ChromiumLaunchError ? error.phase : undefined);
   }
 
   return new OwnedBrowserRuntime(OWNED_RUNTIME_CAPABILITY, { process, lease });
 }
 
-async function rollbackLease(
-  lease: NewtonIdentityLease,
-  guardianManaged = false,
-): Promise<void> {
-  let leaseReleased = false;
-  const retry = async (): Promise<void> => {
-    let failedPhase: OwnedBrowserRuntimePhase | null = null;
-    if (!leaseReleased) {
-      try {
-        if (guardianManaged) acknowledgeGuardianProfileCleanup(lease);
-        else releaseNewtonIdentityLease(lease);
-        leaseReleased = true;
-      }
-      catch { failedPhase ??= "lease_release"; }
-    }
-    if (failedPhase) throw new OwnedBrowserRuntimeError(failedPhase, true, retry);
-  };
-  await retry();
+function rollbackLease(lease: NewtonIdentityLease, guardianManaged = false): void {
+  try {
+    if (guardianManaged) acknowledgeGuardianProfileCleanup(lease);
+    else releaseNewtonIdentityLease(lease);
+  } catch { throw new OwnedBrowserRuntimeError("lease_release", true); }
 }
