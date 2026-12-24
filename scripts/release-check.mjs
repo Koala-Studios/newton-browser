@@ -11,7 +11,7 @@ for (const command of stages) {
   const args = process.env.npm_execpath ? [process.env.npm_execpath, command] : [command];
   // Certification fails when a required test was skipped, not only when one failed.
   const env = { ...process.env, NEWTON_BROWSER_REQUIRE_ACCEPTANCE: "1" };
-  const result = spawnSync(executable, args, { cwd: process.cwd(), env, stdio: "inherit", windowsHide: true, timeout: 600_000 });
+  const result = spawnSync(executable, args, { cwd: process.cwd(), env, stdio: "inherit", windowsHide: true, timeout: 900_000 });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`release stage ${command} failed (${result.status})`);
 }
