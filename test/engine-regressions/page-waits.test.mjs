@@ -8,6 +8,7 @@ import { createNewtonIdentity, openProfileStore } from "../../apps/mcp-server/sr
 import { ownedEngineConnection } from "../../apps/mcp-server/src/browser-runtime/engine-host.ts";
 import { normalizeToolArguments } from "../../apps/mcp-server/src/argument-normalization.ts";
 import { PageExecutor } from "../../packages/driver/src/page-executor.ts";
+import { compactResult } from "../../packages/core/src/receipt-encoding.ts";
 import { SessionEngine } from "../../packages/driver/src/session-engine.ts";
 
 // Waits read the whole page four times a second and, for something that never came, until their limit: 190 of 638 minutes
@@ -20,6 +21,8 @@ const PAGES = {
   "/slow": `<title>Slow</title><p>Loading the report</p><script>setTimeout(()=>fetch('/hold').then(r=>r.text()).then(t=>document.body.append(t)),300)</script>`,
   "/spinner": `<title>Busy</title><style>@keyframes s{to{transform:rotate(1turn)}}i{display:block;width:20px;height:20px;animation:s 1s linear infinite}</style><i></i><script>setTimeout(()=>document.body.append('Import done'),7000)</script>`,
   "/dot": `<title>Dot</title><style>@keyframes p{50%{opacity:.4}}i{display:block;width:12px;height:12px;background:#36c;animation:p 2s linear infinite}</style><i></i><p>All here</p><script>document.getAnimations()[0].currentTime=20000</script>`,
+  "/steps": `<title>Steps</title><p>Step 1</p><script>let n=1;setInterval(()=>{document.querySelector('p').textContent='Step '+ ++n},2500)</script>`,
+  "/turning": `<title>Turning</title><style>@keyframes s{to{transform:rotate(1turn)}}i{display:block;width:20px;height:20px;animation:s 1s linear infinite}</style><i></i><script>document.getAnimations()[0].currentTime=13500</script>`,
   "/busy": `<title>Busy</title><div aria-busy="true" style="height:20px">Working</div><script>setTimeout(()=>document.body.append('Import done'),7000)</script>`,
   "/parts": `<title>Parts</title><ul></ul><script>let n=0;const t=setInterval(()=>{const li=document.createElement('li');li.textContent='Part '+ ++n;document.querySelector('ul').append(li);if(n===6)clearInterval(t)},200)</script>`,
   "/answered": `<title>Answered</title><p>All here</p><script>fetch('/stream')</script>`,
@@ -75,6 +78,42 @@ test("a wait ends once the page stands still, saying what it shows, and keepWait
   assert.ok(kept.ms >= 6_900, `kept waiting ${kept.ms} ms`);
   await open("/late");
 }));
+
+// Pauses of a set length were 17,441 of the 23,600 seconds actions took in one day, most of them on a page long done.
+test("a long pause ends once the page stands still and says so, and goes on while the page works", { timeout: 90_000 }, () => withPage(async ({ act, open, evaluate }) => {
+  const early = await act({ kind: "wait_for", ms: 20_000 });
+  assert.equal(early.receipt.reason, "completed", JSON.stringify(early.receipt));
+  assert.ok(early.ms >= 4_900 && early.ms < 15_000, `ended after ${early.ms} ms`);
+  assert.match(early.step.endedEarly, /^Waited [\d.]+ of 20 s: .*stood still.*keepWaiting: true/su);
+  assert.match(JSON.stringify(compactResult(early.receipt)), /endedEarly/u, "the short answer keeps it");
+  // The page stood still before the next wait began, which says nothing about what was just set off.
+  await evaluate("void setTimeout(()=>document.body.append('Saved it'),1500)");
+  assert.equal((await act({ kind: "wait_for", text: "Saved it" })).receipt.reason, "completed");
+  const whole = async (path, action) => {
+    await open(path);
+    const wait = await act(action);
+    assert.ok(wait.ms >= action.ms - 50, `${path} waited ${wait.ms} of ${action.ms} ms`);
+    assert.equal(wait.step.endedEarly, undefined, path);
+  };
+  await whole("/still", { kind: "wait_for", ms: 6_000, keepWaiting: true });
+  await whole("/steps", { kind: "wait_for", ms: 8_000 });
+  await whole("/turning", { kind: "wait_for", ms: 8_000 });
+  await whole("/slow", { kind: "wait_for", ms: 6_500 });
+}));
+
+test("a pause before the caller leaves the page is whole: what it waits for is not on it", async () => {
+  const seen = [];
+  const page = { pageId: "p", frameId: "p", documentGeneration: 1 };
+  const engine = new SessionEngine("pauses", { bindPage: () => page, act: async (_context, _page, action) => { seen.push(action.waitFor?.keepWaiting === true); return { state: "met", kind: "condition" }; }, observe: async () => ({ state: "none" }), close: async () => {} });
+  const wait = { kind: "wait_for", ms: 9_000 }, save = { kind: "click", target: { kind: "ref", ref: "e1" } }, go = { kind: "navigate", url: "https://example.com/" };
+  const kept = async steps => { seen.length = 0; const { reason } = await engine.submit({ commandId: engine.nextCommandId, action: steps.length > 1 ? { kind: "sequence", steps } : steps[0], observe: "none" }); assert.equal(reason, "completed"); return seen.slice(); };
+  assert.deepEqual(await kept([save, wait]), [false, false]);
+  assert.deepEqual(await kept([wait, save, go]), [false, false, false]);
+  assert.deepEqual(await kept([wait, { kind: "wait_for", text: "Saved" }, go]), [false, false, false]);
+  for (const leaving of [go, { kind: "reload" }, { kind: "back" }, { kind: "forward" }]) assert.deepEqual(await kept([save, wait, leaving]), [false, true, false], leaving.kind);
+  assert.deepEqual(await kept([wait, wait, go]), [true, true, false], "a pause after a pause is one longer pause");
+  assert.deepEqual(await kept([{ ...save, waitFor: { ms: 9_000 } }, go]), [true, false], "a click's own pause too");
+});
 
 test("a wait sees a change when it happens, wherever the page makes it", { timeout: 60_000 }, () => withPage(async ({ act, open, evaluate }) => {
   for (const [path, text] of [["/late", "Ready now"], ["/open", "Inside open"]]) {

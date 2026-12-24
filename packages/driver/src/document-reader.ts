@@ -69,7 +69,9 @@ export const DOCUMENT_READ_FUNCTION = String.raw`function(maxChars,maxNodes,useT
     ancestor=parent(ancestor);
   }
   const searching=typeof matchText==='string'&&matchText.length>0;
-  let text='',visited=0,truncated=false,matched=false,characters=0;
+  // Finished lines leave text for lines: each block looks at the end of the text, not at all of it again.
+  const lines=[];
+  let text='',length=0,visited=0,truncated=false,matched=false,characters=0;
   function append(value){
     if(searching){
       const remaining=maxChars-characters;
@@ -83,11 +85,11 @@ export const DOCUMENT_READ_FUNCTION = String.raw`function(maxChars,maxNodes,useT
       text=combined.slice(-Math.max(1,matchText.length-1));
       return;
     }
-    const remaining=maxChars-text.length;
+    const remaining=maxChars-length-text.length;
     if(value.length>remaining){let end=Math.max(0,remaining);if(end>0&&/[\uD800-\uDBFF]/.test(value[end-1])&&/[\uDC00-\uDFFF]/.test(value[end]||''))end--;text+=value.slice(0,end);truncated=true;return;}
     text+=value;
   }
-  function newline(preserve=false){if(!preserve)text=text.replace(/[\t ]+$/,'');if(text&&!text.endsWith('\n'))append('\n');}
+  function newline(preserve=false){if(!preserve)text=text.replace(/[\t ]+$/,'');if(text&&!text.endsWith('\n'))append('\n');if(!searching&&text.endsWith('\n')){lines.push(text);length+=text.length;text='';}}
   const stack=[{node:root,exit:false,pre:false}];
   while(stack.length&&!truncated&&!matched){
     const item=stack.pop(),node=item.node;
@@ -123,7 +125,7 @@ export const DOCUMENT_READ_FUNCTION = String.raw`function(maxChars,maxNodes,useT
     if(count+stack.length>maxNodes){truncated=true;break;}
     for(let i=count-1;i>=0;i--)stack.push({node:children[i],exit:false,pre});
   }
-  return {text:searching?'':text.replace(/^\n+|\n+$/g,''),truncated,visited,...(searching?{matched,characters}:{}),title:doc.title,url:location.href};
+  return {text:searching?'':(lines.join('')+text).replace(/^\n+|\n+$/g,''),truncated,visited,...(searching?{matched,characters}:{}),title:doc.title,url:location.href};
 }`;
 
 export function unicodeBoundary(text: string, offset: number): number {

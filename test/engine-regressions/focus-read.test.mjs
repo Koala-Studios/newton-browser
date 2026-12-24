@@ -86,3 +86,28 @@ for (const [frame, state, atLeast] of [["/slow", "answers a moment later", 0], [
     assert.equal(value.result.value, "ab");
   } finally { await executor.close(); server.closeAllConnections(); server.close(); root.remove(); }
 });
+
+// Every key looked for the focus in every frame, one after another: fifty messages for a Tab on a page with eleven.
+test("a key for the page's own field asks no embedded frame", async t => {
+  const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });
+  if (!browser) { t.skip("Chrome is unavailable"); return; }
+  const root = temporaryRoot("focus-frames");
+  const server = http.createServer((request, response) => {
+    response.setHeader("content-type", "text/html; charset=utf-8");
+    response.end(request.url === "/frame" ? "<input aria-label=Inside autofocus>" : `<!doctype html><title>Frames</title><input aria-label="Email">${'<iframe src="/frame"></iframe>'.repeat(4)}`);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const store = openProfileStore(`${root.root}/identities`);
+  const executor = new PageExecutor(await ownedEngineConnection({ executablePath: browser.path, browserFamily: "chrome", profileStore: store, identityId: createNewtonIdentity(store, { browserFamily: "chrome" }).id, ephemeralIdentity: true }));
+  try {
+    await executor.start(`http://127.0.0.1:${server.address().port}/`, { timeoutMs: 15_000 });
+    const engine = new SessionEngine("focus-frames", executor);
+    const act = async action => assert.equal((await engine.submit({ commandId: engine.nextCommandId, action, observe: "none" })).reason, "completed");
+    await act({ kind: "fill", target: { kind: "selector", selector: "input[aria-label=Email]" }, value: "a" });
+    const page = executor.bindPage().frameId, asked = new Set(), send = executor.send.bind(executor);
+    executor.send = (binding, method, params) => { asked.add(binding.frameId); return send(binding, method, params); };
+    await act({ kind: "press", keys: ["b"] });
+    assert.deepEqual([...asked], [page]);
+    assert.equal((await send(executor.directory.binding(executor.bindPage(), 1), "Runtime.evaluate", { expression: "document.querySelector('input').value", returnByValue: true })).result.value, "ab");
+  } finally { await executor.close(); server.closeAllConnections(); server.close(); root.remove(); }
+});

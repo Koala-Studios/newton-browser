@@ -25,6 +25,8 @@ const quad=(value:unknown):number[]=>{
 
 // Masked fields per capture, and candidate nodes examined per renderer root (hidden payment and code inputs included).
 const VISIBLE_LIMIT=32,EXAMINE_LIMIT=256,CHILD_ROOT_LIMIT=64;
+/** The link to a person's own browser holds 64 messages, and the marks of 32 frames may be on their way beside these. */
+const SEARCHED_TOGETHER=8;
 const intersects=(a:Region,b:Region)=>a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;
 
 /** Native search reaches closed shadow roots without exporting DOM attributes or
@@ -130,21 +132,29 @@ export async function nativeSensitiveRegions(context:CommandContext,directory:Pa
   let children=0;
   // The page's own document first: its budget refuses, a child's masks the child.
   const ordered=[...roots].sort(([left],[right])=>Number(right===rootRoute)-Number(left===rootRoute));
-  for(const [route,binding] of ordered){
-    const child=route!==rootRoute;
-    let whole:Region|undefined;
-    const overBudget=()=>{
-      if(!whole)throw new EngineError('work_limit');
-      regions.push(whole);
-      if(regions.length>VISIBLE_LIMIT)throw new EngineError('work_limit');
-    };
-    await send(binding,'DOM.getDocument',{depth:0});
-    let searchAllocation:Promise<RecordValue>|undefined;
-    try{
-      const search=await context.read(()=>searchAllocation=wire.send('DOM.performSearch',{query:QUERY,includeUserAgentShadowDOM:true},directory.route(binding)));
+  // Renderers are searched side by side, each one's two messages in one go: Chromium takes them in order.
+  const searches:{found:Promise<RecordValue>;discard:()=>void}[]=[];
+  const search=([route,binding]:[string,NodeBinding])=>{
+    let allocation:Promise<RecordValue>|undefined;
+    const found=Promise.all([send(binding,'DOM.getDocument',{depth:0}),
+      context.read(()=>allocation=wire.send('DOM.performSearch',{query:QUERY,includeUserAgentShadowDOM:true},directory.route(binding)))]).then(([,result])=>result);
+    void found.catch(()=>undefined);
+    searches.push({found,discard:()=>void allocation?.then(result=>{if(typeof result.searchId==='string'&&result.searchId)return wire.send('DOM.discardSearchResults',{searchId:result.searchId},route);}).catch(()=>undefined)});
+  };
+  try{
+    for(const [index,[route,binding]] of ordered.entries()){
+      while(searches.length<Math.min(ordered.length,index+SEARCHED_TOGETHER))search(ordered[searches.length]!);
+      const child=route!==rootRoute;
+      let whole:Region|undefined;
+      const overBudget=()=>{
+        if(!whole)throw new EngineError('work_limit');
+        regions.push(whole);
+        if(regions.length>VISIBLE_LIMIT)throw new EngineError('work_limit');
+      };
+      const matched=await searches[index]!.found;
       directory.route(binding);
-      if(typeof search.searchId!=='string'||!search.searchId||!Number.isSafeInteger(search.resultCount)||Number(search.resultCount)<0)throw new EngineError('evidence_unavailable');
-      if(search.resultCount===0)continue;
+      if(typeof matched.searchId!=='string'||!matched.searchId||!Number.isSafeInteger(matched.resultCount)||Number(matched.resultCount)<0)throw new EngineError('evidence_unavailable');
+      if(matched.resultCount===0)continue;
       if(child){
         // A frame with candidates counts only where it shows inside the clip.
         whole=await frameBox(binding);
@@ -152,10 +162,10 @@ export async function nativeSensitiveRegions(context:CommandContext,directory:Pa
         // Storefronts load many cross-site widget and tracking frames in their own renderers (33 on one product page).
         if(++children>CHILD_ROOT_LIMIT){overBudget();continue;}
       }
-      if(Number(search.resultCount)>EXAMINE_LIMIT){overBudget();continue;}
+      if(Number(matched.resultCount)>EXAMINE_LIMIT){overBudget();continue;}
       const fieldRegions:Region[]=[];
-      const found=await send(binding,'DOM.getSearchResults',{searchId:search.searchId,fromIndex:0,toIndex:search.resultCount});
-      if(!Array.isArray(found.nodeIds)||found.nodeIds.length!==search.resultCount)throw new EngineError('evidence_unavailable');
+      const found=await send(binding,'DOM.getSearchResults',{searchId:matched.searchId,fromIndex:0,toIndex:matched.resultCount});
+      if(!Array.isArray(found.nodeIds)||found.nodeIds.length!==matched.resultCount)throw new EngineError('evidence_unavailable');
       const executionContextId=await context.read(()=>worlds.context(binding));
       for(const nodeId of found.nodeIds){
         if(!Number.isSafeInteger(nodeId)||Number(nodeId)<=0)throw new EngineError('evidence_unavailable');
@@ -181,10 +191,8 @@ export async function nativeSensitiveRegions(context:CommandContext,directory:Pa
       }
       if(regions.length+fieldRegions.length>VISIBLE_LIMIT)overBudget();
       else regions.push(...fieldRegions);
-    }finally{
-      void searchAllocation?.then(result=>{if(typeof result.searchId==='string'&&result.searchId)return wire.send('DOM.discardSearchResults',{searchId:result.searchId},route);}).catch(()=>undefined);
     }
-  }
+  }finally{for(const {discard} of searches)discard();}
   for(const frame of frames)directory.route(directory.binding(frame,1));
   const current=[...directory.frames(page.pageId)].sort((a,b)=>a.frameId.localeCompare(b.frameId));
   if(JSON.stringify(current)!==JSON.stringify(frames))throw new EngineError('stale_target','frame_churn');

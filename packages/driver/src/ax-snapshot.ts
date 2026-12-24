@@ -13,6 +13,11 @@ const bounded = (reply: Promise<Ax>): Promise<Ax> => {
   return Promise.race([reply, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(UNANSWERED)), ROLE_QUERY_MS); })])
     .finally(() => clearTimeout(timer));
 };
+/** The reply did not fit one message of the connection. */
+export const replyTooLarge = (error: unknown): boolean => {
+  const code = (error as { code?: unknown } | undefined)?.code ?? (error as Error | undefined)?.message;
+  return code === 'cdp_message_too_large' || code === 'native_message_limit';
+};
 const unanswered = (error: unknown): boolean => error instanceof Error && error.message === UNANSWERED;
 // Chromium answers a role query only after the frame runs a rendering update, and it throttles a cross-site frame
 // scrolled out of view or hidden (or every frame of a background tab), so the query waits for good. The frame's
@@ -122,8 +127,10 @@ async function domControls(send: Send, world: () => Promise<number>, queried: re
 export async function readAXSnapshot(send: Send, frameId: string, scopeBackendNodeId?: number, limits: {maxNodes:number;maxExpansionCalls:number}={maxNodes:4096,maxExpansionCalls:64}, queryText?: string, whole = false, world?: () => Promise<number>): Promise<{nodes: Ax[]; incomplete: boolean; primary: ReadonlySet<number>}> {
   const maxNodes=whole?AX_WALK_NODES:Math.max(1,Math.min(4096,limits.maxNodes));
   const maxExpansionCalls=whole?AX_WALK_NODES:Math.max(0,Math.min(64,limits.maxExpansionCalls));
+  // A long flat page has most of itself in its first levels, more than one reply holds: then only the top is read here, and
+  // the bounded expansion below takes the rest as far as it goes.
   const initial = scopeBackendNodeId === undefined
-    ? await send('Accessibility.getFullAXTree', {frameId, depth: 4})
+    ? await send('Accessibility.getFullAXTree', {frameId, depth: 4}).catch((error: unknown) => { if (!replyTooLarge(error)) throw error; return send('Accessibility.getFullAXTree', {frameId, depth: 1}); })
     : await send('Accessibility.getPartialAXTree', {backendNodeId: scopeBackendNodeId, fetchRelatives: true});
   const found = new Map<string, Ax>();
   let incomplete = false;

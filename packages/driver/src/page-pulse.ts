@@ -4,8 +4,9 @@
 
 const QUIET_AFTER_MS = 3_000;
 
-/** Resolves with the frame's pulse as soon as it changed after `since`, or after `ms`. `since` -1 answers at once. */
-export const pulseExpression = (since: number, ms: number): string => `(async(since,ms)=>{
+/** Resolves with the frame's pulse as soon as it changed after `since`, or after `ms`. `since` -1 answers at once.
+ * `spinMs`: how long something may have been turning and still count as work. */
+export const pulseExpression = (since: number, ms: number, spinMs = 15_000): string => `(async(since,ms)=>{
   const pulse=globalThis.newtonPulse||(globalThis.newtonPulse={count:0,at:performance.now(),fresh:performance.now(),seen:new WeakMap(),roots:new WeakSet(),scanned:0,waiting:new Set(),observer:undefined,leave:0});
   // Something the page changes over and over (a clock, a slideshow) is not news: an element counts its first few changes.
   const changed=what=>{
@@ -34,7 +35,7 @@ export const pulseExpression = (since: number, ms: number): string => `(async(si
   const shown=element=>{const rect=element.getBoundingClientRect();return rect.width>0&&rect.height>0&&rect.bottom>0&&rect.right>0&&rect.top<innerHeight&&rect.left<innerWidth&&(!element.checkVisibility||element.checkVisibility({opacityProperty:true,visibilityProperty:true}));};
   // A spinner turns without changing the document: something running for good in view, or marked as in progress, is work.
   // One that has run for a while already is decoration, or work long enough to ask for with keepWaiting.
-  const running=()=>document.getAnimations().slice(0,200).some(item=>item.playState==='running'&&!(item.currentTime>15000)&&item.effect?.target&&item.effect.getComputedTiming().endTime===Infinity&&shown(item.effect.target));
+  const running=()=>document.getAnimations().slice(0,200).some(item=>item.playState==='running'&&!(item.currentTime>${spinMs})&&item.effect?.target&&item.effect.getComputedTiming().endTime===Infinity&&shown(item.effect.target));
   const working=()=>[...document.querySelectorAll('[aria-busy=true],[role=progressbar],progress')].slice(0,50).some(shown);
   return {count:pulse.count,ageMs:performance.now(),quietMs:performance.now()-pulse.at,freshMs:performance.now()-pulse.fresh,loaded:document.readyState==='complete',working:working(),running:running(),small:innerWidth<60||innerHeight<60};
 })(${since},${ms})`;

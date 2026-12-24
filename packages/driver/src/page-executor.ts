@@ -10,7 +10,7 @@ import { NativeInput } from "./native-input.ts";
 import { readGeometry } from './geometry-reader.ts';
 import { OPEN_SHADOW_CHILDREN_FUNCTION, DOCUMENT_READ_FUNCTION, FRAME_SCOPE_FUNCTION, documentChunk, boundDocumentUtf8 } from "./document-reader.ts";
 import { readAXControls } from "./control-reader.ts";
-import { readAXSnapshot } from "./ax-snapshot.ts";
+import { readAXSnapshot, replyTooLarge } from "./ax-snapshot.ts";
 import { readStructuredRecords } from './structured-reader.ts';
 import {ReadonlyWorlds} from './readonly-world.ts';
 import {prepareUploadFiles} from './upload-files.ts';
@@ -265,7 +265,7 @@ const CAPTURE_POINT_RADIUS = 24;
 const MARK_MS = 400;
 /** How long a control read from a screenshot may keep moving: a header or panel that slides in or out ends within it. */
 const REST_MS = 1_200;
-/** How long a click without waitFor waits for Chrome to report a navigation it started. */
+/** How long a click without waitFor waits at most for Chrome to report a navigation it started. */
 const NAVIGATION_GRACE_MS = 60;
 /** Roles a click_at receipt names as what it hit, innermost first, before falling back to the nearest named node. */
 const HIT_CONTROL_ROLES = new Set(["button", "link", "checkbox", "radio", "switch", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option",
@@ -280,10 +280,6 @@ const TEXT_ROLES: readonly string[] = ["textbox", "searchbox", "combobox"];
 /** Base64 bytes of the picture a receipt carries; a larger one goes out as a JPEG. */
 const ACTION_SCREENSHOT_BYTES = 1_536 * 1024;
 const JPEG_QUALITIES = [80, 60, 40] as const;
-const replyTooLarge = (error: unknown): boolean => {
-  const code = (error as { code?: unknown } | undefined)?.code ?? (error as Error | undefined)?.message;
-  return code === "cdp_message_too_large" || code === "native_message_limit";
-};
 // Frames must be still this long before a screenshot proves its masks.
 const FRAME_QUIET_MS = 300;
 // How long a read waits for a hidden borrowed tab to render a frame before reading what is there.
@@ -929,7 +925,7 @@ export class PageExecutor implements EngineExecutor {
     const starts = this.navigationStarts;
     if (press) {
       await this.input!.click(binding, point.x, point.y, press, point.verify);
-      if (!waitFor) await this.noteNavigation(context, binding.pageId, starts);
+      if (!waitFor) await this.noteNavigation(context, binding, starts);
     }
     if (waitFor) return this.waitFor(context, { pageId: binding.pageId, frameId: binding.frameId, documentGeneration: binding.documentGeneration }, waitFor);
     return { state: "not_requested" };
@@ -1273,7 +1269,12 @@ export class PageExecutor implements EngineExecutor {
 
   private async waitFor(context: CommandContext, page: EnginePageStamp, waitFor: EngineWaitFor, wholeCommand = false): Promise<EnginePostcondition> {
     if (waitFor.ms !== undefined) {
-      const until = performance.now() + waitFor.ms;
+      const from = performance.now(), until = from + waitFor.ms;
+      if (waitFor.ms > STILL_MS && waitFor.keepWaiting !== true && await this.stoodStill(context, page, from, until)) {
+        const seconds = (ms: number) => Number((ms / 1000).toFixed(1));
+        this.stepFacts = { ...this.stepFacts, endedEarly: `Waited ${seconds(performance.now() - from)} of ${seconds(waitFor.ms)} s: the page has stood still for ${STILL_MS / 1000} s with nothing loading. For what this page cannot show (a job on a server, another site), keepWaiting: true waits it all.` };
+        return { state: "met", kind: "condition", condition: "still" };
+      }
       while (performance.now() < until) await this.waitForCondition(context, context.deadline, Math.max(1, until - performance.now()));
       return { state: "met", kind: "condition", condition: "ms" };
     }
@@ -1308,9 +1309,22 @@ export class PageExecutor implements EngineExecutor {
         if (incomplete) throw incomplete;
         throw await this.unmet(context, page, waitFor, `Not there after ${((performance.now() - from) / 1000).toFixed(1)} s.`);
       }
-      if (!incomplete && waitFor.keepWaiting !== true && this.stillFor(page, pulses, STILL_MS, true))
+      // Stillness from before the wait says nothing: the click that led here may not have changed the page yet.
+      if (!incomplete && waitFor.keepWaiting !== true && performance.now() - from >= STILL_MS && this.stillFor(page, pulses, STILL_MS, true))
         throw await this.unmet(context, page, waitFor, `Not there, and the page has stood still with nothing loading for ${STILL_MS / 1000} s, so the wait ended after ${((performance.now() - from) / 1000).toFixed(1)} s. If it comes from outside the page (a job on a server), wait with keepWaiting: true.`);
     }
+  }
+  /** Whether the page stood still for STILL_MS before `until`. A page that cannot be looked at has not. */
+  private async stoodStill(context: CommandContext, page: EnginePageStamp, from: number, until: number): Promise<boolean> {
+    // What already turned as the wait began may be the work waited for, so it holds the wait however long it turns.
+    const pulses: PagePulses = { frames: new Map(), pending: new Map(), from };
+    try {
+      while (performance.now() < until) {
+        await this.pageChange(context, this.directory.stamp(page.pageId), pulses, 0, until);
+        if (performance.now() - from >= STILL_MS && this.stillFor(page, pulses, STILL_MS, true)) return true;
+      }
+    } catch (error) { if (context.cancellation) throw error; }
+    return false;
   }
   /** Until the page loaded and has not changed or fetched anything for a moment. A page that never rests is not a failure:
    * the wait ends at its limit and says so. */
@@ -1341,7 +1355,7 @@ export class PageExecutor implements EngineExecutor {
       const known = pulses.frames.get(key);
       const asked = pulses.pending.get(key) ?? (async () => {
         const contextId = await this.readonlyWorlds.context(binding);
-        const reply = await this.connection.wire.send("Runtime.evaluate", { expression: pulseExpression(known?.count ?? -1, pulseMs), contextId, awaitPromise: true, returnByValue: true, silent: true }, route);
+        const reply = await this.connection.wire.send("Runtime.evaluate", { expression: pulseExpression(known?.count ?? -1, pulseMs, pulses.from === undefined ? undefined : 15_000 + performance.now() - pulses.from), contextId, awaitPromise: true, returnByValue: true, silent: true }, route);
         const pulse = object(object(reply.result).value) as Partial<FramePulse>;
         if (typeof pulse.count !== "number" || typeof pulse.quietMs !== "number") return;
         pulses.frames.set(key, pulse as FramePulse);
@@ -1870,7 +1884,7 @@ export class PageExecutor implements EngineExecutor {
     for (let attempt = 1; ; attempt++) {
       try { return await read(); }
       catch (error) {
-        if (context.cancellation || attempt >= 4 || error instanceof EngineError) throw error;
+        if (context.cancellation || attempt >= 4 || error instanceof EngineError || replyTooLarge(error)) throw error;
         await this.waitForCondition(context, context.deadline, 50 * attempt);
         this.directory.binding(page, 1);
       }
@@ -2303,15 +2317,19 @@ export class PageExecutor implements EngineExecutor {
   }
   /** The picture an action asked for: the page it led to, once loaded or 2 s on, with its finite transitions finished. */
   async screenshotAfterAction(context: CommandContext, page: EnginePageStamp, view: EngineView = {}): Promise<EngineObservation> {
-    page = await this.awaitCommittedNavigation(context, page) ?? page;
     this.localField = undefined; this.localFileNames = undefined;
-    if (this.pendingNavigations.has(page.pageId)) return this.pendingNavigationView(page);
-    const until = Math.min(performance.now() + 2_000, context.deadline - 500);
-    while (performance.now() < until && await this.pageLoading(context, page)) await this.waitForCondition(context, context.deadline, 50);
-    const root = this.directory.binding(page, 1);
-    // An infinite animation never finishes; a hidden page finishes none, so the wait has its own bound.
-    await context.read(() => this.send(root, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, silent: true,
-      expression: "Promise.race([new Promise(done=>setTimeout(done,500)),new Promise(done=>setTimeout(done,16)).then(()=>Promise.allSettled(document.getAnimations().filter(a=>a.playState==='running'&&Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished)))]).then(()=>true)" })).catch((error: unknown) => { if (context.cancellation) throw error; });
+    // A document that starts loading while the page finishes its transitions is what the action led to: again on that one.
+    for (let round = 0; round < 3; round++) {
+      page = await this.awaitCommittedNavigation(context, page) ?? page;
+      if (this.pendingNavigations.has(page.pageId)) return this.pendingNavigationView(page);
+      const until = Math.min(performance.now() + 2_000, context.deadline - 500);
+      while (performance.now() < until && await this.pageLoading(context, page)) await this.waitForCondition(context, context.deadline, 50);
+      const root = this.directory.binding(this.directory.stamp(page.pageId), 1);
+      // An infinite animation never finishes; a hidden page finishes none, so the wait has its own bound.
+      await context.read(() => this.send(root, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, silent: true,
+        expression: "Promise.race([new Promise(done=>setTimeout(done,500)),new Promise(done=>setTimeout(done,16)).then(()=>Promise.allSettled(document.getAnimations().filter(a=>a.playState==='running'&&Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished)))]).then(()=>true)" })).catch((error: unknown) => { if (context.cancellation) throw error; });
+      if (!this.pendingNavigations.has(page.pageId) && this.directory.stamp(page.pageId).documentGeneration === page.documentGeneration) break;
+    }
     const observation = await this.screenshot(context, page, ACTION_SCREENSHOT_BYTES, view);
     const opened = this.actionPages.get(context);
     if (!opened || observation.state !== "available" && observation.state !== "incomplete") return observation;
@@ -2321,16 +2339,16 @@ export class PageExecutor implements EngineExecutor {
   }
   async screenshot(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, rawOptions: unknown): Promise<EngineObservation> {
     await this.front(page);
-    // Storefronts attach and drop third-party frames for seconds after a load. Masks are
-    // only proven against a still frame set, so wait for one and retry within the budget.
+    // Storefronts attach and drop third-party frames for seconds after a load. Masks are only proven against a still
+    // frame set, which the capture checks itself: a page that changed it meanwhile is waited for and taken again.
     const capture=async(observed:boolean)=>{
       for(let attempt=0;;attempt++){
-        await this.frameQuiet(context);
+        if(attempt||this.freshFrames()||this.pendingAttachments.size)await this.frameQuiet(context);
         try{return await this.captureScreenshot(context,page,budgetValue,rawOptions,false,observed);}
         catch(error){
           const phase=error instanceof EngineError?error.phase:undefined;
           if(phase!=='frame_churn'&&phase!=='geometry'||context.cancellation)throw error;
-          if(attempt>=5||context.deadline-performance.now()<FRAME_QUIET_MS*3){
+          if(attempt>=6||context.deadline-performance.now()<FRAME_QUIET_MS*3){
             if(phase==='geometry')throw new EngineError('stale_target',undefined,'the page kept scrolling or resizing during capture; retry may help');
             const pending=this.freshFrames()+this.pendingAttachments.size;
             throw new EngineError('evidence_unavailable',undefined,pending
@@ -2417,12 +2435,13 @@ export class PageExecutor implements EngineExecutor {
       clip: captureClip(clip, spatial, scale),
     }));
     // Said, not waited for: a page that loads for long still gets its picture, marked as maybe unfinished.
-    const loading = await this.pageLoading(context, page);
+    const unfinished = this.pageLoading(context, page);
+    void unfinished.catch(() => undefined);
     const result = await shoot("png").catch((error: unknown) => { if (replyTooLarge(error)) return undefined; throw error; });
     // Read while the picture is encoded, so its controls are the ones it shows; the checks below refuse a page that moved.
     const marked = this.markControls(context, page, `c${this.nextCapture}`);
     void marked.catch(() => undefined);
-    const data = result ? string(result.data) : "";
+    const loading = await unfinished, data = result ? string(result.data) : "";
     if (result && !data) throw new EngineError("evidence_unavailable");
     let masked: ReturnType<typeof maskCapturedPng> | undefined;
     if (data) { try { masked = maskCapturedPng(data, clip, regions); } catch { throw new EngineError("evidence_unavailable"); } }
@@ -2451,16 +2470,20 @@ export class PageExecutor implements EngineExecutor {
       if (!observation) throw new EngineError("output_budget");
     }
     this.directory.route(root);
+    const again=collectRegions();
+    void again.catch(()=>undefined);
     if(!sameCaptureSpatial(spatial,await this.captureSpatialState(context,root))){
       // Native full-page capture can change scrollbar geometry. Discard its pixels
       // and rebuild all evidence once, sharing the original cancellation/deadline.
       if(beyondViewport&&!recaptured&&!this.pendingAttachments.size&&!this.freshFrames()){
-        const after=await collectRegions();
+        const after=await again;
         if(!this.pendingAttachments.size&&!this.freshFrames()&&JSON.stringify(collected.frames)===JSON.stringify(after.frames))return this.captureScreenshot(context,page,budget,rawOptions,true,observed);
       }
+      // Its last messages would take node ids from the capture that follows.
+      await again.catch(()=>undefined);
       throw new EngineError('stale_target','geometry');
     }
-    if(this.pendingAttachments.size||this.freshFrames()||JSON.stringify(collected)!==JSON.stringify(await collectRegions()))throw new EngineError('stale_target','frame_churn');
+    if(this.pendingAttachments.size||this.freshFrames()||JSON.stringify(collected)!==JSON.stringify(await again))throw new EngineError('stale_target','frame_churn');
     this.nextCapture++;
     await marked;
     this.captures.set(captureId, {
@@ -2791,15 +2814,19 @@ export class PageExecutor implements EngineExecutor {
       // A repeat lands only in the document that took the first click.
       if (this.directory.stamp(page.pageId).documentGeneration !== page.documentGeneration) throw new EngineError("target_moved");
     });
-    if (action.kind === "click_at" && !action.waitFor) await this.noteNavigation(context, page.pageId, starts);
+    if (action.kind === "click_at" && !action.waitFor) await this.noteNavigation(context, point.binding, starts);
     if (action.waitFor) return this.waitFor(context, page, action.waitFor);
     return { state: "not_requested" };
   }
-  /** A click on this page started loading a document since `starts`: say so in its step receipt. Chrome reports the
-   * request just after the click is acknowledged, so a click that has started none yet waits briefly for one. */
-  private async noteNavigation(context: CommandContext, pageId: string, starts: number): Promise<void> {
-    const deadline = performance.now() + NAVIGATION_GRACE_MS;
-    while (this.navigationStarts === starts && performance.now() < deadline) {
+  /** A click on this page started loading a document since `starts`: say so in its step receipt. The page asks for one from
+   * the click's handler, or from a task or frame that set off, so a click has started none once the page drew a frame
+   * after it. A page too busy to draw, or hidden, gets NAVIGATION_GRACE_MS. */
+  private async noteNavigation(context: CommandContext, binding: NodeBinding, starts: number): Promise<void> {
+    const deadline = performance.now() + NAVIGATION_GRACE_MS, { pageId } = binding;
+    let drawn = false;
+    if (this.navigationStarts === starts) void (async () => this.send(binding, "Runtime.evaluate", { expression: "new Promise(done=>requestAnimationFrame(()=>setTimeout(done)))", awaitPromise: true, silent: true }))()
+      .then(() => { drawn = true; this.wakeConditions(); }, () => undefined);
+    while (this.navigationStarts === starts && !drawn && performance.now() < deadline) {
       try { await this.waitForCondition(context, deadline, NAVIGATION_GRACE_MS); }
       catch (error) { if (error instanceof EngineError && error.code === "timed_out") break; throw error; }
     }
@@ -3025,11 +3052,13 @@ export class PageExecutor implements EngineExecutor {
       const scroll = object(object((await context.read(() => this.send(binding, "Runtime.evaluate", { expression: "({x:scrollX,y:scrollY})", returnByValue: true, silent: true }))).result).value);
       if (!finiteNumber(scroll.x) || !finiteNumber(scroll.y)) throw new EngineError("evidence_unavailable");
       const documentPoint = { x: Math.round(x + scroll.x), y: Math.round(y + scroll.y) };
-      let hit: RecordValue;
-      try { hit = await context.read(() => this.send(binding, "DOM.getNodeForLocation", { ...documentPoint, includeUserAgentShadowDOM: false })); }
-      catch (error) { if (context.cancellation) throw error; break; }
-      let child: EnginePageStamp | undefined;
-      for (const frame of children) if ((await context.read(() => this.send(binding, "DOM.getFrameOwner", { frameId: frame.frameId }))).backendNodeId === hit.backendNodeId) { child = frame; break; }
+      let hit: RecordValue, node: RecordValue;
+      try {
+        hit = await context.read(() => this.send(binding, "DOM.getNodeForLocation", { ...documentPoint, includeUserAgentShadowDOM: false }));
+        node = object((await context.read(() => this.send(binding, "DOM.describeNode", { backendNodeId: hit.backendNodeId }))).node);
+      } catch (error) { if (context.cancellation) throw error; break; }
+      // An element that shows a frame names it, so the page's other frames need not be asked whose they are.
+      const child = children.find(frame => frame.frameId === node.frameId);
       if (!child) break;
       // The frame's own viewport starts at its owner's content box.
       const content = object((await context.read(() => this.send(binding, "DOM.getBoxModel", { backendNodeId: hit.backendNodeId }))).model).content;
@@ -3257,10 +3286,10 @@ export class PageExecutor implements EngineExecutor {
     return done;
   }
   private async captureSpatialState(context: CommandContext, root: NodeBinding): Promise<CaptureSpatialState> {
-    const metrics = await context.read(() => this.send(root, "Page.getLayoutMetrics", {}));
+    const [metrics, dpr] = await Promise.all([context.read(() => this.send(root, "Page.getLayoutMetrics", {})),
+      context.read(() => this.send(root, "Runtime.evaluate", { expression: "window.devicePixelRatio", returnByValue: true, silent: true }))]);
     const visual = object(metrics.cssVisualViewport??metrics.visualViewport);
     const layout = object(metrics.cssLayoutViewport??metrics.layoutViewport);
-    const dpr = await context.read(() => this.send(root, "Runtime.evaluate", { expression: "window.devicePixelRatio", returnByValue: true, silent: true }));
     const deviceScaleFactor = Number(object(dpr.result).value);
     if (!Number.isFinite(deviceScaleFactor) || deviceScaleFactor <= 0) throw new EngineError("evidence_unavailable");
     return {
@@ -3331,7 +3360,7 @@ const SETTLED_MS = 500, SETTLE_WAIT_MS = 8_000;
 const REPEATING_MS = 1_500;
 /** A wait looks at the page this often when the page announces nothing (a closed shadow root, a style rule). */
 const PULSE_MS = 1_000;
-type PagePulses = { frames: Map<string, FramePulse>; pending: Map<string, Promise<void>> };
+type PagePulses = { frames: Map<string, FramePulse>; pending: Map<string, Promise<void>>; /** When a wait of a set length began. */ from?: number };
 /** A wait's check that failed because the page moved under it, not because the request is wrong. */
 function retryableProbe(error: unknown): boolean {
   return !(error instanceof EngineError) || ["search_incomplete", "stale_target", "evidence_unavailable", "read_failed", "timed_out"].includes(error.code);

@@ -19,12 +19,12 @@ const edit = {type:'object',description:'Replace an exact text match within one 
   properties:{kind:{const:'edit'},target,match:{type:'string',minLength:1,maxLength:4096},replacement:{type:'string',maxLength:65536},prefix:{type:'string',maxLength:4096},suffix:{type:'string',maxLength:4096},occurrence:{type:'integer',minimum:1,maximum:65536}},required:['kind','target','match','replacement'],additionalProperties:false};
 const waitFor = {
   type: "object", minProperties: 1, additionalProperties: false,
-  description: "Give url, title, text, or an element as target (the same target as actions) with an optional state; value needs state \"value\"; text with state \"hidden\" waits for that text to go away. state \"settled\" alone waits until the page loaded and stopped changing; ms alone waits that long. A wait ends early, saying what the page shows, once the page has stood still for 5 s; keepWaiting waits the whole timeoutMs, for what comes from outside the page.",
+  description: "Give url, title, text, or an element as target (the same target as actions) with an optional state; value needs state \"value\"; text with state \"hidden\" waits for that text to go away. state \"settled\" alone waits until the page loaded and stopped changing; ms alone waits that long. A wait ends early, saying what the page shows, once the page has stood still for 5 s; keepWaiting waits the whole time, for what comes from outside the page.",
   allOf: [
     { anyOf: ["url", "title", "text", "target", "ms", "state"].map(key => ({ required: [key] })) },
     { if: { required: ["state"], not: { anyOf: [{ required: ["text"], properties: { state: { enum: ["hidden", "detached"] } } }, { properties: { state: { const: "settled" } } }] } }, then: { required: ["target"] } },
     { if: { required: ["state"], properties: { state: { const: "settled" } } }, then: { not: { anyOf: ["url", "title", "text", "target", "value", "keepWaiting"].map(key => ({ required: [key] })) } } },
-    { if: { required: ["ms"] }, then: { not: { anyOf: ["url", "title", "text", "target", "state", "value", "timeoutMs", "keepWaiting"].map(key => ({ required: [key] })) } } },
+    { if: { required: ["ms"] }, then: { not: { anyOf: ["url", "title", "text", "target", "state", "value", "timeoutMs"].map(key => ({ required: [key] })) } } },
     { if: { required: ["value"] }, then: { required: ["state"], properties: { state: { const: "value" } } } },
     { if: { required: ["state"], properties: { state: { const: "value" } } }, then: { required: ["value"] } },
   ],
