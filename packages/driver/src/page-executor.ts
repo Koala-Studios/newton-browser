@@ -1,7 +1,7 @@
 import { pulseExpression, RequestTracker, type FramePulse } from "./page-pulse.ts";
 import { findExpression, keptExpression, keptShowsExpression, markExpression, type MarkedPoint } from "./capture-marks.ts";
 import { createHash } from "node:crypto";
-import { ENGINE_ERRORS, EngineError, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
+import { type EngineView, ENGINE_ERRORS, EngineError, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
 import { CommandContext } from "./command-context.ts";
 import type { EngineConnection, EngineWire } from "./connection.ts";
 import { PageDirectory, type NodeBinding } from "./page-directory.ts";
@@ -2263,7 +2263,7 @@ export class PageExecutor implements EngineExecutor {
     }finally{if(searchId)void this.send(binding,'DOM.discardSearchResults',{searchId}).catch(()=>undefined);}
   }
   /** The picture an action asked for: the page it led to, once loaded or 2 s on, with its finite transitions finished. */
-  async screenshotAfterAction(context: CommandContext, page: EnginePageStamp): Promise<EngineObservation> {
+  async screenshotAfterAction(context: CommandContext, page: EnginePageStamp, view: EngineView = {}): Promise<EngineObservation> {
     page = await this.awaitCommittedNavigation(context, page) ?? page;
     this.localField = undefined; this.localFileNames = undefined;
     if (this.pendingNavigations.has(page.pageId)) return this.pendingNavigationView(page);
@@ -2273,7 +2273,7 @@ export class PageExecutor implements EngineExecutor {
     // An infinite animation never finishes; a hidden page finishes none, so the wait has its own bound.
     await context.read(() => this.send(root, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, silent: true,
       expression: "Promise.race([new Promise(done=>setTimeout(done,500)),new Promise(done=>setTimeout(done,16)).then(()=>Promise.allSettled(document.getAnimations().filter(a=>a.playState==='running'&&Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished)))]).then(()=>true)" })).catch((error: unknown) => { if (context.cancellation) throw error; });
-    const observation = await this.screenshot(context, page, ACTION_SCREENSHOT_BYTES, {});
+    const observation = await this.screenshot(context, page, ACTION_SCREENSHOT_BYTES, view);
     const opened = this.actionPages.get(context);
     if (!opened || observation.state !== "available" && observation.state !== "incomplete") return observation;
     const inventory = this.directory.inventory(), current = inventory.find(item => item.pageId === page.pageId);

@@ -48,14 +48,14 @@ export function callRecord(input: { tool: unknown; args: unknown; response: unkn
   const failed = (Array.isArray(output.steps) ? output.steps.map(object) : []).filter(step => step.errorCode !== undefined).at(-1);
   const error = token(output.errorCode) ?? token(failed?.errorCode) ?? token(object(output.observation).errorCode);
   const session = typeof args.sessionId === "string" ? args.sessionId : typeof output.sessionId === "string" ? output.sessionId : undefined;
-  const client = token(input.client);
+  const client = token(input.client), observe = token(command.observe) ?? token(object(command.observe).kind);
   return { at: new Date().toISOString(), version: NEWTON_BROWSER_VERSION, ...(client ? { client } : {}),
     ...(session ? { session: createHash("sha256").update(session).digest("hex").slice(0, 12) } : {}),
     tool: token(input.tool) ?? "unknown", ms: Math.round(input.ms),
     outcome: token(output.reason) ?? (input.response === null ? "cancelled" : result.isError === true || object(input.response).error ? "refused" : "ok"),
     ...(error ? { error } : {}), ...(kinds.length ? { kinds } : {}),
     ...(steps.some(step => step.captureId !== undefined || object(step.at).captureId !== undefined) ? { point: true as const } : {}),
-    ...(token(command.observe) ? { observe: token(command.observe)! } : {}), ...(content.some(part => part.type === "image") ? { picture: true as const } : {}),
+    ...(observe ? { observe } : {}), ...(content.some(part => part.type === "image") ? { picture: true as const } : {}),
     ...(typeof text === "string" && text.includes("\"followed\":true") ? { followed: true as const } : {}), ...(error === "page_reopened" ? { reopened: true as const } : {}),
     ...(output.hint === undefined ? {} : { hint: true as const }), ...(Array.isArray(output.normalized) ? { normalized: output.normalized.length } : {}),
     ...(waits ? { waitMs: waits } : {}), bytes: typeof text === "string" ? Buffer.byteLength(text) : 0 };
