@@ -124,6 +124,10 @@ test("the bridge opens no TCP port, and a session started through it survives in
   const button = observation.nodes.find((node: { name: string }) => node.name === "Continue");
   const clicked = await call(directory, ["browser.act", JSON.stringify({ sessionId, command: { commandId: nextCommandId, action: { kind: "click", target: { kind: "ref", ref: button.ref, snapshotId: observation.snapshotId } } } })]);
   assert.equal(JSON.parse(clicked.stdout).reason, "completed", clicked.stdout);
+  // The same guesses, notes and short answers as the MCP server.
+  const guessed = JSON.parse((await call(directory, ["browser_click", JSON.stringify({ session_id: sessionId, command_id: nextCommandId + 1, ref: button.ref })])).stdout);
+  assert.equal(guessed.reason, "completed", JSON.stringify(guessed));
+  assert.ok(guessed.normalized.length, "says what it read"); assert.equal(guessed.state, undefined); assert.equal(guessed.page.documentGeneration, undefined);
 
   const out = path.join(directory, "images");
   const shot = await call(directory, ["browser.screenshot", JSON.stringify({ sessionId }), "--out", out]);
