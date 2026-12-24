@@ -263,3 +263,51 @@ test("an update to the code already installed changes nothing and never touches 
   try { assert.equal(journal.read(), undefined); } finally { await journal.close(); }
   assert.equal(await fs.readFile(path.join(fixture.directory, "worker.js"), "utf8"), fixture.oldCode.toString());
 });
+
+// Until 0.8.3 the add-on asked for less. An update brings an installed one to the present list, and changes nothing else.
+const EARLIER = ["debugger", "tabs", "nativeMessaging", "webNavigation"];
+async function makeEarlier(t, name) {
+  const fixture = await makeInstalled(t, name), at = file => path.join(fixture.directory, file);
+  const { host_permissions: _hosts, ...manifest } = JSON.parse(await fs.readFile(at("manifest.json"), "utf8"));
+  const data = `${JSON.stringify({ ...manifest, permissions: EARLIER }, null, 2)}\n`, record = JSON.parse(await fs.readFile(at("installation.json"), "utf8"));
+  await fs.writeFile(at("manifest.json"), data);
+  await fs.writeFile(at("installation.json"), JSON.stringify({ ...record, files: { ...record.files, "manifest.json": digest(data) } }));
+  return { ...fixture, manifest: async () => JSON.parse(await fs.readFile(at("manifest.json"), "utf8")) };
+}
+const present = target => ({ digest: target, epoch: "e", protocolMajor: 1 });
+async function widerStage(fixture, code, change = {}) {
+  const stage = await makeStage(fixture.directory, code, `staged-${randomUUID()}`), manifest = await fixture.manifest();
+  await fs.writeFile(path.join(stage, "manifest.json"), JSON.stringify({ ...manifest, permissions: [...EARLIER, "scripting"], host_permissions: ["http://*/*", "https://*/*"], ...change }));
+  return stage;
+}
+
+test("an update takes an installed add-on from the earlier permissions to the present ones, under the same identity", async t => {
+  const fixture = await makeEarlier(t, "widen"), code = Buffer.from("new-worker\n"), before = await fixture.manifest();
+  const result = await updateInstalledAdapter(fixture.directory, await widerStage(fixture, code), controlFactory([], present));
+  assert.equal(result.state, "updated");
+  assert.deepEqual(await fixture.manifest(), { ...before, permissions: [...EARLIER, "scripting"], host_permissions: ["http://*/*", "https://*/*"] });
+  assert.equal((await readAdapterDirectory(fixture.directory)).extensionId, fixture.installed.extensionId);
+  // Going back to a build that asked for less keeps the list: that code runs under it too.
+  const back = await makeStage(fixture.directory, Buffer.from("old-worker-again\n"), "staged-back");
+  const { host_permissions: _hosts, ...wider } = await fixture.manifest();
+  await fs.writeFile(path.join(back, "manifest.json"), JSON.stringify({ ...wider, permissions: EARLIER }));
+  assert.equal((await updateInstalledAdapter(fixture.directory, back, controlFactory([], present))).state, "updated");
+  assert.equal((await fixture.manifest()).permissions.length, 5);
+});
+
+test("an update that stops after widening the permissions leaves an add-on that verifies and can be recovered", async t => {
+  const fixture = await makeEarlier(t, "widen-stops"), code = Buffer.from("new-worker\n"), stage = await widerStage(fixture, code);
+  const control = controlFactory([], present);
+  await assert.rejects(updateInstalledAdapter(fixture.directory, stage, async options => ({ ...await control(options), async quiesce() { throw new Error("stopped"); } })));
+  assert.equal((await fixture.manifest()).permissions.length, 5);
+  await readAdapterDirectory(fixture.directory);
+  assert.equal((await recoverInstalledAdapter(fixture.directory, control)).state, "rolled_back");
+});
+
+test("no other change to what the add-on asks for gets through an update, or passes for an installed one", async t => {
+  const fixture = await makeEarlier(t, "widen-other"), code = Buffer.from("new-worker\n");
+  for (const change of [{ permissions: [...EARLIER, "scripting", "cookies"] }, { host_permissions: ["<all_urls>"] }, { name: "Another" }, { content_scripts: [] }, { key: "other" }])
+    await assert.rejects(updateInstalledAdapter(fixture.directory, await widerStage(fixture, code, change), controlFactory([], present)), /adapter_manifest_changed/u, JSON.stringify(change));
+  await fs.writeFile(path.join(fixture.directory, "manifest.json"), `${JSON.stringify({ ...await fixture.manifest(), permissions: [...EARLIER, "scripting"], host_permissions: ["<all_urls>"] }, null, 2)}\n`);
+  await assert.rejects(readAdapterDirectory(fixture.directory), /adapter_installation_changed/u);
+});

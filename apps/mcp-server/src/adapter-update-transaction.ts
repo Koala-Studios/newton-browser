@@ -1,4 +1,4 @@
-import {readAdapterDirectory,readAdapterUpdateDirectory,commitAdapterWorker} from './adapter-directory.ts';
+import {readAdapterDirectory,readAdapterUpdateDirectory,commitAdapterWorker,widenAdapterManifest} from './adapter-directory.ts';
 import {adapterCodeInstallation,readAdapterBuilds,type AdapterControl} from './adapter-installation.ts';
 import {openUpdateJournal,type UpdateJournal} from './adapter-update-journal.ts';
 import {createHash} from 'node:crypto';
@@ -29,6 +29,7 @@ export async function updateInstalledAdapter(directory:string,staged:string,conn
     }
     const record=await journal.begin(installed.installationId,builds.oldCode,builds.newCode);
     control=await connect({ticket:record.ticket,signal:journal.signal,recovering:false,bindingRequired:false});
+    if(builds.widen){await journal.assertOwned();await widenAdapterManifest(directory);}
     const installation=journaledInstallation(directory,record,journal,control);
     const result=await updateAdapter(installation,record.next);
     await commitAdapterWorker(directory,record,result.digest,journal.assertOwned);

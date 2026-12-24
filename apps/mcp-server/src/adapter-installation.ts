@@ -1,21 +1,21 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
+import { adapterManifestFits, replaceFile } from "./adapter-directory.ts";
 import type { AdapterInstallation } from "./adapter-update.ts";
 
 export type AdapterControl = Pick<AdapterInstallation, "quiesce" | "reload" | "waitBootstrap" | "smoke">;
-export async function readAdapterBuilds(directory:string,staged:string):Promise<{root:string;oldCode:Buffer;newCode:Buffer}>{
+export async function readAdapterBuilds(directory:string,staged:string):Promise<{root:string;oldCode:Buffer;newCode:Buffer;widen:boolean}>{
   const root = await checkedDirectory(directory), stage = await checkedDirectory(staged);
   const currentManifest = await checkedFile(path.join(root, "manifest.json"), 16 * 1024);
   const stagedManifest = await checkedFile(path.join(stage, "manifest.json"), 16 * 1024);
   const current=JSON.parse(currentManifest.toString()),candidate=JSON.parse(stagedManifest.toString());
-  // Packaged worker artifacts have no installation-specific key. Preserve the
-  // installed key; an explicitly different key still fails exact comparison.
-  if(candidate&&typeof candidate==='object'&&!Array.isArray(candidate)&&candidate.key===undefined)candidate.key=current.key;
-  if (JSON.stringify(current) !== JSON.stringify(candidate)) throw new Error("adapter_manifest_changed");
+  // Packaged worker artifacts have no installation-specific key; an explicitly different one does not fit.
+  const fits = candidate && typeof candidate === "object" && !Array.isArray(candidate) ? adapterManifestFits(current, candidate) : undefined;
+  if (!fits) throw new Error("adapter_manifest_changed");
   const oldCode = await checkedFile(path.join(root, "worker.js"), 1024 * 1024);
   const newCode = await checkedFile(path.join(stage, "worker.js"), 1024 * 1024);
-  return {root,oldCode,newCode};
+  return {root,oldCode,newCode,...fits};
 }
 export function adapterCodeInstallation(root:string,oldCode:Buffer,newCode:Buffer,control:AdapterControl):AdapterInstallation{
   const previous = hash(oldCode), next = hash(newCode);
@@ -27,12 +27,7 @@ export function adapterCodeInstallation(root:string,oldCode:Buffer,newCode:Buffe
     async publish(digest) {
       if (await checkedDirectory(root) !== root) throw new Error("adapter_path_changed");
       const code = versions.get(digest); if (!code || hash(code) !== digest) throw new Error("adapter_build_unknown");
-      const filename = path.join(root, `worker-${randomUUID()}.stage`);
-      const handle = await fs.open(filename, "wx");
-      try{
-        try { await handle.writeFile(code); await handle.sync(); } finally { await handle.close(); }
-        await fs.rename(filename, path.join(root, "worker.js"));
-      }finally{await fs.unlink(filename).catch(error=>{if(error.code!=='ENOENT')throw error;});}
+      await replaceFile(root, "worker.js", code);
     },
   };
 }
