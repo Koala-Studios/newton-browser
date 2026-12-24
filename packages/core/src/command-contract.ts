@@ -21,8 +21,11 @@ export class EngineError extends Error {
 /** Why a borrowed tab's page ended while the tab may still be open. Chrome gives a closed tab and one another extension put
  * a frame in the same reason, and lets no extension hold a tab showing such a frame. */
 export const detachedDetail = (reason: string): string => `Chrome detached the debugger from this tab (${reason}).${reason === "target_closed" ? " If the tab is still open, another browser extension put a frame in the page, as a password manager does on a text field: start a new session on the address, and ask the person to turn that in-page menu off if it happens again." : ""}`;
+/** How a transport says its browser or link is gone. */
+const LINK_ENDED = new Set<unknown>(["connection_lost", "cdp_transport_closed", "cdp_incomplete_frame", "cdp_write_failed"]);
 export function engineErrorCode(error: unknown): EngineErrorCode {
-  return error instanceof EngineError ? error.code : "evidence_unavailable";
+  if (error instanceof EngineError) return error.code;
+  return error instanceof Error && (LINK_ENDED.has((error as { code?: unknown }).code) || LINK_ENDED.has(error.message)) ? "connection_lost" : "evidence_unavailable";
 }
 /** What a code means and what to do next, for a failure whose site knew nothing more specific. */
 const ENGINE_ERROR_DETAILS: Readonly<Record<EngineErrorCode, string>> = Object.freeze({
@@ -45,20 +48,20 @@ const ENGINE_ERROR_DETAILS: Readonly<Record<EngineErrorCode, string>> = Object.f
   target_covered: "Another element covers the target; dismiss or close it first.",
   target_not_editable: "The element is disabled, hidden, out of reach or does not take this input, or a page dialog is open.",
   sensitive_target: "Password and payment fields are not filled or read through model commands.",
-  evidence_unavailable: "The browser did not return the facts needed to do this safely.",
+  evidence_unavailable: "The browser did not return the facts needed to do this safely. Look again with observe or screenshot before acting.",
   input_failed: "The browser refused the input.",
-  read_failed: "The page could not be read.",
+  read_failed: "The page could not be read; try again, or take a screenshot.",
   navigation_failed: "The browser could not load the address.",
-  connection_lost: "The connection to the browser was lost.",
+  connection_lost: "The connection to the browser broke. The session connects again at its next call when it can: observe before acting.",
   cleanup_uncertain: "The session could not confirm its cleanup and has stopped.",
   unsupported_capability: "This action is not supported on this page or connection.",
   output_budget: "The result does not fit maxBytes; raise maxBytes or narrow the read.",
-  work_limit: "The page exceeds this action's or read's work limit.",
+  work_limit: "This is more than one call may do; narrow it with scope or a selector, or send fewer steps.",
   unknown_command: "This session has no command with that commandId.",
-  unknown_page: "This session has no page with that pageId; list its pages.",
+  unknown_page: "This session has no page with that pageId; browser.pages.list shows the ones it has.",
   cursor_expired: "The document cursor expired; read the document again.",
   dialog_opened: "A page dialog (alert, confirm or prompt) opened; accept or dismiss it.",
-  unsupported_structure: "The element's structure is not supported for this action.",
+  unsupported_structure: "The element's structure is not supported for this; read it with a plain observe (no mode) or browser.document.read.",
   invalid_file_path: "File paths must be absolute local paths.",
   file_not_found: "A file does not exist.",
   symlink_not_allowed: "A file path is a symbolic link.",

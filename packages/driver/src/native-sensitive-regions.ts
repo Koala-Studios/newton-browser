@@ -41,8 +41,9 @@ const intersects=(a:Region,b:Region)=>a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+
  * With `clip` (root viewport coordinates) only fields and frames that intersect it count. Only visible fields count
  * toward the limit. A child renderer (an embedded cross-site frame such as a payment field) past a budget is masked
  * whole instead of refusing the capture; the page's own document past a budget still refuses it (work_limit).
+ * `named` are elements of embedded frames the caller wants covered too.
  */
-export async function nativeSensitiveRegions(context:CommandContext,directory:PageDirectory,worlds:ReadonlyWorlds,wire:EngineWire,page:EnginePageStamp,clip?:Region):Promise<{regions:Region[];frames:readonly EnginePageStamp[]}> {
+export async function nativeSensitiveRegions(context:CommandContext,directory:PageDirectory,worlds:ReadonlyWorlds,wire:EngineWire,page:EnginePageStamp,clip?:Region,named:readonly NodeBinding[]=[]):Promise<{regions:Region[];frames:readonly EnginePageStamp[]}> {
   const frames=[...directory.frames(page.pageId)].sort((a,b)=>a.frameId.localeCompare(b.frameId));
   if(frames.length>256)throw new EngineError('work_limit');
   const roots=new Map<string,NodeBinding>();
@@ -135,6 +136,10 @@ export async function nativeSensitiveRegions(context:CommandContext,directory:Pa
     return region&&region.width>0&&region.height>0?region:undefined;
   };
   const regions:Region[]=[];
+  for(const binding of named){
+    const mapped=await toRoot(binding,quad(object((await send(binding,'DOM.getBoxModel',{backendNodeId:binding.backendNodeId})).model).border));
+    if(mapped)regions.push(box(mapped));
+  }
   let children=0;
   // The page's own document first: its budget refuses, a child's masks the child.
   const ordered=[...roots].sort(([left],[right])=>Number(right===rootRoute)-Number(left===rootRoute));

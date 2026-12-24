@@ -143,6 +143,8 @@ async function runUtilityCommand(args: string[]): Promise<boolean> {
     return true;
   }
   if (args[0] === "shots") {
+    // `| head` closes the output early; the pictures are still taken and the browser still put away.
+    process.stdout.on("error", error => { if ((error as { code?: string }).code !== "EPIPE") throw error; });
     if (!await takePictures(parsePictures(args.slice(1)), line => { process.stdout.write(`${line}\n`); })) process.exitCode = 1;
     return true;
   }
@@ -265,7 +267,7 @@ const SHOTS_USAGE = [
   "  --full-page           the whole page, scrolled through first; --tiles: the same, one picture a screen",
   "  --at 1700             a screen at that height, or at an element (--at '#prices'); repeat for more",
   "  --selector '.card'    one element",
-  "  --wait 1500           ms after loading; --wait-for '.done': until it shows",
+  "  --wait 1500           ms after loading (30 or less is seconds); --wait-for '.done': until it shows",
   "  --scale 2, --dark, --reduced-motion, --jpeg, --quality 80, --timeout 30000",
   "  --out DIRECTORY or FILE.png",
   "  --sheet [FILE]        all on one picture as well, with any image files given; --columns 4",

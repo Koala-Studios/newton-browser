@@ -119,11 +119,11 @@ function whole(value: string, option: string, least: number, most: number): numb
   if (!Number.isInteger(number)) throw refuse(`--${option} is a whole number.`);
   return number;
 }
-/** Milliseconds, or seconds where only they make sense: `2s`, `1.5`, `2`. */
+/** Milliseconds, or seconds where only they make sense (30 or less): `2s`, `1.5`, `2`. */
 function duration(value: string, option: string): number {
   const [, number, unit] = /^(\d+(?:\.\d+)?)\s*(ms|s)?$/u.exec(value.trim()) ?? [];
   if (number === undefined) throw refuse(option === "wait" ? "--wait is a time in milliseconds; for something to appear use --wait-for with its CSS selector." : `--${option} is a time in milliseconds.`);
-  const ms = Number(number) * (unit === "s" || unit === undefined && Number(number) <= 60 ? 1_000 : 1);
+  const ms = Number(number) * (unit === "s" || unit === undefined && Number(number) <= 30 ? 1_000 : 1);
   if (ms > 120_000) throw refuse(`--${option} is at most 120000 ms.`);
   return ms;
 }

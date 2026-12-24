@@ -58,7 +58,7 @@ test("an unused session gives its browser back and returns signed in at its page
 
 /** An operator's browser with one tab, whose link can break. */
 function operatorBrowser() {
-  const state = { url: "about:blank", tabs: new Set([7]), attached: [], links: [], reachable: true, pressed: 0 };
+  const state = { url: "about:blank", tabs: new Set([7]), attached: [], links: [], reachable: true, pressed: 0, hold: undefined };
   let next = 7;
   const connect = async request => {
     const tabId = request.tabId ?? next++; const link = new AbortController();
@@ -69,7 +69,7 @@ function operatorBrowser() {
       if (method === "Target.attachToTarget") return { sessionId: `tab_${tabId}` };
       if (method === "Page.navigate") { state.url = params.url; return {}; }
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "frame", loaderId: state.url, url: state.url } } };
-      if (method === "Accessibility.getFullAXTree") return { nodes: [] };
+      if (method === "Accessibility.getFullAXTree") { if (state.hold) { state.hold(); await new Promise((_, reject) => link.signal.addEventListener("abort", () => reject(new Error("connection_lost")), { once: true })); } return { nodes: [] }; }
       return {};
     } } };
   };
@@ -115,5 +115,42 @@ test("a browser that cannot be reached yet does not end the session", { timeout:
     state.reachable = true;
     assert.equal((await call("browser.observe", { sessionId })).errorCode, undefined);
     assert.deepEqual(state.attached, ["new", 7]);
+  } finally { await host.close(); }
+});
+
+// Dec 24: a read under way when the link broke answered a bare "cancelled", and the worker could not tell why.
+test("a read whose link breaks under it is made again; after an action, it says what happened", { timeout: 30_000 }, async () => {
+  const { state, host, call } = operatorBrowser();
+  const breaks = () => { state.hold = undefined; state.links.at(-1).abort(new Error("connection_lost")); };
+  try {
+    const { sessionId } = await call("browser.session.start", { mode: "existing", target: { kind: "new_tab", instanceId: "i", url: "https://example.test/a" } });
+    state.hold = breaks;
+    assert.equal((await call("browser.observe", { sessionId })).observation.state, "available");
+    assert.equal(state.links.length, 2);
+    state.hold = breaks;
+    const acted = await call("browser.act", { sessionId, command: { commandId: 1, action: { kind: "wait_for", ms: 1 }, observe: "local" } });
+    assert.equal(acted.reason, "completed");
+    assert.equal(acted.observation.errorCode, "connection_lost"); assert.match(acted.observation.detail, /observe/u);
+    assert.equal((await call("browser.observe", { sessionId })).observation.state, "available");
+  } finally { await host.close(); }
+});
+
+test("a call refused before it reached a page says what to do", async () => {
+  const { host, call } = operatorBrowser();
+  try {
+    for (const [name, args, code] of [["browser.screenshot", { sessionId: "gone" }, "session_closed"], ["browser.session.start", { mode: "existing", target: { kind: "window" } }, "unsupported_capability"]]) {
+      const refused = await call(name, args); assert.equal(refused.errorCode, code); assert.ok(refused.detail?.length > 20, JSON.stringify(refused));
+    }
+    const { sessionId } = await call("browser.session.start", { mode: "existing", target: { kind: "new_tab", instanceId: "i", url: "https://example.test/a" } });
+    assert.match((await call("browser.observe", { sessionId, pageId: "tab_99" })).detail, /pages\.list/u);
+  } finally { await host.close(); }
+});
+
+test("a person's browser that is not there is told apart from one that is busy, with the way on", async () => {
+  const { state, host, call } = operatorBrowser();
+  try {
+    assert.equal((await call("browser.existing.discover", {})).detail, undefined);
+    state.reachable = false;
+    assert.match((await call("browser.existing.discover", {})).detail, /adapter status.*browser\.session\.start/u);
   } finally { await host.close(); }
 });

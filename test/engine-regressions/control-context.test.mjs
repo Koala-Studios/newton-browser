@@ -57,6 +57,6 @@ test('MCP scoped views preserve row identity, validation and scope-compatible ba
     while(chunk.cursor){assert.ok(chunks++<20,'bounded continuation progresses');chunk=(await call('browser.document.continue',{sessionId,cursor:chunk.cursor,maxBytes:2048})).observation;collected+=chunk.text;}
     assert.equal(collected,'Scoped child paragraph.\n'.repeat(160).trimEnd());
     const reload=await call('browser.act',{sessionId,command:{commandId:3,action:{kind:'reload'}}});assert.equal(reload.postcondition.state,'met');
-    const expired=await call('browser.document.continue',{sessionId,cursor:first.observation.cursor});assert.deepEqual(expired.observation,{state:'unavailable',errorCode:'cursor_expired'});
+    const expired=await call('browser.document.continue',{sessionId,cursor:first.observation.cursor});assert.equal(expired.observation.errorCode,'cursor_expired');assert.match(expired.observation.detail,/again/);
   } finally {await host.close();await new Promise(resolve=>server.close(resolve));temp.remove();}
 });

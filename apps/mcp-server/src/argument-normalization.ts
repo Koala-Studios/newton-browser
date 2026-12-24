@@ -67,6 +67,8 @@ export function normalizeToolArguments(tool: unknown, raw: unknown, picture?: st
     readFields(String(tool), args, note);
     for (const key of ["timeoutMs", "maxBytes", "limit"]) numeric(args, key, key, note);
     if (tool === "browser.observe" || tool === "browser.document.read" || tool === "browser.document.continue") atMost(args, "maxBytes", MAX_READ_BYTES, "maxBytes", note);
+    // An owned browser without a sourceId has no one's sign-ins to begin with.
+    if (tool === "browser.session.start" && args.clean === true && args.sourceId === undefined && (args.mode === undefined || args.mode === "owned")) { delete args.clean; note("clean dropped: a session without sourceId starts clean"); }
     if (tool === "browser.session.start") for (const [holder, path] of [[args, "url"], [args.target, "target.url"]] as const) if (isObject(holder)) address(holder, path, note);
     // A read scope names its container like an action target.
     if (args.scope !== undefined && (tool === "browser.observe" || tool === "browser.document.read")) args.scope = normalizeTarget(args.scope, "scope", note);
@@ -351,6 +353,8 @@ function normalizeWaitFor(waitFor: Value, path: string, note: (text: string) => 
   // `kind` used for the state (`{ kind: "visible", target }`), or for a target written flat (`{ kind: "ref", ref }`).
   if (typeof waitFor.kind === "string") {
     if (WAIT_STATES.has(waitFor.kind) && waitFor.state === undefined) { waitFor.state = waitFor.kind; delete waitFor.kind; note(`${path}.kind → ${path}.state`); }
+    // `{ kind: "text", text }`: the kind names the field that says it.
+    else if (["text", "url", "title", "value", "ms"].includes(waitFor.kind) && waitFor[waitFor.kind] !== undefined) { note(`${path}.kind dropped: ${waitFor.kind} says it`); delete waitFor.kind; }
     else if (["ref", "selector", "semantic"].includes(waitFor.kind) && waitFor.target === undefined) {
       const target: Value = { kind: waitFor.kind };
       for (const key of ["ref", "selector", "role", "name", "exact"]) if (waitFor[key] !== undefined) { target[key] = waitFor[key]; delete waitFor[key]; }

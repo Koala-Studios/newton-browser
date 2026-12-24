@@ -2417,16 +2417,16 @@ export class PageExecutor implements EngineExecutor {
     if(clip.width*clip.height*spatial.deviceScaleFactor**2>MAX_RASTER_PIXELS)throw new EngineError('output_budget');
     const scale = typeof options.scale === "number" && options.scale >= 0.1 && options.scale < 1 ? options.scale : 1;
     const collectRegions=async()=>{
-    const regions: { x: number; y: number; width: number; height: number }[] = [];
+    const regions: { x: number; y: number; width: number; height: number }[] = [], framed: NodeBinding[] = [];
     for (const target of zones) {
       const binding = await this.resolver.resolve(context, page, target as EngineTarget);
-      if (binding.frameId !== page.frameId) throw new EngineError("unsupported_capability");
+      if (binding.frameId !== page.frameId) { framed.push(binding); continue; }
       const facts = await this.resolver.inspect(context, binding, { editable: false, allowSensitive: true });
       if (!facts.bbox) throw new EngineError("evidence_unavailable");
       regions.push({...facts.bbox,x:facts.bbox.x+spatial.pageX-spatial.offsetX,y:facts.bbox.y+spatial.pageY-spatial.offsetY});
     }
     // Only fields and frames inside what is captured count; the clip is in document coordinates.
-    const discovered=await nativeSensitiveRegions(context,this.directory,this.readonlyWorlds,this.connection.wire,page,{x:clip.x-spatial.pageX+spatial.offsetX,y:clip.y-spatial.pageY+spatial.offsetY,width:clip.width,height:clip.height});
+    const discovered=await nativeSensitiveRegions(context,this.directory,this.readonlyWorlds,this.connection.wire,page,{x:clip.x-spatial.pageX+spatial.offsetX,y:clip.y-spatial.pageY+spatial.offsetY,width:clip.width,height:clip.height},framed);
       for(const region of discovered.regions){
         const mapped={x:region.x+spatial.pageX-spatial.offsetX,y:region.y+spatial.pageY-spatial.offsetY,width:region.width,height:region.height};
         if(!regions.some(existing=>existing.x===mapped.x&&existing.y===mapped.y&&existing.width===mapped.width&&existing.height===mapped.height))regions.push(mapped);

@@ -112,7 +112,7 @@ test('deadline during optional read preserves verified action and leaves the nex
   const pending=engine.submit({...request(1),timeoutMs:10});await tick();clock.advance(10);await tick();
   const result=await pending;
   assert.equal(result.reason,'completed');assert.equal(result.dispatch,'acknowledged');assert.equal(result.postcondition.state,'met');
-  assert.deepEqual(result.observation,{state:'unavailable',errorCode:'timed_out'});assert.equal(closed,0);
+  assert.equal(result.observation.state,'unavailable');assert.equal(result.observation.errorCode,'timed_out');assert.equal(closed,0);
   const next=await engine.submit({...request(2),observe:'none'});assert.equal(next.reason,'completed');assert.equal(actions,2);
   held.resolve({state:'none'});await tick();assert.equal(actions,2);assert.equal(closed,0);
 });
@@ -200,7 +200,7 @@ test('a lane read changes selection only after actions queued before it (page se
   assert.deepEqual(order, ['act', 'select']);
   const { EngineError } = await import('@newton-browser/core');
   const failed = await engine.observe({ beforeRead: () => { throw new EngineError('unknown_page'); } });
-  assert.deepEqual(failed, { state: 'unavailable', errorCode: 'unknown_page' });
+  assert.equal(failed.state, 'unavailable'); assert.equal(failed.errorCode, 'unknown_page'); assert.match(failed.detail, /pages\.list/, 'and what to do about it');
   assert.equal((await engine.observe()).state, 'none', 'the lane keeps working');
 });
 

@@ -104,10 +104,10 @@ export function translated(given: Value, path: string, note: Note, picture?: str
     if (held && (key !== "modifiers" || JSON.stringify(held) !== JSON.stringify(step[key]))) { note(`${path}.${key} → ${path}.modifiers`); delete step[key]; step.modifiers = held; }
   }
   if (isPoint(step.coordinate) && step.x === undefined && step.y === undefined) { [step.x, step.y] = step.coordinate; delete step.coordinate; note(`${path}.coordinate → ${path}.x and y`); }
-  const place = isObject(step.target) ? step.target : step;
+  const on = isObject(step.at) && numbered(step.at) && step.captureId === undefined ? step.at : undefined, place = on ?? (isObject(step.target) ? step.target : step);
   if (picture !== undefined && POINTED.test(kind) && numbered(place) && step.captureId === undefined && place.captureId === undefined && step.ref === undefined && step.selector === undefined
     && (!/scroll|wheel/u.test(kind) || place !== step || ["deltaX", "deltaY", "scrollX", "scrollY", "direction", "scrollDirection"].some(key => step[key] !== undefined))) {
-    step.captureId = picture; note(`${path}: its point is on the latest screenshot, ${picture}`);
+    (on ?? step).captureId = picture; note(`${path}: its point is on the latest screenshot, ${picture}`);
   }
   if (typeof step.doubleClick === "boolean" && step.clickCount === undefined) { if (step.doubleClick) step.clickCount = 2; delete step.doubleClick; note(`${path}.doubleClick → ${path}.clickCount`); }
   if ((kind === "type" || kind === "fill") && typeof step.slowly === "boolean") { if (step.slowly) step.kind = "type"; delete step.slowly; note(`${path}.slowly → kind "${String(step.kind)}"`); }
@@ -211,6 +211,7 @@ export function correctedCall(tool: unknown, args: unknown, lastCapture?: string
     const [x0, y0, x1, y1] = args.region as [number, number, number, number];
     return `To zoom, give clip in page pixels from the top-left of the whole document: ${json({ clip: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } })} for a page that is not scrolled; add the scroll position to x and y otherwise.`;
   }
+  if (tool === "browser.observe" && args.query !== undefined && (args.mode === "geometry" || args.mode === "focus")) return `mode "${args.mode}" takes no query. Find the element first (query alone gives its ref)${args.mode === "geometry" ? `, then ask for its place: ${json({ mode: "geometry", scope: { kind: "ref", ref: "e1" } })}` : ""}.`;
   const command = isObject(args.command) ? args.command : undefined, action = command && isObject(command.action) ? command.action : undefined;
   if (tool !== "browser.act" || !action) return undefined;
   const steps = action.kind === "sequence" && Array.isArray(action.steps) ? action.steps : [action];
@@ -222,7 +223,7 @@ export function correctedCall(tool: unknown, args: unknown, lastCapture?: string
 }
 function correctedStep(step: Value, lastCapture: string | undefined): string | undefined {
   const kind = typeof step.kind === "string" ? plainName(step.kind) : "";
-  const point = isObject(step.target) && numbered(step.target) ? step.target : step;
+  const point = isObject(step.at) && numbered(step.at) ? step.at : isObject(step.target) && numbered(step.target) ? step.target : step;
   if (/drag/u.test(kind)) {
     const path = dragPath(step);
     if (path && step.captureId === undefined) return `The points of a drag are read from a screenshot, so it needs that screenshot's captureId: ${json({ kind: "drag", captureId: lastCapture ?? "<captureId>", path })}.`;
@@ -236,8 +237,8 @@ function correctedStep(step: Value, lastCapture: string | undefined): string | u
   if (held && (kind === "hover" || kind === "move" || kind === "scroll")) return `No keys are held during a ${kind}: send it without ${held}.`;
   if (numbered(point) && ["click", "click_at", "hover", "move", "scroll", "mouse_click_xy"].includes(kind)) {
     const captureId = step.captureId ?? point.captureId, at = { captureId: captureId ?? lastCapture ?? "<captureId>", x: point.x, y: point.y };
-    if (captureId === undefined && step.ref === undefined && (!isObject(step.target) || point === step.target)) {
-      const given = kind === "scroll" ? { x: step.deltaX ?? 0, y: step.deltaY ?? (step.direction === "up" ? -600 : 600), at } : at;
+    if (captureId === undefined && step.ref === undefined && (!isObject(step.target) || point !== step)) {
+      const given = kind === "scroll" ? point === step.at ? { x: step.x ?? 0, y: step.y ?? 0, at } : { x: step.deltaX ?? 0, y: step.deltaY ?? (step.direction === "up" ? -600 : 600), at } : at;
       return `A point is read from a screenshot, so it needs that screenshot's captureId${lastCapture ? ` (the latest is ${lastCapture})` : ""}: ${json({ kind: kind === "scroll" ? "scroll" : kind === "hover" || kind === "move" ? "move" : "click_at", ...given })}.`;
     }
   }

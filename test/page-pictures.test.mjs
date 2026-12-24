@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import {spawn} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import {LocalFolder,parsePictures,takePictures} from '../apps/mcp-server/src/page-pictures.ts';
@@ -63,7 +64,7 @@ test('pages are pictured whole at each width, with what loads and appears on the
   fs.writeFileSync(path.join(root,'wide.html'),'<!doctype html><style>html{scrollbar-width:none}body{margin:0}</style><p style="width:900px;height:20px">x</p><script>throw new Error("broken")</script>');
   const out=path.join(root,'out'),lines=[],refused=http.createServer();
   await new Promise(resolve=>refused.listen(0,'127.0.0.1',resolve));const port=refused.address().port;await new Promise(resolve=>refused.close(resolve));
-  const plan=parsePictures(['long.html','wide.html',`http://127.0.0.1:${port}/x`,'--width','390,1000','--full-page','--out','out','--wait','50','--sheet'],root);
+  const plan=parsePictures(['long.html','wide.html',`http://127.0.0.1:${port}/x`,'--width','390,1000','--full-page','--out','out','--wait','50ms','--sheet'],root);
   assert.equal(await takePictures(plan,line=>lines.push(line)),false,'one page failed');
   assert.deepEqual(['long-390','long-1000','wide-390','wide-1000'].map(name=>pngSize(path.join(out,`${name}.png`)).width),[390,1000,390,1000]);
   assert.equal(pngSize(path.join(out,'long-390.png')).height,1500+40+200+1500+40);
@@ -79,10 +80,20 @@ test('pages are pictured whole at each width, with what loads and appears on the
   assert.equal(again.length,1,again.join('\n'));
 });
 
+test('a run whose output nobody reads to the end still takes every picture and leaves nothing',{timeout:60_000},async t=>{
+  const root=folder(t);fs.writeFileSync(path.join(root,'a.html'),'<!doctype html><p>a');fs.mkdirSync(path.join(root,'tmp'));
+  const run=spawn(process.execPath,[path.resolve('apps/mcp-server/src/index.ts'),'shots','a.html','--width','400,500,600,700,800','--out','out'],{cwd:root,env:{...process.env,TMPDIR:path.join(root,'tmp')},stdio:['ignore','pipe','pipe']});
+  let said='';run.stderr.on('data',data=>{said+=data;});
+  run.stdout.once('data',()=>run.stdout.destroy());
+  assert.equal(await new Promise(resolve=>run.once('exit',resolve)),0,said);
+  assert.equal(fs.readdirSync(path.join(root,'out')).length,5);
+  assert.deepEqual(fs.readdirSync(path.join(root,'tmp')).filter(name=>name.startsWith('newton-browser-shots')),[]);
+});
+
 test('one element, places down the page and screens are saved at the scale asked for',{timeout:120_000},async t=>{
   const root=folder(t),lines=[],print=line=>lines.push(line);
   fs.writeFileSync(path.join(root,'a.html'),'<!doctype html><style>html{scrollbar-width:none}body{margin:0}</style><div style="height:1000px;background:#eee"></div><section id=card style="width:200px;height:100px;background:#d00000"></section><div style="height:1000px"></div>');
-  const run=(...args)=>takePictures(parsePictures(['a.html','--width','400x500','--wait','10',...args],root),print);
+  const run=(...args)=>takePictures(parsePictures(['a.html','--width','400x500','--wait','10ms',...args],root),print);
   assert.equal(await run('--selector','#card','--scale','2','--out','card.png'),true);assert.deepEqual(pngSize(path.join(root,'card.png')),size(400,200));
   assert.equal(await run('--at','600','--at','#card','--out','at'),true);assert.deepEqual(fs.readdirSync(path.join(root,'at')).sort(),['a-400-1.png','a-400-2.png']);assert.deepEqual(pngSize(path.join(root,'at/a-400-2.png')),size(400,500));
   assert.equal(await run('--tiles','--out','tiles'),true);assert.deepEqual(fs.readdirSync(path.join(root,'tiles')).sort().map(name=>pngSize(path.join(root,'tiles',name)).height),[500,500,500,500,100]);

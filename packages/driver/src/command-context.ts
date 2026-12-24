@@ -9,6 +9,8 @@ export const engineClock: EngineClock = {
   schedule(callback, delayMs) { const timer = setTimeout(callback, delayMs); return () => clearTimeout(timer); },
 };
 
+/** Why a call ended early: its caller or its session stopped it, its time ran out, or the browser went away under it. */
+export type Cancellation = "cancelled" | "timed_out" | "connection_lost";
 /** A deadline prevents subsequent input, including after a transport finally returns. */
 export class CommandContext {
   readonly signal: AbortSignal;
@@ -20,7 +22,7 @@ export class CommandContext {
   private resolveAbort!: () => void;
   private attempts = 0;
   private acknowledgements = 0;
-  private cause: "cancelled" | "timed_out" | undefined;
+  private cause: Cancellation | undefined;
 
   constructor(timeoutMs: number, clock: EngineClock = engineClock) {
     this.clock = clock;
@@ -32,7 +34,7 @@ export class CommandContext {
   get dispatch(): EngineDispatch {
     return !this.attempts ? "not_started" : this.attempts === this.acknowledgements ? "acknowledged" : "attempted";
   }
-  get cancellation(): "cancelled" | "timed_out" | undefined { return this.cause; }
+  get cancellation(): Cancellation | undefined { return this.cause; }
   ensureInputCapacity(count: number): void {
     this.checkpoint();
     if (!Number.isSafeInteger(count) || count < 0 || this.attempts + count > ENGINE_LIMITS.maxInputPrimitives) throw new EngineError("work_limit");
@@ -46,7 +48,7 @@ export class CommandContext {
     if (!this.cause && this.clock.now() >= this.deadline) this.cancel("timed_out");
     if (this.cause) throw new EngineError(this.cause);
   }
-  cancel(cause: "cancelled" | "timed_out" = "cancelled"): void {
+  cancel(cause: Cancellation = "cancelled"): void {
     if (this.cause) return;
     this.cause = cause;
     this.controller.abort(new EngineError(cause));
