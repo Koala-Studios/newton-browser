@@ -31,7 +31,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A server that is already running takes up a newly installed version when its client next starts a session with none open.
   Clients keep a server for days: of 2,211 calls in the day after 0.8.3, 1,545 still ran 0.8.1. Test: installed-version.
 
-- `newton-browser shots` saves pictures of pages and local HTML files to disk: several pages, several widths, whole pages,
+- `newton-browser shots`, which the server tells workers how to start on their computer, saves pictures of pages and local HTML
+  files to disk: several pages, several widths, whole pages,
   places or elements, screens, and one contact sheet. It takes the words of Playwright's and Chrome's own commands, needs no
   session, bridge or setup, runs four pages side by side in a browser signed in nowhere, and prints each file, what went
   wrong on its page (a missing file, a script error, sideways scrolling) and any page that failed. A local file's folder is
