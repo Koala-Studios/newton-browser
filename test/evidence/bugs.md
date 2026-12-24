@@ -3939,3 +3939,25 @@ Chrome lets no extension hold a tab that shows a frame of another one, and lets 
 manager's menu on a focused field ended seven sessions' connection in one job. Taking the frame out and the tab back needs
 the `scripting` permission on every site and loses the tab again at each focus, so it is not shipped (branch
 claude/x84-other-extensions). The refusal now names the cause and what to do.
+
+## Parts of a page that never answer, load or rest held up the rest — 2026-12-24 (unreleased)
+
+From a day of real calls: about 1,000 of 1,422 named steps took at least 1.3 s longer than the same step without a name.
+The logs do not say why; fixtures gave these causes, each with 0.8.3 against the fix, medians of four alternating runs in
+Chrome on a loaded Mac (load 79 to 105).
+- A cross-site frame out of view, or inside one, is not drawn, and a role query there never answers. The search waited
+  its 2.5 s, then read the tree, at every action: a click 2.6 s, now 0.07 to 0.18; with frames inside that frame 5.2 s,
+  now 0.18; a wait for a button already there 4.5 s, now 0.01. The tree is now read beside a query that takes over 100 ms,
+  and at once in a document known to withhold.
+- Frames in one renderer are searched together, and each `DOM.getDocument` discards the node ids given to the others:
+  "Could not find node with given id", taken for a frame being replaced and tried again for 1.5 s. The search now uses
+  backend ids.
+- A `loading="lazy"` frame out of view is attached and never loads. Until it was given up after 10 s, also on the next
+  page, a picture waited for it (9.8 s, now 0.1) and nothing was settled. Chrome reports a start of loading for a frame
+  that does load, so one without is not waited for. A frame whose server never answers held a picture as long; now 1.5 s
+  from when it appeared. It shows nothing yet, and a document it gets during the capture still means a new one.
+- A settled wait learned of a quiet page a second late, and a clock kept it running to its limit (12 s, now 1.8). An
+  element now counts its first three changes. A counter written as plain text, with nothing loading, therefore counts as
+  settled while it still counts.
+
+idle-frames fails all three of its tests on 0.8.3.

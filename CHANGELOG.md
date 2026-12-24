@@ -21,7 +21,6 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   What names no single thing is refused with the call to send. Test: guessed-shapes.
 - The command line takes a tool by its shown name and arguments as flags (`newton-browser call browser_observe --session-id
   s1`), lists them with `tools`, and shows the usage of a refused command. Test: guessed-shapes.
-
 - A server that is already running takes up a newly installed version when its client next starts a session with none open.
   Clients keep a server for days: of 2,211 calls in the day after 0.8.3, 1,545 still ran 0.8.1. Test: installed-version.
 
@@ -51,6 +50,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A console or network `pattern` with `a|b` or `.*` finds what it says; it matched nothing.
 - `fill` on a native list chooses the option; it typed into the list.
 - An unknown command says so; it started the MCP server, which waited in silence.
+- An embedded frame out of view no longer costs every named action 2.5 seconds or more, and a wait for a named element
+  4.5: Chrome does not answer a role query in a frame it is not drawing, so the frame's tree is read beside a slow query.
+  Frames of one site searched together no longer undo each other's search. Test: idle-frames.
+- A picture on a page with a frame that loads only when scrolled to took up to ten seconds, and a settled wait ran its
+  whole time. Such a frame is not waited for, and a slow one holds up a picture or an action for 1.5 seconds from when it
+  appeared. Test: idle-frames.
+- `state: "settled"` answers half a second after the page's last change, and a clock or slideshow no longer keeps a page
+  from being settled. Tests: idle-frames, page-waits.
 
 ## [0.8.3] - 2026-12-23
 
