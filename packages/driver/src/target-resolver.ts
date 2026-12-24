@@ -530,7 +530,7 @@ export class TargetResolver {
   }
   async focused(context: CommandContext, page: EnginePageStamp, inspection: { editable?: boolean; actionable?: boolean; allowSensitive?: boolean } = { editable: false }): Promise<NodeBinding> {
     this.directory.binding(page, 1);
-    const matches: NodeBinding[] = [];
+    // One element of the page has the focus, whatever its frames hold: the page's own document first, and no further once found.
     for (const frame of this.directory.frames(page.pageId)) {
       const base = this.directory.binding(frame, 1);
       const root = await this.documentRoot(context, frame, base);
@@ -562,11 +562,9 @@ export class TargetResolver {
       if (node.localName === "iframe" || node.localName === "frame") continue;
       const binding = this.directory.binding(frame, Number(node.backendNodeId));
       const facts = await this.inspect(context, binding, inspection);
-      if (facts.focused) matches.push(binding);
+      if (facts.focused) return binding;
     }
-    if (!matches.length) throw new EngineError("not_found");
-    if (matches.length !== 1) throw new EngineError("ambiguous");
-    return matches[0]!;
+    throw new EngineError("not_found");
   }
   isSearchIncomplete(): boolean { return this.pendingAttachmentsCount() > 0 || this.pendingFrameCount() > 0; }
   /** Whether a frame that came a moment ago may still show something. */
