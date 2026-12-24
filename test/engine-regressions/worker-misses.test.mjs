@@ -51,11 +51,11 @@ const open = async page => { const receipt = await act({ kind: "navigate", url: 
 const read = async expression => (await executor.send(executor.directory.binding(executor.bindPage(), 1), "Runtime.evaluate", { expression, returnByValue: true })).result.value;
 const semantic = (role, name, exact = true) => ({ kind: "semantic", role, name, exact });
 
-test("files a page takes and then clears from its field count as set", options, async () => {
+test("a page that takes the files and then replaces or empties their field: no failure, and the receipt says so", options, async () => {
   await open("uploads");
-  for (const what of ["replaced", "emptied"]) {
+  for (const [what, state] of [["replaced", "met"], ["emptied", "not_met"]]) {
     const receipt = await act({ kind: "set_files", target: { kind: "selector", selector: `#${what}` }, files: [`${root.root}/photo.png`] });
-    assert.deepEqual([receipt.errorCode, receipt.postcondition], [undefined, { state: "met", kind: "files" }], JSON.stringify(receipt));
+    assert.deepEqual([receipt.errorCode, receipt.postcondition, receipt.steps[0].filesGiven], [undefined, { state, kind: "files" }, { field: what }], JSON.stringify(receipt));
     assert.equal(await read("document.title"), `${what} photo.png`);
   }
 });

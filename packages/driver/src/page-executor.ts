@@ -804,16 +804,17 @@ export class PageExecutor implements EngineExecutor {
       const objectId=string(object(resolved.object).objectId);if(!objectId)throw new EngineError('stale_target');
       let names:string[],seenId='';
       try{
-        // Uploaders take the files in their own handler, then empty the field or put a fresh one in its place, so what it
-        // held is noted as the page is told of it.
+        // A page takes the files in its own handler, then may empty the field (as it does to refuse them) or put a fresh
+        // one in its place, so what the field held is noted as the page is told of it.
         seenId=string(object((await context.read(()=>this.send(binding,'Runtime.callFunctionOn',{objectId,functionDeclaration:"function(){const seen={files:null},note=()=>{seen.files??=Array.from(this.files).map(file=>file.name.slice(0,1024));};for(const type of ['input','change'])this.addEventListener(type,note,{capture:true,once:true});return seen;}",returnByValue:false,silent:true}))).result).objectId);
         await context.input(()=>this.send(binding,'DOM.setFileInputFiles',{backendNodeId:binding.backendNodeId,files:prepared.paths}));
         checkFile(()=>prepared.assertUnchanged());
-        const result=await context.read(()=>this.send(binding,'Runtime.callFunctionOn',{objectId,functionDeclaration:"function(chooser,seen){const names=seen&&seen.files;if(names)return {count:names.length,names:names.length>8?[]:names};if(this.localName!=='input'||this.type!=='file'||!this.isConnected&&!chooser)return null;const count=this.files.length;return {count,names:count>8?[]:Array.from(this.files).map(file=>file.name.slice(0,1024))};}",arguments:[{value:chooser},seenId?{objectId:seenId}:{value:null}],returnByValue:true,silent:true}));
+        const result=await context.read(()=>this.send(binding,'Runtime.callFunctionOn',{objectId,functionDeclaration:"function(chooser,seen){const told=seen&&seen.files,names=Array.from(this.files||[]).slice(0,9).map(file=>file.name.slice(0,1024));if(this.localName!=='input'||this.type!=='file')return null;const left=!this.isConnected&&!chooser;if(left&&!told)return null;const after=!told||!told.length?undefined:left?'replaced':!names.length?'emptied':undefined,held=left?told:names;return {count:held.length,names:held.length>8?[]:held,after};}",arguments:[{value:chooser},seenId?{objectId:seenId}:{value:null}],returnByValue:true,silent:true}));
         if(result.exceptionDetails)throw new EngineError('evidence_unavailable');
         const accepted=object(object(result.result).value);
         if(!Array.isArray(accepted.names)||!accepted.names.every(name=>typeof name==='string')||accepted.count!==accepted.names.length)throw new EngineError('evidence_unavailable');
         names=accepted.names as string[];
+        if(accepted.after==='replaced'||accepted.after==='emptied')this.stepFacts={...this.stepFacts,filesGiven:{field:accepted.after}};
       }finally{for(const id of seenId?[objectId,seenId]:[objectId])void Promise.resolve().then(()=>this.send(binding,'Runtime.releaseObject',{objectId:id})).catch(()=>{});}
       this.localField=binding;this.localFileNames=[...names];
       return {state:JSON.stringify(names)===JSON.stringify(prepared.names)?'met':'not_met',kind:'files'};

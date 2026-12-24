@@ -159,6 +159,9 @@ export type EngineStepFacts = Readonly<{
   /** click or click_at without waitFor started loading a document: the page's (with its url) or an embedded frame's
    * (inFrame). What a read shows next may still be the page before it; wait for what should appear. */
   navigation?: Readonly<{ state: "started"; url?: string; inFrame?: true }>;
+  /** set_files: the page was given the files, then replaced their field or emptied it, having taken or refused them. The
+   * page says which; look before sending them again. */
+  filesGiven?: Readonly<{ field: "replaced" | "emptied" }>;
 }>;
 export type EngineFieldView = Readonly<{
   ref: string; recordId?: string; role: string; name: string; value?: string; readonly?: boolean; disabled?: boolean;
