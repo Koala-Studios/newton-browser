@@ -265,7 +265,7 @@ const CAPTURE_POINT_RADIUS = 24;
 const MARK_MS = 400;
 /** How long a control read from a screenshot may keep moving: a header or panel that slides in or out ends within it. */
 const REST_MS = 1_200;
-/** How long a click without waitFor waits for Chrome to report a navigation it started. */
+/** How long a click without waitFor waits at most for Chrome to report a navigation it started. */
 const NAVIGATION_GRACE_MS = 60;
 /** Roles a click_at receipt names as what it hit, innermost first, before falling back to the nearest named node. */
 const HIT_CONTROL_ROLES = new Set(["button", "link", "checkbox", "radio", "switch", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option",
@@ -923,7 +923,7 @@ export class PageExecutor implements EngineExecutor {
     const starts = this.navigationStarts;
     if (press) {
       await this.input!.click(binding, point.x, point.y, press.button, press.count, point.verify);
-      if (!waitFor) await this.noteNavigation(context, binding.pageId, starts);
+      if (!waitFor) await this.noteNavigation(context, binding, starts);
     }
     if (waitFor) return this.waitFor(context, { pageId: binding.pageId, frameId: binding.frameId, documentGeneration: binding.documentGeneration }, waitFor);
     return { state: "not_requested" };
@@ -2297,15 +2297,19 @@ export class PageExecutor implements EngineExecutor {
   }
   /** The picture an action asked for: the page it led to, once loaded or 2 s on, with its finite transitions finished. */
   async screenshotAfterAction(context: CommandContext, page: EnginePageStamp, view: EngineView = {}): Promise<EngineObservation> {
-    page = await this.awaitCommittedNavigation(context, page) ?? page;
     this.localField = undefined; this.localFileNames = undefined;
-    if (this.pendingNavigations.has(page.pageId)) return this.pendingNavigationView(page);
-    const until = Math.min(performance.now() + 2_000, context.deadline - 500);
-    while (performance.now() < until && await this.pageLoading(context, page)) await this.waitForCondition(context, context.deadline, 50);
-    const root = this.directory.binding(page, 1);
-    // An infinite animation never finishes; a hidden page finishes none, so the wait has its own bound.
-    await context.read(() => this.send(root, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, silent: true,
-      expression: "Promise.race([new Promise(done=>setTimeout(done,500)),new Promise(done=>setTimeout(done,16)).then(()=>Promise.allSettled(document.getAnimations().filter(a=>a.playState==='running'&&Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished)))]).then(()=>true)" })).catch((error: unknown) => { if (context.cancellation) throw error; });
+    // A document that starts loading while the page finishes its transitions is what the action led to: again on that one.
+    for (let round = 0; round < 3; round++) {
+      page = await this.awaitCommittedNavigation(context, page) ?? page;
+      if (this.pendingNavigations.has(page.pageId)) return this.pendingNavigationView(page);
+      const until = Math.min(performance.now() + 2_000, context.deadline - 500);
+      while (performance.now() < until && await this.pageLoading(context, page)) await this.waitForCondition(context, context.deadline, 50);
+      const root = this.directory.binding(this.directory.stamp(page.pageId), 1);
+      // An infinite animation never finishes; a hidden page finishes none, so the wait has its own bound.
+      await context.read(() => this.send(root, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, silent: true,
+        expression: "Promise.race([new Promise(done=>setTimeout(done,500)),new Promise(done=>setTimeout(done,16)).then(()=>Promise.allSettled(document.getAnimations().filter(a=>a.playState==='running'&&Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished)))]).then(()=>true)" })).catch((error: unknown) => { if (context.cancellation) throw error; });
+      if (!this.pendingNavigations.has(page.pageId) && this.directory.stamp(page.pageId).documentGeneration === page.documentGeneration) break;
+    }
     const observation = await this.screenshot(context, page, ACTION_SCREENSHOT_BYTES, view);
     const opened = this.actionPages.get(context);
     if (!opened || observation.state !== "available" && observation.state !== "incomplete") return observation;
@@ -2757,15 +2761,19 @@ export class PageExecutor implements EngineExecutor {
       // A repeat lands only in the document that took the first click.
       if (this.directory.stamp(page.pageId).documentGeneration !== page.documentGeneration) throw new EngineError("target_moved");
     });
-    if (action.kind === "click_at" && !action.waitFor) await this.noteNavigation(context, page.pageId, starts);
+    if (action.kind === "click_at" && !action.waitFor) await this.noteNavigation(context, point.binding, starts);
     if (action.waitFor) return this.waitFor(context, page, action.waitFor);
     return { state: "not_requested" };
   }
-  /** A click on this page started loading a document since `starts`: say so in its step receipt. Chrome reports the
-   * request just after the click is acknowledged, so a click that has started none yet waits briefly for one. */
-  private async noteNavigation(context: CommandContext, pageId: string, starts: number): Promise<void> {
-    const deadline = performance.now() + NAVIGATION_GRACE_MS;
-    while (this.navigationStarts === starts && performance.now() < deadline) {
+  /** A click on this page started loading a document since `starts`: say so in its step receipt. The page asks for one from
+   * the click's handler, or from a task or frame that set off, so a click has started none once the page drew a frame
+   * after it. A page too busy to draw, or hidden, gets NAVIGATION_GRACE_MS. */
+  private async noteNavigation(context: CommandContext, binding: NodeBinding, starts: number): Promise<void> {
+    const deadline = performance.now() + NAVIGATION_GRACE_MS, { pageId } = binding;
+    let drawn = false;
+    if (this.navigationStarts === starts) void (async () => this.send(binding, "Runtime.evaluate", { expression: "new Promise(done=>requestAnimationFrame(()=>setTimeout(done)))", awaitPromise: true, silent: true }))()
+      .then(() => { drawn = true; this.wakeConditions(); }, () => undefined);
+    while (this.navigationStarts === starts && !drawn && performance.now() < deadline) {
       try { await this.waitForCondition(context, deadline, NAVIGATION_GRACE_MS); }
       catch (error) { if (error instanceof EngineError && error.code === "timed_out") break; throw error; }
     }
