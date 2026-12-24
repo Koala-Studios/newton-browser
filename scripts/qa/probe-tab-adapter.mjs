@@ -17,7 +17,7 @@ const temp = temporaryRoot('claim-release');
 const packed = path.join(temp.root, 'packed'); await fs.mkdir(packed);
 const version = JSON.parse(await fs.readFile(new URL('../../apps/mcp-server/package.json', import.meta.url), 'utf8')).version;
 await promisify(execFile)('tar', ['-xf', path.resolve(`artifacts/newton-browser-${version}.tgz`), '-C', packed]);
-const { unregisterNativeLocal } = await import(pathToFileURL(path.join(packed, 'package/dist/native-install.js')).href);
+const { unregisterNativeLocal } = await import('../../apps/mcp-server/src/native-install.ts');
 const candidate = pathToFileURL(path.join(packed, 'package/dist/embedding.js')).href;
 const { connectNative } = await import(candidate);
 const cli = path.join(packed, 'package/dist/index.js');

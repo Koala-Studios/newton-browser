@@ -52,7 +52,7 @@ if (process.argv[2] === 'client') {
   const temp = temporaryRoot('many-frames-stop');
   const packed = path.join(temp.root, 'packed'); await fs.mkdir(packed);
   await promisify(execFile)('tar', ['-xf', path.join(ROOT, `artifacts/newton-browser-${version}.tgz`), '-C', packed]);
-  const { unregisterNativeLocal } = await import(pathToFileURL(path.join(packed, 'package/dist/native-install.js')).href);
+  const { unregisterNativeLocal } = await import(pathToFileURL(path.join(ROOT, 'apps/mcp-server/src/native-install.ts')).href);
   const candidate = pathToFileURL(path.join(packed, 'package/dist/embedding.js')).href;
   const cli = path.join(packed, 'package/dist/index.js');
   const isolatedHome = path.join(temp.root, 'home');
