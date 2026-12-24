@@ -2317,7 +2317,7 @@ export class PageExecutor implements EngineExecutor {
         }
       }
     };
-    if(this.connection.ownsBrowser||object(rawOptions).fullPage!==true)return capture(false);
+    if(this.connection.ownsBrowser||object(rawOptions).fullPage!==true&&object(rawOptions).clip===undefined)return capture(false);
     return this.withPaintedSurface(context,page,capture);
   }
   /** A hidden borrowed tab paints only while observed: run read under a tiny screencast so its captures show the live page. */
@@ -2356,20 +2356,18 @@ export class PageExecutor implements EngineExecutor {
     const viewport = { width: spatial.width, height: spatial.height };
     const rawClip = object(options.clip);
     let defaultClip={ x: spatial.pageX, y: spatial.pageY, width: viewport.width, height: viewport.height };
-    let beyondViewport=options.fullPage===true;
     if(options.fullPage===true&&options.clip===undefined){
       const metrics=await context.read(()=>this.send(root,'Page.getLayoutMetrics',{}));
       const content=object(metrics.cssContentSize??metrics.contentSize);
       if(!finiteNumber(content.x)||!finiteNumber(content.y)||!finiteNumber(content.width)||!finiteNumber(content.height)||content.width<=0||content.height<=0)throw new EngineError('evidence_unavailable');
       defaultClip={x:content.x,y:content.y,width:content.width,height:content.height};
-      // Capturing beyond the viewport resizes the page, and app shells relayout for it
-      // (toolbars drop buttons), so click_at points from it miss. A page that already
-      // fits needs no resize.
-      if(content.x>=spatial.pageX&&content.y>=spatial.pageY&&content.x+content.width<=spatial.pageX+viewport.width&&content.y+content.height<=spatial.pageY+viewport.height)beyondViewport=false;
     }
     const clip = finiteNumber(rawClip.x) && finiteNumber(rawClip.y) && finiteNumber(rawClip.width) && finiteNumber(rawClip.height)
       ? { x: Number(rawClip.x), y: Number(rawClip.y), width: Number(rawClip.width), height: Number(rawClip.height) }
       : defaultClip;
+    // What is not on screen comes out blank unless the capture reaches beyond the viewport. That resizes the page, and app
+    // shells relayout for it (toolbars drop buttons), so click_at points from it miss: only where it is needed.
+    const beyondViewport=clip.x<spatial.pageX||clip.y<spatial.pageY||clip.x+clip.width>spatial.pageX+viewport.width||clip.y+clip.height>spatial.pageY+viewport.height;
     if(clip.width*clip.height*spatial.deviceScaleFactor**2>MAX_RASTER_PIXELS)throw new EngineError('output_budget');
     const scale = typeof options.scale === "number" && options.scale >= 0.1 && options.scale < 1 ? options.scale : 1;
     const collectRegions=async()=>{

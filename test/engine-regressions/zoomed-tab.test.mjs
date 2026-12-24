@@ -85,6 +85,8 @@ for (const zoom of [0.8, 1.25]) test(`a page zoomed to ${zoom * 100}% is picture
   const clip = (await call("browser.screenshot", { sessionId, fullPage: true, clip: { x: 0, y: 1990, width: 200, height: 120 }, scale: 0.5 })).png;
   near(clip.width, 100, "clip width"); near(clip.height, 60, "clip height");
   assert.deepEqual(clip.at(25, 30), [255, 255, 0]); assert.deepEqual(clip.at(75, 30), [0, 255, 0]);
+  const below = (await call("browser.screenshot", { sessionId, clip: { x: 0, y: 1990, width: 200, height: 120 } })).png;
+  assert.deepEqual(below.at(50, 60), [255, 255, 0], "a clip below the fold shows what is there without fullPage");
   const whole = (await call("browser.screenshot", { sessionId, fullPage: true })).png;
   near(whole.width, viewport.width, "full page width"); assert.ok(whole.height >= 3000 && whole.height <= 3020, `full page height ${whole.height}`);
   assert.deepEqual(whole.at(50, 2050), [255, 255, 0]);
