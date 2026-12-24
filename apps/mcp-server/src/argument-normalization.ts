@@ -3,9 +3,9 @@
 // exactly one meaning; the strict parser still checks the result, so conflicting or ambiguous
 // input is refused as before. Every rewrite is reported back so the agent learns the exact form.
 import { ENGINE_WAIT_STATES, receiptBytes } from "@newton-browser/core";
+import { camelFields, chord, CSS_TEXT, fullAddress, isObject, plainName, playwrightTarget, readFields, READS, translated } from "./guessed-shapes.ts";
 
 type Value = Record<string, unknown>;
-const isObject = (value: unknown): value is Value => !!value && typeof value === "object" && !Array.isArray(value);
 const ACTION_KINDS = new Set(["fill", "type", "clear", "edit", "click", "check", "uncheck", "hover", "drag", "click_at", "move", "select", "press", "scroll", "navigate", "back", "forward",
   "reload", "wait_for", "dialog_accept", "dialog_dismiss", "resize", "set_files", "sequence"]);
 const WAIT_STATES = new Set<string>(ENGINE_WAIT_STATES);
@@ -17,14 +17,17 @@ const WAITING_KINDS = new Set(["click", "hover", "drag", "click_at", "move"]);
 const MAX_STEPS = 32;
 const MIN_OUTPUT_BYTES = 2048;
 const MAX_TIMEOUT_MS = 120_000;
+const MAX_READ_BYTES = 65_536;
+/** What a command needs beside its pauses, and the longest pause that leaves its answer time to come. */
+const COMMAND_ROOM_MS = 10_000, LONGEST_PAUSE_MS = 115_000;
 const DRAG_KINDS = new Set(["drag_and_drop", "dragAndDrop", "drag_drop", "drag_to"]);
 const MAX_NOTES = 8;
 /** Other tools' names for the same action. */
 const KIND_ALIASES: Readonly<Record<string, string>> = {
-  goto: "navigate", go_to: "navigate", open: "navigate", open_url: "navigate", visit: "navigate", go_back: "back", go_forward: "forward", refresh: "reload",
+  goto: "navigate", go_to: "navigate", open: "navigate", open_url: "navigate", visit: "navigate", go_back: "back", go_forward: "forward", navigate_back: "back", navigate_forward: "forward", refresh: "reload",
   tap: "click", left_click: "click", input: "fill", set_value: "fill", type_text: "type", insert_text: "type", select_option: "select", choose: "select",
-  key: "press", press_key: "press", keypress: "press", key_press: "press", upload: "set_files", upload_file: "set_files", upload_files: "set_files", set_input_files: "set_files",
-  wait: "wait_for", waitfor: "wait_for", wait_until: "wait_for", scroll_by: "scroll", set_viewport: "resize", accept_dialog: "dialog_accept", dismiss_dialog: "dialog_dismiss",
+  key: "press", press_key: "press", keypress: "press", key_press: "press", upload: "set_files", upload_file: "set_files", upload_files: "set_files", set_input_files: "set_files", file_upload: "set_files",
+  wait: "wait_for", waitfor: "wait_for", wait_until: "wait_for", wait_for_timeout: "wait_for", wait_for_url: "wait_for", wait_for_selector: "wait_for", wait_for_text: "wait_for", scroll_by: "scroll", mouse_wheel: "scroll", mouse_move: "move", set_viewport: "resize", resize_window: "resize", accept_dialog: "dialog_accept", dismiss_dialog: "dialog_dismiss",
   batch: "sequence", steps: "sequence", actions: "sequence", tick: "check", untick: "uncheck", sleep: "wait_for", pause: "wait_for",
   scroll_into_view: "scroll", scroll_into_view_if_needed: "scroll", scroll_to: "scroll", scroll_to_element: "scroll",
 };
@@ -58,9 +61,13 @@ export function normalizeToolArguments(tool: unknown, raw: unknown): NormalizedA
     normalizeAct(act, note);
     return { args: act, normalized: notes, tool: "browser.act" };
   }
+  camelFields(args, "", note);
   if (tool === "browser.act") normalizeAct(args, note);
   else {
+    readFields(String(tool), args, note);
     for (const key of ["timeoutMs", "maxBytes", "limit"]) numeric(args, key, key, note);
+    if (tool === "browser.observe" || tool === "browser.document.read" || tool === "browser.document.continue") atMost(args, "maxBytes", MAX_READ_BYTES, "maxBytes", note);
+    if (tool === "browser.session.start") for (const [holder, path] of [[args, "url"], [args.target, "target.url"]] as const) if (isObject(holder)) address(holder, path, note);
     // A read scope names its container like an action target.
     if (args.scope !== undefined && (tool === "browser.observe" || tool === "browser.document.read")) args.scope = normalizeTarget(args.scope, "scope", note);
   }
@@ -68,6 +75,12 @@ export function normalizeToolArguments(tool: unknown, raw: unknown): NormalizedA
 }
 
 function normalizeAct(args: Value, note: (text: string) => void): void {
+  // The list of steps, or an action's own fields, written beside the session.
+  if (args.command === undefined && args.action === undefined) {
+    const list = ["steps", "actions"].find(key => Array.isArray(args[key]));
+    if (list) { args.action = args[list]; delete args[list]; note(`${list} → command.action`); }
+  }
+  if (args.command === undefined) ownFields(args, ["sessionId", ...COMMAND_FIELDS], "action", note);
   // `{ sessionId, commandId, action }`: the command written without its wrapper.
   if (args.command === undefined && args.action !== undefined) {
     const command: Value = {};
@@ -76,16 +89,15 @@ function normalizeAct(args: Value, note: (text: string) => void): void {
     note("command fields → command");
   }
   if (!isObject(args.command)) return;
+  camelFields(args.command, "command.", note);
   // A sequence's steps written on the command itself.
-  if (args.command.action === undefined && Array.isArray(args.command.steps)) { args.command.action = { kind: "sequence", steps: args.command.steps }; delete args.command.steps; note("command.steps → a sequence"); }
+  for (const key of ["steps", "actions"]) if (args.command.action === undefined && Array.isArray(args.command[key])) { args.command.action = { kind: "sequence", steps: args.command[key] }; delete args.command[key]; note(`command.${key} → a sequence`); }
+  ownFields(args.command, COMMAND_FIELDS, "command.action", note);
   // The action, or its whole object, sent as JSON text.
   if (typeof args.command.action === "string" && /^\s*[[{]/u.test(args.command.action)) {
     try { const parsed: unknown = JSON.parse(args.command.action); if (parsed && typeof parsed === "object") { args.command.action = parsed; note("action JSON text → an object"); } } catch { /* the strict check refuses it */ }
   }
   if (Array.isArray(args.command.action)) { args.command.action = { kind: "sequence", steps: args.command.action }; note("action list → sequence"); }
-  else if (typeof args.command.action === "string" && ["back", "forward", "reload"].includes(knownKind(args.command.action) ?? "")) {
-    args.command.action = { kind: args.command.action }; note("action string → { kind }");
-  }
   const command = args.command;
   // Command options written beside `command` instead of inside it.
   for (const key of COMMAND_FIELDS) {
@@ -95,7 +107,7 @@ function normalizeAct(args: Value, note: (text: string) => void): void {
   }
   for (const key of ["commandId", "timeoutMs", "maxBytes"]) numeric(command, key, `command.${key}`, note);
   // What comes back, by another tool's name for it.
-  const back = typeof command.observe === "string" ? { interactive: "local", controls: "local", image: "screenshot", picture: "screenshot", off: "none" }[command.observe] : command.observe === false ? "none" : undefined;
+  const back = typeof command.observe === "string" ? { interactive: "local", controls: "local", image: "screenshot", picture: "screenshot", off: "none" }[command.observe] : command.observe === false ? "none" : command.observe === true ? "local" : undefined;
   if (back) { note(`command.observe ${JSON.stringify(command.observe)} → "${back}"`); command.observe = back; }
   if (!isObject(command.action)) return;
   // A wait written on the command means the same as one on its action.
@@ -103,11 +115,15 @@ function normalizeAct(args: Value, note: (text: string) => void): void {
     command.action.waitFor = command.waitFor; delete command.waitFor;
     note("command.waitFor → action.waitFor");
   }
-  normalizeAction(command.action, "action", note);
-  if (command.action.kind === "sequence" && Array.isArray(command.action.steps)) {
-    command.action.steps.forEach((step, index) => { if (isObject(step)) normalizeAction(step, `action.steps[${index}]`, note); });
+  const own = translated(command.action, "action", note);
+  command.action = own.length === 1 ? own[0]! : { kind: "sequence", steps: own };
+  normalizeAction(command.action as Value, "action", note);
+  if (isObject(command.action) && command.action.kind === "sequence" && Array.isArray(command.action.steps)) {
+    command.action.steps = command.action.steps.flatMap((step, index) => isObject(step) ? translated(step, `action.steps[${index}]`, note) : [step]);
+    lastRead(command, command.action, note);
+    (command.action.steps as unknown[]).forEach((step, index) => { if (isObject(step)) normalizeAction(step, `action.steps[${index}]`, note); });
     const steps: unknown[] = [];
-    for (const [index, step] of command.action.steps.entries()) steps.push(...splitWait(step, `action.steps[${index}]`, note));
+    for (const [index, step] of (command.action.steps as unknown[]).entries()) steps.push(...splitWait(step, `action.steps[${index}]`, note));
     if (steps.length <= MAX_STEPS) command.action.steps = steps;
   } else {
     const steps = splitWait(command.action, "action", note);
@@ -115,11 +131,43 @@ function normalizeAct(args: Value, note: (text: string) => void): void {
   }
   // A receipt has room for every step it reports; asking for less only asked for a short answer.
   const action = command.action as Value;
-  const steps = action.kind === "sequence" && Array.isArray(action.steps) ? action.steps.length : 1;
+  const all = action.kind === "sequence" && Array.isArray(action.steps) ? action.steps as unknown[] : [action], steps = all.length;
+  pauseRoom(command, all, note);
   const least = receiptBytes(steps);
   if (steps <= MAX_STEPS && typeof command.maxBytes === "number" && command.maxBytes >= MIN_OUTPUT_BYTES && command.maxBytes < least) {
     note(`command.maxBytes ${command.maxBytes} → ${least}`); command.maxBytes = least;
   }
+}
+
+/** `{ commandId, action: "click", ref }` or `{ commandId, kind: "click", ref }`: the action's fields written on what holds it. */
+function ownFields(holder: Value, keep: readonly string[], path: string, note: (text: string) => void): void {
+  const { action } = holder, kind = typeof action === "string" ? action : action === undefined && typeof holder.kind === "string" ? holder.kind : undefined;
+  if (kind === undefined || !/^[\w. -]{1,60}$/u.test(kind)) return;
+  const own: Value = { kind };
+  for (const key of Object.keys(holder)) if (key !== "kind" && !keep.includes(key)) { own[key] = holder[key]; delete holder[key]; }
+  delete holder.kind; holder.action = own;
+  note(`${path} "${kind}" and the fields beside it → { kind, … }`);
+}
+
+/** Other tools end a batch with a screenshot or a page read: that is what the command returns. */
+function lastRead(command: Value, action: Value, note: (text: string) => void): void {
+  const steps = action.steps as unknown[], last = steps.at(-1);
+  if (steps.length < 2 || !isObject(last) || typeof last.kind !== "string" || Object.keys(last).length !== 1) return;
+  const read = READS[plainName(last.kind)], back = read === "browser.screenshot" ? "screenshot" : read === "browser.observe" ? "local" : undefined;
+  if (!back || command.observe !== undefined && command.observe !== back) return;
+  action.steps = steps.slice(0, -1); command.observe = back;
+  note(`the last step "${last.kind}" → command.observe "${back}"`);
+}
+
+/** Pauses that use all of the command's time would end it as timed out, whatever the page did. */
+function pauseRoom(command: Value, steps: readonly unknown[], note: (text: string) => void): void {
+  const pauses = steps.filter(isObject).map(step => step.kind === "wait_for" ? step : isObject(step.waitFor) ? step.waitFor : {}).filter(wait => typeof wait.ms === "number");
+  const only = steps.length === 1 && pauses.length === 1 ? pauses[0]! : undefined;
+  if (only && (only.ms as number) > LONGEST_PAUSE_MS && (only.ms as number) <= MAX_TIMEOUT_MS) { note(`a pause of ${String(only.ms)} ms → ${LONGEST_PAUSE_MS}, the longest that leaves time to answer`); only.ms = LONGEST_PAUSE_MS; }
+  const total = pauses.reduce((sum, wait) => sum + (wait.ms as number), 0);
+  if (typeof command.timeoutMs !== "number" || total < command.timeoutMs || total >= MAX_TIMEOUT_MS) return;
+  const room = Math.min(total + COMMAND_ROOM_MS, MAX_TIMEOUT_MS);
+  note(`command.timeoutMs ${command.timeoutMs} → ${room}: its pauses alone take ${total}`); command.timeoutMs = room;
 }
 
 /** `waitFor` on an action that has none of its own (navigate, fill, …) means: do it, then wait. */
@@ -138,9 +186,8 @@ function splitWait(step: unknown, path: string, note: (text: string) => void): u
   return [action, { kind: "wait_for", ...waitFor }];
 }
 
-const plainName = (name: string): string => name.replace(/([a-z])([A-Z])/gu, "$1_$2").replace(/[\s-]+/gu, "_").toLowerCase();
 /** The contract's kind for an action name written another way. */
-function knownKind(given: string): string | undefined {
+export function knownKind(given: string): string | undefined {
   const name = plainName(given);
   return Object.hasOwn(CLICK_ALIASES, name) ? "click" : Object.hasOwn(KIND_ALIASES, name) ? KIND_ALIASES[name] : SETTLE_KINDS.has(name) ? "wait_for" : ACTION_KINDS.has(name) ? name : undefined;
 }
@@ -149,12 +196,6 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
   if (action.kind === undefined && typeof action.type === "string" && (ACTION_KINDS.has(action.type) || knownKind(action.type))) {
     action.kind = action.type; delete action.type;
     note(`${path}.type → ${path}.kind`);
-  }
-  // `{ click: { target } }`: the kind written as the only key.
-  const keys = Object.keys(action);
-  if (keys.length === 1 && isObject(action[keys[0]!]) && ACTION_KINDS.has(keys[0]!)) {
-    const kind = keys[0]!, fields = action[kind] as Value;
-    if (fields.kind === undefined) { delete action[kind]; Object.assign(action, fields, { kind }); note(`${path}.${kind} → ${path}.kind`); }
   }
   if (typeof action.kind === "string" && !ACTION_KINDS.has(action.kind)) {
     const given = action.kind, click = CLICK_ALIASES[plainName(given)], kind = knownKind(given);
@@ -169,6 +210,7 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
   pointClick(action, path, note);
   if (typeof action.kind === "string" && TARGET_KINDS.has(action.kind) && action.target === undefined && action.at === undefined) flatTarget(action, path, note);
   if (action.kind === "navigate" && action.url === undefined && typeof action.value === "string") { action.url = action.value; delete action.value; note(`${path}.value → ${path}.url`); }
+  if (action.kind === "navigate") address(action, `${path}.url`, note);
   if (action.kind === "scroll") normalizeScroll(action, path, note);
   if (action.kind === "set_files") {
     for (const key of ["path", "file", "paths", "filePath"]) if (action.files === undefined && action[key] !== undefined) { action.files = action[key]; delete action[key]; note(`${path}.${key} → ${path}.files`); }
@@ -198,9 +240,10 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
     // A single key named as text by an action called "key" is that key, not typed text.
     if (action.keys === undefined && action.key === undefined && typeof action.text === "string" && /^(?:Enter|Return|Tab|Escape|Esc|Backspace|Delete|Arrow(?:Up|Down|Left|Right)|Page(?:Up|Down)|Home|End)$/u.test(action.text)) { action.keys = [action.text]; delete action.text; note(`${path}.text → ${path}.keys`); }
     if (action.keys === undefined && action.key !== undefined) { action.keys = action.key; delete action.key; note(`${path}.key → ${path}.keys`); }
-    if (typeof action.keys === "string") {
-      const parts = action.keys.length > 1 && action.keys.includes("+") ? action.keys.split("+") : [action.keys];
-      if (parts.every(part => part.length > 0)) { action.keys = parts; note(`${path}.keys "${parts.join("+")}" → [${parts.map(part => JSON.stringify(part)).join(", ")}]`); }
+    const given = typeof action.keys === "string" ? [action.keys] : action.keys;
+    if (Array.isArray(given) && given.every(key => typeof key === "string" && key.length > 0)) {
+      const parts = chord(given as string[]);
+      if (typeof action.keys === "string" || JSON.stringify(parts) !== JSON.stringify(given)) { action.keys = parts; note(`${path}.keys "${parts.join("+")}" → [${parts.map(part => JSON.stringify(part)).join(", ")}]`); }
     }
   }
   // fill and type take `value`; `text` there can only mean the same thing (press keeps its own `text`).
@@ -227,6 +270,8 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
     // The condition is written on the wait itself. A nested waitFor, or a flat ref/selector/role, is lifted
     // and cleaned like any waitFor; a field given in both places is left for the strict check to refuse.
     if (isObject(action.condition) && action.waitFor === undefined) { action.waitFor = action.condition; delete action.condition; note(`${path}.condition → ${path}`); }
+    if (Object.keys(action).length === 1) { action.state = "settled"; note(`${path} with nothing to wait for → state "settled"`); }
+    waitWords(action, path, note);
     settle(action, path, note);
     pause(action, path, note);
     const nested = isObject(action.waitFor) ? action.waitFor : {};
@@ -255,15 +300,34 @@ function normalizeAction(action: Value, path: string, note: (text: string) => vo
 /** A wait for the page to load, go idle or stop changing, and for nothing on it. */
 function settle(wait: Value, path: string, note: (text: string) => void): void {
   const given = typeof wait.state === "string" ? wait.state.toLowerCase() : undefined;
+  if (given === "settled" && wait.keepWaiting !== undefined) { delete wait.keepWaiting; note(`${path}.keepWaiting dropped: a wait for "settled" ends when the page settles`); }
   if (given === undefined || !SETTLE_STATES.has(given)) return;
   if (["url", "title", "text", "target", "value", "ref", "selector", "role", "name", "waitFor"].some(key => wait[key] !== undefined)) return;
   note(`${path}.state "${wait.state as string}" → "settled"`); wait.state = "settled"; delete wait.keepWaiting;
 }
 
-/** A wait given only as a length of time. */
+/** Text that should go, and a selector that is a text, by other tools' names. */
+function waitWords(wait: Value, path: string, note: (text: string) => void): void {
+  if (typeof wait.textGone === "string" && wait.text === undefined && wait.state === undefined) { wait.text = wait.textGone; wait.state = "hidden"; delete wait.textGone; note(`${path}.textGone → ${path}.text with state "hidden"`); }
+  const text = typeof wait.selector === "string" && wait.text === undefined && wait.target === undefined ? /^text=(["']?)([^"']+)\1$/u.exec(wait.selector) : null;
+  if (text) { wait.text = text[2]; delete wait.selector; note(`${path}.selector "text=" → ${path}.text`); }
+}
+
+/** A wait given only as a length of time. Other tools give `duration` and `time` in seconds; a number too large for that is
+ * milliseconds, and one that could be either is left to be refused. */
 function pause(wait: Value, path: string, note: (text: string) => void): void {
-  for (const [key, unit] of [["milliseconds", 1], ["duration", 1], ["time", 1], ["seconds", 1000]] as const) {
-    if (wait.ms === undefined && typeof wait[key] === "number") { wait.ms = Math.round(wait[key] as number * unit); delete wait[key]; note(`${path}.${key} → ${path}.ms`); }
+  const condition = ["text", "url", "title", "target", "state", "ref", "selector", "role"].some(key => wait[key] !== undefined), to = condition ? "timeoutMs" : "ms";
+  for (const key of ["milliseconds", "duration", "time", "seconds"] as const) {
+    const given = wait[key];
+    if (wait[to] !== undefined || typeof given !== "number" || !(given > 0)) continue;
+    const unit = key === "milliseconds" ? 1 : key === "seconds" || given <= 60 ? 1000 : given >= 250 ? 1 : undefined;
+    if (unit === undefined) continue;
+    wait[to] = Math.round(given * unit); delete wait[key]; note(`${path}.${key} ${given} → ${path}.${to} ${wait[to] as number}`);
+  }
+  // A pause has no condition to go on waiting for, and needs no limit of its own.
+  if (typeof wait.ms === "number" && !condition) {
+    if (wait.keepWaiting !== undefined) { delete wait.keepWaiting; note(`${path}.keepWaiting dropped: ms alone always waits that long`); }
+    if (typeof wait.timeoutMs === "number" && wait.timeoutMs >= wait.ms) { delete wait.timeoutMs; note(`${path}.timeoutMs dropped: ms alone is the whole wait`); }
   }
   const only = Object.keys(wait).filter(key => key !== "kind");
   if (only.length === 1 && ["timeoutMs", "timeout"].includes(only[0]!)) { wait.ms = wait[only[0]!]; delete wait[only[0]!]; note(`${path}.${only[0]} with no condition → ${path}.ms`); }
@@ -284,7 +348,7 @@ function pointClick(action: Value, path: string, note: (text: string) => void): 
 }
 
 function normalizeWaitFor(waitFor: Value, path: string, note: (text: string) => void): void {
-  settle(waitFor, path, note); pause(waitFor, path, note);
+  camelFields(waitFor, `${path}.`, note); waitWords(waitFor, path, note); settle(waitFor, path, note); pause(waitFor, path, note);
   if (waitFor.timeoutMs === undefined && typeof waitFor.timeout === "number") { waitFor.timeoutMs = waitFor.timeout; delete waitFor.timeout; note(`${path}.timeout → ${path}.timeoutMs`); }
   // `kind` used for the state (`{ kind: "visible", target }`), or for a target written flat (`{ kind: "ref", ref }`).
   if (typeof waitFor.kind === "string") {
@@ -321,7 +385,7 @@ function normalizeWaitFor(waitFor: Value, path: string, note: (text: string) => 
 
 /** The element written on the action itself: `{ kind: "click", ref }`, `{ selector }`, `{ role, name }` or `{ element }`. */
 function flatTarget(action: Value, path: string, note: (text: string) => void): void {
-  const named = [action.element !== undefined ? "element" : "", action.ref !== undefined ? "ref" : "", action.selector !== undefined ? "selector" : "", action.role !== undefined && action.name !== undefined ? "role" : ""].filter(Boolean);
+  const named = [isObject(action.element) || typeof action.element === "string" && REF.test(action.element) ? "element" : "", action.ref !== undefined ? "ref" : "", action.selector !== undefined ? "selector" : "", action.role !== undefined && action.name !== undefined ? "role" : ""].filter(Boolean);
   if (named.length !== 1) return;
   const way = named[0]!, used = way === "role" ? ["role", "name", "exact"] : way === "ref" ? ["ref", "snapshotId"] : [way];
   const target = way === "element" ? action.element : { kind: way === "role" ? "semantic" : way, ...Object.fromEntries(used.filter(key => action[key] !== undefined).map(key => [key, action[key]])) };
@@ -350,15 +414,19 @@ function normalizeScroll(action: Value, path: string, note: (text: string) => vo
 function normalizeTarget(target: unknown, path: string, note: (text: string) => void): unknown {
   if (typeof target === "string" && REF.test(target)) { note(`${path} "${target}" → { kind: "ref" }`); return { kind: "ref", ref: target }; }
   if (typeof target === "string") {
-    const bracketed = /^\[(e\d{1,9})\]$/u.exec(target);
+    const bracketed = /^(?:\[(?:ref=)?|ref=|@)(e\d{1,9})\]?$/u.exec(target);
     if (bracketed) { note(`${path} "${target}" → { kind: "ref" }`); return { kind: "ref", ref: bracketed[1] }; }
-    if (/^[#.[]/u.test(target)) { note(`${path} "${target.slice(0, 40)}" → { kind: "selector" }`); return { kind: "selector", selector: target }; }
+    const written = playwrightTarget(target);
+    if (written) { note(`${path} "${target.slice(0, 40)}" → ${JSON.stringify(written).slice(0, 160)}`); return written; }
+    if (CSS_TEXT.test(target)) { note(`${path} "${target.slice(0, 40)}" → { kind: "selector" }`); return { kind: "selector", selector: target }; }
     return target;
   }
   if (!isObject(target)) return target;
   if (target.kind === "ref" && typeof target.ref === "string" && /^\[e\d{1,9}\]$/u.test(target.ref)) { note(`${path}.ref "${target.ref}" → "${target.ref.slice(1, -1)}"`); return { ...target, ref: target.ref.slice(1, -1) }; }
   if (target.kind === "role" || target.kind === "css") { const kind = target.kind === "css" ? "selector" : "semantic"; note(`${path}.kind "${target.kind}" → "${kind}"`); target.kind = kind; }
   if (target.css !== undefined && target.selector === undefined && (target.kind === undefined || target.kind === "selector")) { target.selector = target.css; delete target.css; note(`${path}.css → ${path}.selector`); }
+  const written = (target.kind === undefined || target.kind === "selector") && typeof target.selector === "string" && target.ref === undefined && target.role === undefined ? playwrightTarget(target.selector) : undefined;
+  if (written) { note(`${path}.selector "${String(target.selector).slice(0, 40)}" → ${JSON.stringify(written).slice(0, 160)}`); return written; }
   // Named by the text it shows, with or without its role.
   if ((target.kind === undefined || target.kind === "text" || target.kind === "semantic") && typeof target.text === "string" && target.name === undefined && target.ref === undefined && target.selector === undefined) {
     const role = typeof target.role === "string" ? target.role : "control";
@@ -375,6 +443,16 @@ function normalizeTarget(target: unknown, path: string, note: (text: string) => 
   if (ways.length !== 1) return target;
   note(`${path}.kind = "${ways[0]}"`);
   return { kind: ways[0], ...target };
+}
+
+/** An address without its scheme, as a person types it. */
+function address(holder: Value, path: string, note: (text: string) => void): void {
+  const full = typeof holder.url === "string" ? fullAddress(holder.url) : undefined;
+  if (full) { note(`${path} without a scheme → ${full.slice(0, 7 + Number(full.startsWith("https")))}…`); holder.url = full; }
+}
+
+function atMost(value: Value, key: string, most: number, path: string, note: (text: string) => void): void {
+  if (typeof value[key] === "number" && (value[key] as number) > most) { note(`${path} ${value[key]} → ${most}, the most`); value[key] = most; }
 }
 
 function numeric(value: Value, key: string, path: string, note: (text: string) => void): void {

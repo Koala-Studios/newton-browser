@@ -35,11 +35,11 @@ export function platformKey<T extends object>(event: T, platform: NodeJS.Platfor
 function describeChord(keys: readonly string[]) {
   const normalized = keys.map(normalizeKey);
   if (!normalized.length || normalized.length > 8 || new Set(normalized).size !== normalized.length
-    || normalized.slice(0, -1).some(key => !modifiers[key])) throw new EngineError('invalid_arguments');
+    || normalized.slice(0, -1).some(key => !modifiers[key])) throw new EngineError('invalid_arguments', undefined, 'keys is one chord: modifiers first, then one key, such as ["Control","a"]. Press keys one after another in steps of a sequence.');
   let mask = 0;
   const descriptions = normalized.map(key => {
     mask |= modifiers[key] ?? 0;
-    try { return keyDescriptor(key, mask); } catch { throw new EngineError('invalid_arguments'); }
+    try { return keyDescriptor(key, mask); } catch { throw new EngineError('invalid_arguments', undefined, `${JSON.stringify(key.slice(0, 40))} is not a key. A key is one character or a name such as Enter, Tab, Escape, ArrowDown, PageDown or F5; a chord lists its keys, ["Meta","a"]; words to type go in text.`); }
   });
   return { descriptions, mask };
 }
