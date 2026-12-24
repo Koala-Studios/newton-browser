@@ -450,7 +450,9 @@ function parseObserve(raw: unknown): Pick<EngineCommand, "observe" | "view"> {
   const given = typeof raw === "string" ? { kind: raw } : exactObject(raw, ["kind", "fullPage", "clip", "scale", "scope"]);
   const { kind, ...options } = given as Record<string, unknown>;
   if (!OBSERVE_KINDS.some(known => known === kind)) throw new EngineError("invalid_arguments");
-  exactObject(options, kind === "screenshot" ? ["fullPage", "clip", "scale"] : kind === "document" ? ["scope"] : []);
+  const allowed = kind === "screenshot" ? ["fullPage", "clip", "scale"] : kind === "document" ? ["scope"] : [];
+  const extra = Object.keys(options).find(key => !allowed.includes(key));
+  if (extra) throw new EngineError("invalid_arguments", undefined, `observe ${String(kind)} takes ${allowed.join(", ") || "no options"}, not ${extra}.`);
   const view = { ...parsePictureOptions(options), ...(options.scope === undefined ? {} : { scope: parseEngineTarget(options.scope) }) };
   return { observe: kind as EngineCommand["observe"], ...(Object.keys(view).length ? { view: Object.freeze(view) } : {}) };
 }

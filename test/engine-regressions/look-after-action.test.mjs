@@ -42,6 +42,7 @@ test("an action's answer brings the text or the picture its caller would have as
     for (const observe of ["text", { kind: "screenshot", scope: main }, { kind: "document", scale: 0.5 }, { kind: "screenshot", scale: 3 }, { kind: "none", fullPage: true }, { scale: 0.5 }]) {
       const refused = await act(ship, observe); commandId--;
       assert.equal(refused.errorCode, "invalid_arguments", JSON.stringify([observe, refused]));
+      assert.ok(refused.detail || refused.expected, `says why: ${JSON.stringify(observe)}`);
     }
   } finally { await engine.close(); server.close(); server.closeAllConnections(); temp.remove(); }
 });
