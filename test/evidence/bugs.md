@@ -3912,3 +3912,30 @@ tool's schema", and a sequence stopped halfway at `keys: ["Meta+a"]`. Two clicks
 of 120 s ended as timed out. Writing out the shapes of the tools the models are trained on showed worse: a `key` action
 typed its chord as text and a wait of two seconds lasted two milliseconds, both reported as completed.
 Regression: guessed-shapes, plain-commands. Replayed, 2,139 of those calls are read exactly as before and none is lost.
+
+## Uploads that went through were reported as failed — 2026-12-24
+
+In a day of real use 23 of 25 uploads through one library's "My device" button answered "did not return the facts", and 16
+more were `not_met`: the page took the files in its own handler, then emptied its field or put a fresh one in its place
+before the check read it. What the field held is now noted as the page is told of it, and the receipt says which happened.
+An emptied field stays `not_met`, since refusing files looks the same.
+Regression: worker-misses, resize-files.
+
+## A new version reached almost no session — 2026-12-24
+
+Of 2,211 calls in the day after 0.8.3, 1,545 ran 0.8.1: a client keeps its server for days, and only its restart loaded a
+new one. `install` now records what it registered and a running server takes it up as its client starts a session with
+nothing open. The switch is new in this version, so servers older than it still need their client restarted once.
+Regression: installed-version.
+
+## A clip below the fold was blank — 2026-12-24
+
+A `clip` outside the view came out as plain background unless `fullPage` was given too, and nothing said so.
+Regression: zoomed-tab.
+
+## Another extension's frame takes the tab — 2026-12-24, open
+
+Chrome lets no extension hold a tab that shows a frame of another one, and lets go of it as such a frame appears: a password
+manager's menu on a focused field ended seven sessions' connection in one job. Taking the frame out and the tab back needs
+the `scripting` permission on every site and loses the tab again at each focus, so it is not shipped (branch
+claude/x84-other-extensions). The refusal now names the cause and what to do.
