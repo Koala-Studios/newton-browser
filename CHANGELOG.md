@@ -7,6 +7,27 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- An action's answer brings the page's text (`observe: "document"`) and takes the options of the call it replaces:
+  `{ kind: "screenshot", scale, fullPage, clip }`, `{ kind: "document", scope }`. Of 1,576 real actions 217 were followed
+  by such a call. Test: look-after-action.
+- A new tab in the operator's own browser starts from `{ mode: "existing", url }`, without listing their tabs first, when
+  one browser is connected; with several, the refusal says to choose. Test: existing-new-tab-host.
+
+### Changed
+
+- The stdio server and the bridge answer shorter: no page stamps beyond the page's ID, nothing the picture already shows,
+  and only the steps of a completed command that have something to say. A command that failed, stopped or is uncertain
+  keeps every step. 1,567 real receipts are 52% shorter. An embedding host gets them whole, as before. Test:
+  compact-results.
+
+### Fixed
+
+- A picture of a tab that is zoomed in or out shows the page, at the size it says. At 80% it was 56% larger than the page
+  with a third of it blank, above 100% the right and bottom edges were missing, and in both a password's mask was drawn
+  beside the password. Test: zoomed-tab.
+
 ## [0.8.3] - 2026-12-23
 
 ### Fixed

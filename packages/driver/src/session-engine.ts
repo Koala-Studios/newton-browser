@@ -1,4 +1,4 @@
-import { type EngineControlQuery, type EngineStepFacts, ENGINE_LIMITS, EngineError, signInSiteName, boundedInteger, engineErrorCode, engineErrorDetail, parseEngineCommand, readObservationBudget, receiptObservationBudget, type EngineObservationBudget, type EngineCommand, type EngineCommandState,
+import { type EngineView, type EngineControlQuery, type EngineStepFacts, ENGINE_LIMITS, EngineError, signInSiteName, boundedInteger, engineErrorCode, engineErrorDetail, parseEngineCommand, readObservationBudget, receiptObservationBudget, type EngineObservationBudget, type EngineCommand, type EngineCommandState,
   type EngineInputAction, type EngineHostFill, type EngineSignInFieldResult, parseEngineTarget, boundedString, type EngineObservation, type EngineObservationRecord, type EnginePageStamp, type EnginePostcondition, type EngineReceipt, type EngineStepReceipt, type EngineTarget } from "@newton-browser/core";
 import { CommandContext, engineClock, type EngineClock } from "./command-context.ts";
 import { CommandStore, type CommandRecord } from "./command-store.ts";
@@ -26,7 +26,7 @@ export interface EngineExecutor {
   readRecords?(context:CommandContext,page:EnginePageStamp,budget:EngineObservationBudget,shape:EngineRecordShape,scope?:EngineTarget,query?:EngineControlQuery):Promise<EngineObservation>;
   readDocument?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, cursor?: string, scope?: EngineTarget): Promise<EngineObservation>;
   screenshot?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, options: unknown): Promise<EngineObservation>;
-  screenshotAfterAction?(context: CommandContext, page: EnginePageStamp): Promise<EngineObservation>;
+  screenshotAfterAction?(context: CommandContext, page: EnginePageStamp, view?: EngineView): Promise<EngineObservation>;
   /** The focused element, across frames and shadow roots, with its focus-visible state and focus indicator styles. */
   readFocus?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<EngineObservation>;
   /** Bounded layout facts of the scope or page: boxes past the viewport, text past its box, images not loaded, overlaps. */
@@ -79,7 +79,7 @@ export class SessionEngine {
   pictureHint(): string | undefined {
     if (!this.actedBlind || this.pictureHints) return undefined;
     this.pictureHints++;
-    return "To see what an action did, put observe: \"screenshot\" in its command: the picture comes with the receipt, without this call.";
+    return "To see what an action did, put observe: \"screenshot\" in its command: the picture comes with the receipt, without this call. {kind: \"screenshot\", scale, fullPage, clip} there takes this call's options.";
   }
   get nextCommandId(): number { return this.store.nextId; }
   get state(): string { return this.admission; }
@@ -285,18 +285,18 @@ export class SessionEngine {
       if (!context.cancellation && (item.command.observe === "screenshot" || (item.picture || pointLost) && this.executor.screenshotAfterAction) && failure !== "previous_failed") {
         try {
           if (!this.executor.screenshotAfterAction) throw new EngineError("unsupported_capability");
-          observation = await this.executor.screenshotAfterAction(context, this.executor.bindPage(item.page.pageId));
+          observation = await this.executor.screenshotAfterAction(context, this.executor.bindPage(item.page.pageId), item.command.view);
         } catch (error) { observation = { state: "unavailable", errorCode: engineErrorCode(error), ...(error instanceof EngineError && error.detail ? { detail: error.detail } : {}) }; }
       }
-      else if (!context.cancellation && item.command.observe === "local" && failure !== "previous_failed") {
+      else if (!context.cancellation && (item.command.observe === "local" || item.command.observe === "document") && failure !== "previous_failed") {
         try {
           const page = this.executor.bindPage(item.page.pageId);
           // Bound the final receipt envelope, not an unrelated fixed node allowance.
           // Longest terminal variants reserve room if the optional read times out.
           const budget = receiptObservationBudget(item.command.maxBytes,{sessionId:this.sessionId,commandId:item.command.commandId,state:"finished",reason:"timed_out",dispatch:"acknowledged",postcondition:{state:"unknown",kind:"navigation"},nextCommandId:Number.MAX_SAFE_INTEGER,page:item.page,steps,errorCode:"unsupported_capability",detail:failureDetail??LONGEST_LATE_DETAIL,stoppedAt:steps.length});
-          observation = this.executor.observeAfterAction ? await this.executor.observeAfterAction(context, page, budget) : await this.executor.observe(context, page, budget);
+          observation = item.command.observe === "document" ? await this.documentAfterAction(context, page, budget, item.command.view?.scope) : this.executor.observeAfterAction ? await this.executor.observeAfterAction(context, page, budget) : await this.executor.observe(context, page, budget);
         }
-        catch (error) { observation = { state: "unavailable", errorCode: engineErrorCode(error) }; }
+        catch (error) { observation = { state: "unavailable", errorCode: engineErrorCode(error), ...(item.command.observe === "document" && error instanceof EngineError && error.detail ? { detail: error.detail } : {}) }; }
       }
     })().catch(error => { failure = engineErrorCode(error); });
     const restarted = await this.reconcile(execution, context, () => { item.record.state = { commandId: item.record.id, state: "reconciling", dispatch: context.dispatch }; }, item.page);
@@ -317,6 +317,12 @@ export class SessionEngine {
     this.bytes -= item.bytes;
     this.active = undefined;
     this.pump();
+  }
+  /** The text an action asked for, of the page it led to, as browser.document.read gives it. */
+  private async documentAfterAction(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, scope?: EngineTarget): Promise<EngineObservation> {
+    if (!this.executor.readDocument) throw new EngineError("unsupported_capability");
+    const ready = this.executor.readyPage ? await this.executor.readyPage(context, page) : { page };
+    return "observation" in ready ? ready.observation : this.executor.readDocument(context, ready.page, budget, undefined, scope);
   }
   private async runRead(item: ReadItem): Promise<void> {
     let observation: EngineObservation = { state: "unavailable", errorCode: "read_failed" };

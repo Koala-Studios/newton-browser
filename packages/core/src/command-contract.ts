@@ -132,10 +132,14 @@ export type EngineInputAction = EngineFill | EngineType | EngineClear | EngineEd
 export type EngineAction = EngineInputAction | Readonly<{ kind: "sequence"; steps: readonly EngineInputAction[] }>;
 export type EngineCommand = Readonly<{
     commandId: number; pageId?: string; action: EngineAction; timeoutMs: number;
-  observe: "local" | "screenshot" | "none"; maxBytes: number;
+  observe: "local" | "screenshot" | "document" | "none"; maxBytes: number;
+  /** With observe screenshot or document: which picture, or which part's text. */
+  view?: EngineView;
   /** Runs only if the command before it succeeded, so commands can be sent before their predecessors' receipts are read. */
   afterPrevious?: true;
 }>;
+/** What `observe: { kind, ... }` asks for, as browser.screenshot and browser.document.read take it. */
+export type EngineView = Readonly<{ fullPage?: true; clip?: Readonly<{ x: number; y: number; width: number; height: number }>; scale?: number; scope?: EngineTarget }>;
 export type EnginePageStamp = Readonly<{ pageId: string; frameId: string; documentGeneration: number }>;
 export type EngineStepReceipt = Readonly<{
   index: number; dispatch: EngineDispatch; postcondition: EnginePostcondition; errorCode?: EngineErrorCode;
@@ -442,6 +446,32 @@ function parseInputAction(raw: unknown): EngineInputAction {
   if (value.kind === "wait_for") return parseWait(raw);
   throw new EngineError("unsupported_capability");
 }
+const OBSERVE_KINDS = ["local", "screenshot", "document", "none"] as const;
+/** What comes back after the action: a kind alone, or `{ kind: "screenshot", scale }`, `{ kind: "document", scope }`. */
+function parseObserve(raw: unknown): Pick<EngineCommand, "observe" | "view"> {
+  if (raw === undefined) return { observe: "local" };
+  const given = typeof raw === "string" ? { kind: raw } : exactObject(raw, ["kind", "fullPage", "clip", "scale", "scope"]);
+  const { kind, ...options } = given as Record<string, unknown>;
+  if (!OBSERVE_KINDS.some(known => known === kind)) throw new EngineError("invalid_arguments");
+  const allowed = kind === "screenshot" ? ["fullPage", "clip", "scale"] : kind === "document" ? ["scope"] : [];
+  const extra = Object.keys(options).find(key => !allowed.includes(key));
+  if (extra) throw new EngineError("invalid_arguments", undefined, `observe ${String(kind)} takes ${allowed.join(", ") || "no options"}, not ${extra}.`);
+  const view = { ...parsePictureOptions(options), ...(options.scope === undefined ? {} : { scope: parseEngineTarget(options.scope) }) };
+  return { observe: kind as EngineCommand["observe"], ...(Object.keys(view).length ? { view: Object.freeze(view) } : {}) };
+}
+/** Which picture: the full page, a clip in page CSS pixels, and its size against the page. */
+export function parsePictureOptions(raw: { fullPage?: unknown; clip?: unknown; scale?: unknown }): Omit<EngineView, "scope"> {
+  if (raw.fullPage !== undefined && typeof raw.fullPage !== "boolean") throw new EngineError("invalid_arguments");
+  if (raw.scale !== undefined && !(typeof raw.scale === "number" && raw.scale >= 0.1 && raw.scale <= 1)) throw new EngineError("invalid_arguments");
+  let clip: EngineView["clip"];
+  if (raw.clip !== undefined) {
+    const { x, y, width, height } = exactObject(raw.clip, ["x", "y", "width", "height"]);
+    const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+    if (!finite(x) || !finite(y) || !finite(width) || !finite(height) || x < 0 || y < 0 || width <= 0 || height <= 0) throw new EngineError("invalid_arguments");
+    clip = Object.freeze({ x, y, width, height });
+  }
+  return { ...(raw.fullPage === true ? { fullPage: true as const } : {}), ...(clip ? { clip } : {}), ...(raw.scale === undefined || raw.scale === 1 ? {} : { scale: raw.scale as number }) };
+}
 /** The least maxBytes that always holds a receipt of this many steps. */
 export function receiptBytes(steps: number): number { return 1536 + steps * 192; }
 export function parseEngineCommand(raw: unknown): EngineCommand {
@@ -453,14 +483,15 @@ export function parseEngineCommand(raw: unknown): EngineCommand {
     if (!Array.isArray(value.steps) || !value.steps.length || value.steps.length > ENGINE_LIMITS.batchSteps) throw new EngineError("invalid_arguments");
     action = Object.freeze({ kind: "sequence", steps: Object.freeze(value.steps.map(parseInputAction)) });
   } else action = parseInputAction(input.action);
-  if (input.observe !== undefined && input.observe !== "local" && input.observe !== "none" && input.observe !== "screenshot" || input.afterPrevious !== undefined && typeof input.afterPrevious !== "boolean") throw new EngineError("invalid_arguments");
+  const observe = parseObserve(input.observe);
+  if (input.afterPrevious !== undefined && typeof input.afterPrevious !== "boolean") throw new EngineError("invalid_arguments");
   const maxBytes = boundedInteger(input.maxBytes ?? ENGINE_LIMITS.defaultOutputBytes, 2048, ENGINE_LIMITS.maxOutputBytes);
   // Bounded host fields and one small step record per input; reserve before input.
   if (maxBytes < receiptBytes(action.kind === "sequence" ? action.steps.length : 1)) throw new EngineError("output_budget");
   return Object.freeze({ commandId: boundedInteger(input.commandId, 1, Number.MAX_SAFE_INTEGER),
     ...(input.pageId === undefined ? {} : { pageId: boundedString(input.pageId, 120) }), action,
     timeoutMs: input.timeoutMs === undefined ? defaultCommandTimeout(action) : boundedInteger(input.timeoutMs, 1, ENGINE_LIMITS.maxTimeoutMs),
-    observe: input.observe === "none" || input.observe === "screenshot" ? input.observe : "local", maxBytes, ...(input.afterPrevious === true ? { afterPrevious: true as const } : {}) });
+    ...observe, maxBytes, ...(input.afterPrevious === true ? { afterPrevious: true as const } : {}) });
 }
 /** A command without its own timeout gets the default plus the time its waits ask for, so a long wait is not cut short. */
 function defaultCommandTimeout(action: EngineAction): number {

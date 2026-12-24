@@ -65,7 +65,7 @@ export async function discoverExistingBrowser(advertisement:string):Promise<Exis
 export async function connectExistingTab(advertisement:string,tabId:number,expectedInstanceId?:string):Promise<EngineConnection>{
   return connectExistingPage(advertisement,tabId,expectedInstanceId);
 }
-export async function createExistingTab(advertisement:string,expectedInstanceId:string):Promise<EngineConnection>{
+export async function createExistingTab(advertisement:string,expectedInstanceId?:string):Promise<EngineConnection>{
   return connectExistingPage(advertisement,undefined,expectedInstanceId);
 }
 async function connectExistingPage(advertisement:string,tabId:number|undefined,expectedInstanceId?:string):Promise<EngineConnection>{

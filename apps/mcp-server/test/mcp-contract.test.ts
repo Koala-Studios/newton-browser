@@ -61,8 +61,8 @@ test("session.start publishes one object that shows existing mode and the new_ta
       const reply = await handleMcpMessage(host, { jsonrpc: "2.0", id: 9, method: "tools/call", params: { _meta: META, name: "browser.session.start", arguments: args } });
       return JSON.parse(((reply as { result: { content: { text: string }[] } }).result.content[0]).text);
     };
-    // A new_tab target is explained against the new_tab shape, not the tab shape.
-    assert.deepEqual((({ field, expected }) => ({ field, expected }))(await call({ mode: "existing", connectionId: "c", target: { kind: "new_tab", url: "https://example.com/" } })),
+    // Each target is explained against its own shape.
+    assert.deepEqual((({ field, expected }) => ({ field, expected }))(await call({ mode: "existing", connectionId: "c", target: { kind: "tab", tabId: 3 } })),
       { field: "arguments.target.instanceId", expected: "required" });
     assert.equal((await call({ mode: "existing", target: { kind: "tab", tabId: 3, instanceId: "i", url: "https://example.com/" } })).field, "arguments.target.url");
     assert.equal((await call({ mode: "owned", url: "https://example.com/", target: { kind: "new_tab", url: "https://example.com/", instanceId: "i" } })).field, "arguments.target");

@@ -103,7 +103,7 @@ export function createMcpConnectionHandler(host: EngineHost, state: { classic: b
     if (request.method !== "tools/list" && request.method !== "tools/call") return errorResponse(request.id, -32601, "Unsupported MCP method.");
     // The classic list may carry a pagination cursor; the catalog is one page.
     const { cursor: _cursor, _meta: _classicMeta, ...params } = isObject(request.params) ? request.params : {};
-    return handleEngineMcp(host, { ...request, params: { _meta: {}, ...params } }, context, { rerouteTools: true });
+    return handleEngineMcp(host, { ...request, params: { _meta: {}, ...params } }, context, { rerouteTools: true, compact: true });
   };
 }
 
@@ -116,7 +116,7 @@ export async function handleMcpMessage(
   const client = isObject(message.params?._meta) ? message.params._meta["io.modelcontextprotocol/clientInfo"] : undefined;
   if (isObject(client) && typeof client.name === "string") host.clientName = client.name;
   if (metadataError) return errorResponse(message.id, metadataError.code, metadataError.message, metadataError.data);
-  return handleEngineMcp(host, message, context, { rerouteTools: true });
+  return handleEngineMcp(host, message, context, { rerouteTools: true, compact: true });
 }
 
 function validateRequestMetadata(params: Record<string, unknown> | undefined):

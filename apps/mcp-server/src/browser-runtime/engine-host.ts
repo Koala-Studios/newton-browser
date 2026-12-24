@@ -9,7 +9,8 @@ import type {ExistingDiscovery} from '../existing-connection.ts';
 import type { SiteNotes } from "../site-notes.ts";
 import type { CallRecord } from "../call-log.ts";
 import { DEFAULT_BROWSER_DISPLAY, type BrowserDisplay } from "./chromium-process.ts";
-export type ExistingPageRequest={connectionId?:string;tabId?:number;instanceId:string};
+/** Without an instanceId: the one connected browser, for a new tab only (a tab's ID means nothing outside its browser). */
+export type ExistingPageRequest={connectionId?:string;tabId?:number;instanceId?:string};
 /** Sign-in maintenance of a shared login source: an ordinary engine session whose closure can publish a new generation. */
 export type LoginMaintenance = { begin(sourceId: string, display: BrowserDisplay): Promise<{ connection: EngineConnection; finish(publish: boolean): Promise<{ generation: string } | undefined> }> };
 
@@ -114,14 +115,16 @@ export class EngineHost {
         connect = async () => { const begun = await maintenance.begin(source, requested); finish = begun.finish; return begun.connection; };
       } else connect = () => this.connect(sourceId, requested);
     } else if (mode === "existing" && this.connectExisting) {
-      const ownedOnly = Object.keys(args).find(key => key in OWNED_ONLY);
+      // An address alone is a new tab there.
+      const short = args.target === undefined && args.url !== undefined;
+      const ownedOnly = Object.keys(args).find(key => key in OWNED_ONLY && !(short && key === "url"));
       if (ownedOnly) throw new EngineError("invalid_arguments", undefined, `${ownedOnly} is for mode owned; in mode existing ${OWNED_ONLY[ownedOnly]}`);
-      exactObject(args, ["mode", "target", "connectionId", "timeoutMs"]);
-      const target = exactObject(args.target, ["kind", "tabId", "instanceId", "url"]);
+      exactObject(args, ["mode", short ? "url" : "target", "connectionId", "timeoutMs"]);
+      const target = exactObject(short ? { kind: "new_tab", url: args.url } : args.target, ["kind", "tabId", "instanceId", "url"]);
       if (target.kind !== "tab"&&target.kind!=='new_tab') throw new EngineError("unsupported_capability");
       exactObject(target,target.kind==='tab'?['kind','tabId','instanceId']:['kind','url','instanceId']);
       if(target.kind==='new_tab')url=normalizeEngineUrl(target.url);
-      const input:ExistingPageRequest = { ...(target.kind==='tab'?{tabId:boundedInteger(target.tabId,1,Number.MAX_SAFE_INTEGER)}:{}), instanceId: boundedString(target.instanceId, 120),
+      const input:ExistingPageRequest = { ...(target.kind==='tab'?{tabId:boundedInteger(target.tabId,1,Number.MAX_SAFE_INTEGER)}:{}), ...(target.kind==='new_tab'&&target.instanceId===undefined?{}:{instanceId: boundedString(target.instanceId, 120)}),
         ...(args.connectionId === undefined ? {} : { connectionId: boundedString(args.connectionId, 120) }) };
       connect = () => this.connectExisting!(input);
     } else throw new EngineError("unsupported_capability");

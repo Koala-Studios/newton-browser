@@ -1,7 +1,7 @@
 import { pulseExpression, RequestTracker, type FramePulse } from "./page-pulse.ts";
 import { findExpression, keptExpression, keptShowsExpression, markExpression, type MarkedPoint } from "./capture-marks.ts";
 import { createHash } from "node:crypto";
-import { ENGINE_ERRORS, EngineError, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
+import { type EngineView, ENGINE_ERRORS, EngineError, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
 import { CommandContext } from "./command-context.ts";
 import type { EngineConnection, EngineWire } from "./connection.ts";
 import { PageDirectory, type NodeBinding } from "./page-directory.ts";
@@ -130,6 +130,8 @@ type CaptureSpatialState = Readonly<{
   pageY: number;
   scale: number;
   deviceScaleFactor: number;
+  /** The tab's own zoom (Ctrl and +), 1 when it has none: how many device-independent pixels a CSS pixel takes. */
+  zoom: number;
 }>;
 /** A control found again from a screenshot point: where that point on it is in the page's viewport. */
 type MarkedControl = Readonly<{ x: number; y: number; moved: boolean; inView: boolean; covered?: string; node: NodeBinding }>;
@@ -2277,7 +2279,7 @@ export class PageExecutor implements EngineExecutor {
     }finally{if(searchId)void this.send(binding,'DOM.discardSearchResults',{searchId}).catch(()=>undefined);}
   }
   /** The picture an action asked for: the page it led to, once loaded or 2 s on, with its finite transitions finished. */
-  async screenshotAfterAction(context: CommandContext, page: EnginePageStamp): Promise<EngineObservation> {
+  async screenshotAfterAction(context: CommandContext, page: EnginePageStamp, view: EngineView = {}): Promise<EngineObservation> {
     page = await this.awaitCommittedNavigation(context, page) ?? page;
     this.localField = undefined; this.localFileNames = undefined;
     if (this.pendingNavigations.has(page.pageId)) return this.pendingNavigationView(page);
@@ -2287,7 +2289,7 @@ export class PageExecutor implements EngineExecutor {
     // An infinite animation never finishes; a hidden page finishes none, so the wait has its own bound.
     await context.read(() => this.send(root, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, silent: true,
       expression: "Promise.race([new Promise(done=>setTimeout(done,500)),new Promise(done=>setTimeout(done,16)).then(()=>Promise.allSettled(document.getAnimations().filter(a=>a.playState==='running'&&Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished)))]).then(()=>true)" })).catch((error: unknown) => { if (context.cancellation) throw error; });
-    const observation = await this.screenshot(context, page, ACTION_SCREENSHOT_BYTES, {});
+    const observation = await this.screenshot(context, page, ACTION_SCREENSHOT_BYTES, view);
     const opened = this.actionPages.get(context);
     if (!opened || observation.state !== "available" && observation.state !== "incomplete") return observation;
     const inventory = this.directory.inventory(), current = inventory.find(item => item.pageId === page.pageId);
@@ -2392,7 +2394,7 @@ export class PageExecutor implements EngineExecutor {
     const shoot=(format:'png'|'jpeg',quality?:number)=>context.read(()=>this.send(root,"Page.captureScreenshot",{
       format, ...(quality===undefined?{}:{quality}), fromSurface: true, captureBeyondViewport: beyondViewport,
       // One image pixel per CSS pixel (or `scale` of one), so click_at takes positions in the image.
-      clip: { ...clip, scale: scale / spatial.deviceScaleFactor },
+      clip: captureClip(clip, spatial, scale),
     }));
     // Said, not waited for: a page that loads for long still gets its picture, marked as maybe unfinished.
     const loading = await this.pageLoading(context, page);
@@ -2798,7 +2800,7 @@ export class PageExecutor implements EngineExecutor {
     const bands: TileDigests[] = [];
     for (let top = 0; top < clip.height; top += rows) {
       const band = { x: clip.x, y: clip.y + top, width: clip.width, height: Math.min(rows, clip.height - top) };
-      const shot = await context.read(() => this.send(root, "Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: beyondViewport, clip: { ...band, scale: scale / spatial.deviceScaleFactor } }));
+      const shot = await context.read(() => this.send(root, "Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: beyondViewport, clip: captureClip(band, spatial, scale) }));
       const data = string(shot.data);
       if (!data) throw new EngineError("evidence_unavailable");
       try { bands.push(pngTileDigests(maskCapturedPng(data, band, regions).base64)); } catch { throw new EngineError("evidence_unavailable"); }
@@ -2917,7 +2919,7 @@ export class PageExecutor implements EngineExecutor {
     const recapture = async (): Promise<TileDigests> => {
       const shot = await context.read(() => this.send(root, "Page.captureScreenshot", {
         format: "png", fromSurface: true, captureBeyondViewport: capture.captureBeyondViewport===true,
-        clip: { ...capture.clip, scale: capture.scale / capture.spatial.deviceScaleFactor },
+        clip: captureClip(capture.clip, capture.spatial, capture.scale),
       })).catch((error: unknown) => { if (replyTooLarge(error)) return undefined; throw error; });
       if (!shot) return this.bandedTiles(context, root, capture.clip, capture.spatial, capture.captureBeyondViewport===true, capture.regions, capture.scale);
       const data = string(shot.data);
@@ -3204,6 +3206,7 @@ export class PageExecutor implements EngineExecutor {
       pageY: finiteNumber(visual.pageY) ? Number(visual.pageY) : (finiteNumber(layout.pageY) ? Number(layout.pageY) : 0),
       scale: finiteNumber(visual.scale) ? Number(visual.scale) : 1,
       deviceScaleFactor,
+      zoom: finiteNumber(visual.zoom) && visual.zoom > 0 ? Number(visual.zoom) : 1,
     };
   }
 }
@@ -3285,7 +3288,15 @@ function finiteNumber(value: unknown): value is number {
 
 function sameCaptureSpatial(left: CaptureSpatialState, right: CaptureSpatialState): boolean {
   return left.width === right.width && left.height === right.height && left.offsetX === right.offsetX && left.offsetY === right.offsetY
-    && left.pageX === right.pageX && left.pageY === right.pageY && left.scale === right.scale && left.deviceScaleFactor === right.deviceScaleFactor;
+    && left.pageX === right.pageX && left.pageY === right.pageY && left.scale === right.scale && left.deviceScaleFactor === right.deviceScaleFactor && left.zoom === right.zoom;
+}
+
+/** A box in CSS pixels as Page.captureScreenshot takes it. Its clip is in device-independent pixels, which are CSS pixels
+ * only in a tab at 100%: at 80% the same numbers reach past the page, and the picture is a third blank, larger than it
+ * says and masked in the wrong place. */
+function captureClip(clip: CaptureRecord["clip"], spatial: CaptureSpatialState, scale: number): CaptureRecord["clip"] & { scale: number } {
+  const { zoom, deviceScaleFactor } = spatial;
+  return { x: clip.x * zoom, y: clip.y * zoom, width: clip.width * zoom, height: clip.height * zoom, scale: scale / deviceScaleFactor };
 }
 
 

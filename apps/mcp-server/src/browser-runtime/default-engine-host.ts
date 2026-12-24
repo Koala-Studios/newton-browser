@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { EngineError } from "@newton-browser/core";
 import { ensureConfigDirectory, configDirectory, loadBrowserPreference, profileStoreDirectory } from "../config.ts";
 import { discoverBrowserExecutable, type BrowserFamily } from "./browser-discovery.ts";
 import { collectOrphanedIdentities, openProfileStore } from "./profile-store.ts";
@@ -53,6 +54,9 @@ export function createDefaultEngineHost(env: NodeJS.ProcessEnv = process.env): E
   const connectExisting = async (input: ExistingPageRequest) => {
     const files=advertisement?[advertisement]:await nativeAdvertisements(connectionsDirectory);
     const matches=input.connectionId?files.filter(file=>existingConnectionId(file)===input.connectionId):files;
+    if(input.instanceId===undefined&&!input.connectionId&&matches.length!==1)throw matches.length
+      ?new EngineError('invalid_arguments',undefined,"More than one of the operator's browsers is connected; call browser.existing.discover and give the connectionId of the one they mean.")
+      :Object.assign(new Error('adapter_unavailable'),{detail:"The operator's browser is not connected: it is closed, or its tab add-on is not running."});
     if(matches.length!==1)throw new Error(matches.length?'browser_connection_required':'browser_instance_changed');
     return input.tabId===undefined?createExistingTab(matches[0]!,input.instanceId):connectExistingTab(matches[0]!,input.tabId,input.instanceId);
   };

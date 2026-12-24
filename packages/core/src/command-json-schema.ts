@@ -78,7 +78,8 @@ export const ENGINE_COMMAND_SCHEMA = {
           required: ["kind", "steps"], additionalProperties: false }],
     },
     timeoutMs: { type: "integer", minimum: 1, maximum: 120000, description: "Default 10000 plus the timeoutMs of the waits in the command." },
-    observe: { enum: ["local", "screenshot", "none"], default: "local", description: "What comes back after the action: nearby controls, a picture of the page (saves the screenshot call after it), or nothing. After a scroll, a caller that has been looking at pictures gets one by default." },
+    observe: { oneOf: [{ enum: ["local", "screenshot", "document", "none"] }, { type: "object", properties: { kind: { enum: ["screenshot", "document"] }, scale: { type: "number" }, fullPage: { type: "boolean" }, clip: { type: "object" }, scope: { type: "object" } }, required: ["kind"], additionalProperties: false }],
+      default: "local", description: "What comes back after the action: nearby controls, a picture, the page's text, or nothing; saves the screenshot or document.read call after it. An object takes that call's options: {\"kind\":\"screenshot\",\"scale\":0.5}, {\"kind\":\"document\",\"scope\":<target>}. After a scroll, a caller that has been looking at pictures gets one by default." },
     afterPrevious: { type: "boolean", description: "Run only if the previous commandId succeeded. Send several in one turn, each with the next commandId; a failure stops the rest." }, maxBytes: { type: "integer", minimum: 2048, maximum: 65536, default: 8192 },
   }, required: ["commandId", "action"], additionalProperties: false,
 };
