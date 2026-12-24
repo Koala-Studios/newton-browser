@@ -118,6 +118,22 @@ test('a batch of tool calls is one sequence, and the screenshot that ends it com
   }
 });
 
+// Dec 12 to 22, Codex: a wait written with the kind of thing it waits for, positions asked for with a query, a clean browser.
+test('what Codex sessions typed runs, or says the call to send',async()=>{
+  runs([
+    [{kind:'click',target:ref,waitFor:{kind:'text',text:'Saved'}},{...click,waitFor:{text:'Saved'}}],[{kind:'wait_for',condition:{kind:'url',url:'/done'}},{kind:'wait_for',url:'/done'}],
+    [{kind:'click',ref:'e12',snapshotId:'s3'},{kind:'click',target:{...ref,snapshotId:'s3'}}],
+  ]);
+  // A kind that no field explains stays refused.
+  assert.throws(()=>parseEngineCommand(act({kind:'click',target:ref,waitFor:{kind:'text',value:'Saved'}}).args.command));
+  for(const args of [{url:'https://a.co/',clean:true},{mode:'owned',url:'https://a.co/',clean:true}])assert.equal(normalizeToolArguments('browser.session.start',args).args.clean,undefined);
+  for(const args of [{url:'https://a.co/',clean:true,sourceId:'client'},{mode:'existing',clean:true}])assert.equal(normalizeToolArguments('browser.session.start',args).args.clean,true,'not dropped where it would say something else');
+  assert.match((await call('browser.observe',{sessionId:'s',mode:'geometry',query:{text:'Save'}})).answer.detail,/"mode":"geometry","scope":\{"kind":"ref"/u);
+  const at={x:10,y:20},scroll={kind:'scroll',x:0,y:300,at};
+  assert.match((await call('browser.act',command(scroll))).answer.detail,/\{"kind":"scroll","x":0,"y":300,"at":\{"captureId":"c9","x":10,"y":20\}\}/u,'the refusal keeps how far and where apart');
+  assert.deepEqual((await call('browser.act',command(scroll),undefined,{captureId:'c9',pageId:'p',inView:true})).reached.action.at,{captureId:'c9',...at});
+});
+
 test('reads take other tools\' names and arguments',async()=>{
   assert.deepEqual((await call('browser.observe',{sessionId:'s',query:'Add to cart',filter:'interactive'})).reached.query,{text:'Add to cart'});
   const scoped=(await call('browser.observe',{sessionId:'s',ref_id:'e12',max_chars:90000})).reached;
