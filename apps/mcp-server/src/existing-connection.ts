@@ -62,13 +62,8 @@ export async function discoverExistingBrowser(advertisement:string):Promise<Exis
   }finally{client.close();}
 }
 
-export async function connectExistingTab(advertisement:string,tabId:number,expectedInstanceId?:string):Promise<EngineConnection>{
-  return connectExistingPage(advertisement,tabId,expectedInstanceId);
-}
-export async function createExistingTab(advertisement:string,expectedInstanceId?:string):Promise<EngineConnection>{
-  return connectExistingPage(advertisement,undefined,expectedInstanceId);
-}
-async function connectExistingPage(advertisement:string,tabId:number|undefined,expectedInstanceId?:string):Promise<EngineConnection>{
+/** A connection to one tab of the person's browser: the one named, or a new one. */
+export async function connectExistingTab(advertisement:string,tabId:number|undefined,expectedInstanceId?:string):Promise<EngineConnection>{
   const client=await connectNative(advertisement,expectedInstanceId);
   const initial:Record<string,unknown>[]=[];
   const stopBuffer=client.onEvent(message=>{if(initial.length<64)initial.push(message);else client.close();});
