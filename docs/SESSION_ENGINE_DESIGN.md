@@ -944,7 +944,8 @@ Table records preserve source-cell identities, row/column spans, blank slots, li
 destinations and explicit/scoped header relationships. Ambiguous header relationships
 are marked unresolved. `coverage: "rendered"` never claims that a virtualized or paged
 dataset has been fully retrieved. Unsupported ARIA grids are not guessed into tables.
-Form records carry labels, states and actionable field refs, without field values.
+Form records, like an observation, carry labels, states, refs and what each field holds, cut to one line;
+password, one-time-code, card and WebAuthn fields never carry it.
 
 A compatible `previousSnapshotId` can return `records: []` plus a non-reset delta.
 To reconstruct: remove `removed` identities, upsert `added` and `changed` records,

@@ -3961,3 +3961,25 @@ Chrome on a loaded Mac (load 79 to 105).
   settled while it still counts.
 
 idle-frames fails all three of its tests on 0.8.3.
+
+## 2026-12-24: another extension's frame in a held tab
+
+Chrome lets no extension hold a tab that shows a frame of another extension and detaches it (`target_closed`) the moment
+the frame is added; a password manager's menu does so on focus of a text field. Refusing the frame through Network or
+Fetch changes nothing: the detach comes before any request. What works: take the frame out with `chrome.scripting`,
+attach again, replay the settings and resolve element references again.
+
+- A message in flight fails with "Detached while handling command." just before `onDetach` says why; one sent after fails
+  with "Debugger is not attached" and never reached the page. Only the second kind, and reads, are sent again.
+- The frame's end was waited for 1.5 s, since the driver never saw it leave. The add-on now reports the frames gone.
+- A limit of 8 losses in 5 s stopped fast form filling. A loss counts only when no input was answered since the last.
+- An installed 0.8.3 add-on could not get the permission: the update refused any other manifest. Found by updating one in
+  place; `adapter update` now makes that one change.
+
+72 of 72 fill, fill and click sequences completed with a menu at every focus; on 0.8.3 the first focus ended the session.
+Tried with an extension written to behave like a password manager, not with a real one.
+
+## 2026-12-24: identity store on a new computer
+
+Servers started together each created the store in place, and one read it half written (`profile_store_create_failed`). It
+is now built aside and renamed into place. profile-store-first-start fails on 0.8.3.

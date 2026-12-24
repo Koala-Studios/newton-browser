@@ -9,7 +9,7 @@ import { DRAWN_BOX, TargetResolver, frameLeft } from "./target-resolver.ts";
 import { NativeInput } from "./native-input.ts";
 import { readGeometry } from './geometry-reader.ts';
 import { OPEN_SHADOW_CHILDREN_FUNCTION, DOCUMENT_READ_FUNCTION, FRAME_SCOPE_FUNCTION, documentChunk, boundDocumentUtf8 } from "./document-reader.ts";
-import { readAXControls } from "./control-reader.ts";
+import { readAXControls, showHeld } from "./control-reader.ts";
 import { readAXSnapshot, replyTooLarge } from "./ax-snapshot.ts";
 import { readStructuredRecords } from './structured-reader.ts';
 import {ReadonlyWorlds} from './readonly-world.ts';
@@ -1908,7 +1908,7 @@ export class PageExecutor implements EngineExecutor {
     // A scope that matches several containers observes the first; the result says how many matched.
     const scopeMatches = { count: 0 };
     const scoped = scope ? await this.resolver.resolve(context, page, scope, scopeMatches) : undefined;
-    const candidates: { view: ReturnType<typeof readAXControls>["controls"][number]["view"]; binding: NodeBinding; primary: boolean }[] = [];
+    const candidates: { view: ReturnType<typeof readAXControls>["controls"][number]["view"]; held?: string | undefined; binding: NodeBinding; primary: boolean }[] = [];
     this.prunePendingFrames();
     let incomplete = this.pendingAttachments.size > 0 || this.pendingFrames.size > 0 || this.degraded;
     let readFailed=false;
@@ -1969,7 +1969,7 @@ export class PageExecutor implements EngineExecutor {
         const projection = readAXControls(raw, scopeNode, true);
         if (!projection.foundScope) throw new EngineError("evidence_unavailable");
         incomplete ||= projection.incomplete;
-        for (const {backendNodeId,view} of projection.controls) candidates.push({ view, binding: this.directory.binding(frame, backendNodeId), primary: result.primary.has(backendNodeId) });
+        for (const {backendNodeId,view,held} of projection.controls) candidates.push({ view, held, binding: this.directory.binding(frame, backendNodeId), primary: result.primary.has(backendNodeId) });
       } catch(error) {
         if(scoped||context.cancellation)throw error;
         if(error instanceof EngineError&&error.code==='stale_target'){
@@ -2028,6 +2028,8 @@ export class PageExecutor implements EngineExecutor {
       for (let index = candidates.length - 1; index >= 0; index--) if (!matches(candidates[index]!.view)) candidates.splice(index, 1);
     }
     candidates.sort((left, right) => priority(left.view, left.binding) - priority(right.view, right.binding) || Number(right.primary) - Number(left.primary));
+    await showHeld(candidates, item => context.read(() => this.send(item.binding, "DOM.describeNode", { backendNodeId: item.binding.backendNodeId, depth: 0 })));
+    context.checkpoint();
     const escapedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(JSON.stringify(value))) - 2;
     let usedBytes = budget.bytes?.(preview([]));
     for (const { view: projected, binding } of candidates.slice(0, 512)) {

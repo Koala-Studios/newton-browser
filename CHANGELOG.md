@@ -19,6 +19,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `button:has-text("Save")`) and OpenAI's computer tool (`scroll_x`, `keypress`). The result says how each was read, and the
   tool schema is unchanged. A point with no `captureId` is on the latest screenshot of the page in view, as in those tools.
   What names no single thing is refused with the call to send. Test: guessed-shapes.
+- `click` and `click_at` take any `button`, `clickCount` and held `modifiers`; `drag` also goes along points of a
+  screenshot (`captureId`, `path`); `close_page` closes a tab the session opened. Test: pointer-actions.
+- A read and a form record say what each field holds, cut to a line, so checking a prefilled form takes no picture.
+  Password, one-time-code, card and WebAuthn fields never do. Test: field-values.
+- `adapter update` brings an installed add-on from the permissions it asked for until 0.8.3 to the present ones, under the
+  same identity, and makes no other change to what it asks for. Test: adapter-update-transaction-adversarial.
 - The command line takes a tool by its shown name and arguments as flags (`newton-browser call browser_observe --session-id
   s1`), lists them with `tools`, and shows the usage of a refused command. Test: guessed-shapes.
 - A server that is already running takes up a newly installed version when its client next starts a session with none open.
@@ -33,6 +39,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- A password manager's menu in a page of the operator's own browser no longer ends the session. Chrome lets go of a tab
+  as soon as another extension adds a frame to it; the add-on now takes that frame out and holds the tab again within
+  milliseconds, and a step that had sent no input starts over. The add-on asks for `scripting` on web pages for this and
+  has to be updated (`adapter update`). Test: tab-held-again, read-lost-before-input; `scripts/qa/existing-leftover-sessions.mjs`.
+- Several servers starting at once on a new computer no longer fail on the identity store. Test: profile-store-first-start.
 - A picture of a tab that is zoomed in or out shows the page, at the size it says. At 80% it was 56% larger than the page
   with a third of it blank, above 100% the right and bottom edges were missing, and in both a password's mask was drawn
   beside the password. Test: zoomed-tab.

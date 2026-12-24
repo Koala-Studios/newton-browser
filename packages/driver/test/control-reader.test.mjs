@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readAXControls } from '../src/control-reader.ts';
+import { readAXControls, showHeld } from '../src/control-reader.ts';
 
 const role = (value) => ({ value });
 const name = (value) => ({ value });
@@ -63,9 +63,7 @@ test('cyclic ancestry and oversized labels/context terminate as incomplete', () 
 });
 
 test('descriptions, error relationships, and sensitive values are handled safely', () => {
-  let valueRead = false;
-  const sensitive = node('sensitive', 301, 'textbox', 'Secret field', { properties: [] });
-  Object.defineProperty(sensitive, 'value', { get() { valueRead = true; throw new Error('sensitive AX value read'); } });
+  const sensitive = node('sensitive', 301, 'textbox', 'Secret field', { properties: [], value: { value: 'held text' } });
   const raw = [
     node('root', 1, 'RootWebArea', 'Root', { childIds: ['field', 'error', 'sensitive'] }),
     node('field', 302, 'textbox', 'Email', {
@@ -81,7 +79,7 @@ test('descriptions, error relationships, and sensitive values are handled safely
   ];
   const result = readAXControls(raw);
   const field = control(result, 302);
-  assert.equal(valueRead, false);
+  assert.doesNotMatch(JSON.stringify(result.controls.map(entry => entry.view)), /held text/u, 'only showHeld puts what a field holds in its view');
   assert.equal(field.description, 'Use your work email');
   assert.equal(field.invalid, true);
   assert.deepEqual(field.validation, ['Email is invalid', 'fallback error']);
@@ -95,4 +93,16 @@ test('string tristate checked values remain useful', () => {
     node('mixed', 403, 'checkbox', 'Mixed', { properties: [property('checked', 'mixed')] }),
   ]);
   assert.deepEqual([control(result, 401).checked, control(result, 402).checked, control(result, 403).checked], [true, false, 'mixed']);
+});
+
+test('a field shows what it holds only when it is known not to be a secret one', async () => {
+  const holds = ['plain', 'password', 'code', 'card', 'unknown', 'failed'];
+  const attributes = { plain: ['type', 'text'], password: ['TYPE', ' Password '], code: ['autocomplete', 'one-time-code'], card: ['autocomplete', 'billing CC-Number'], unknown: undefined };
+  const { controls } = readAXControls(holds.map((label, index) => node(label, 500 + index, 'textbox', label, { value: { value: `${label} text` } })));
+  await showHeld(controls, async item => {
+    const label = item.view.name;
+    if (label === 'failed') throw new Error('gone');
+    return { node: { attributes: attributes[label] } };
+  });
+  assert.deepEqual(controls.filter(item => item.view.value !== undefined).map(item => item.view.value), ['plain text']);
 });

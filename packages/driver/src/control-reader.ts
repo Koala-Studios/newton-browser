@@ -1,4 +1,6 @@
 import { readableName, type EngineFieldView } from '@newton-browser/core';
+import {unicodeBoundary} from './document-reader.ts';
+import {sensitiveField} from './native-sensitive-regions.ts';
 
 type Ax = Record<string, unknown>;
 const object = (value: unknown): Ax => value && typeof value === 'object' && !Array.isArray(value) ? value as Ax : {};
@@ -16,10 +18,22 @@ function compactHref(url: URL): string {
   return url.href.length>256?url.origin+url.pathname.slice(0,200)+(url.search?'?…':''):url.href;
 }
 
-/** Project relationships from AX evidence without per-control geometry or value reads. A scope holding a frame is
+/** `held` is what the field holds: only showHeld puts it in the view, once it knows the field is not a secret one. */
+export type AXControl={backendNodeId:number;held?:string;view:Omit<EngineFieldView,'ref'>};
+const valued=new Set(['textbox','searchbox','combobox','spinbutton','slider']);
+const HELD_CHARS=80,HELD_FIELDS=64;
+/** Gives the first fields that hold something their value, cut to a line. A password, code or card field, or one that
+ * cannot be looked at, goes without. */
+export async function showHeld<T extends {held?:string|undefined;view:object}>(items:readonly T[],describe:(item:T)=>Promise<Ax>):Promise<void>{
+  await Promise.all(items.filter(item=>item.held).slice(0,HELD_FIELDS).map(async item=>{
+    const node=object((await describe(item).catch(()=>({} as Ax))).node),held=item.held!;
+    if(!sensitiveField(node.attributes))item.view={...item.view,value:held.length>HELD_CHARS?`${held.slice(0,unicodeBoundary(held,HELD_CHARS))}…`:held};
+  }));
+}
+/** Project relationships from AX evidence without per-control geometry reads. A scope holding a frame is
  * incomplete here unless the caller reads that frame's document too (followsFrames). */
 export function readAXControls(raw: readonly Ax[], scopeBackendNodeId?: number, followsFrames = false): {
-  controls: { backendNodeId: number; view: Omit<EngineFieldView, 'ref'> }[]; incomplete: boolean; foundScope: boolean;
+  controls: AXControl[]; incomplete: boolean; foundScope: boolean;
 } {
   let incomplete = raw.length > 20_000;
   const nodes=raw.slice(0,20_000);
@@ -51,7 +65,7 @@ export function readAXControls(raw: readonly Ax[], scopeBackendNodeId?: number, 
   const bounded=(value: unknown,limit=256):string=>{
     const safe=readableName(text(value));if(safe.length>limit)incomplete=true;return safe.slice(0,limit);
   };
-  const controls: {backendNodeId:number;view:Omit<EngineFieldView,'ref'>}[]=[];
+  const controls: AXControl[]=[];
   const relatedText=(root:Ax):string=>{
     const queue=[root],seen=new Set<Ax>();const parts:string[]=[];
     for(let i=0;i<queue.length;i++) {
@@ -106,9 +120,10 @@ export function readAXControls(raw: readonly Ax[], scopeBackendNodeId?: number, 
       try {const url=new URL(destination);if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)href=bounded(compactHref(url),2048);}catch{/* malformed page URL is not an actionable destination */}
     }
     // Only true states are listed: repeating false on every control crowds the budget.
-    controls.push({backendNodeId:Number(node.backendDOMNodeId),view:{role,name:bounded(object(node.name).value),...(boolean('readonly')===true?{readonly:true}:{}),...(boolean('disabled')===true?{disabled:true}:{}),
+    const held=valued.has(role)?readableName(String(object(node.value).value??'')):'';
+    controls.push({backendNodeId:Number(node.backendDOMNodeId),...(held?{held}:{}),view:{role,name:bounded(object(node.name).value),...(boolean('readonly')===true?{readonly:true}:{}),...(boolean('disabled')===true?{disabled:true}:{}),
       ...(typeof checked==='boolean'||checked==='mixed'?{checked}:{}),
-      ...(selectedValue===undefined?{}:{selected:selectedValue}),...(expanded===undefined?{}:{expanded}),...(required===undefined?{}:{required}),
+      ...(selectedValue===undefined?{}:{selected:selectedValue}),...(expanded===undefined?{}:{expanded}),...(required===true?{required}:{}),
       ...(href===undefined?{}:{href}),...(ancestors.length?{context:ancestors.slice(0,3).reverse()}:{}),
       ...(invalid===undefined||invalid===false||invalid==='false'?{}:{invalid:true}),
       ...(validation.length?{validation:validation.slice(0,4)}:{}),...(description?{description}:{})}});

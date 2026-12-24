@@ -5,7 +5,7 @@ import type {PageDirectory,NodeBinding} from './page-directory.ts';
 import type {TargetResolver} from './target-resolver.ts';
 import {readNativeTable} from './table-reader.ts';
 import {readAXSnapshot,releaseRoleQueries} from './ax-snapshot.ts';
-import {readAXControls} from './control-reader.ts';
+import {readAXControls,showHeld} from './control-reader.ts';
 type Value=Record<string,unknown>;
 const object=(value:unknown):Value=>value&&typeof value==='object'&&!Array.isArray(value)?value as Value:{};
 const list=(value:unknown):Value[]=>Array.isArray(value)?value.map(object):[];
@@ -50,6 +50,7 @@ export async function readStructuredRecords(context:CommandContext,page:EnginePa
     if(described.localName!=='form'&&object(ax.nodes.find(node=>node.backendDOMNodeId===root.backendNodeId)?.role).value!=='form')throw new EngineError('unsupported_structure');
     const projection=readAXControls(ax.nodes,root.backendNodeId);
     if(!projection.foundScope)throw new EngineError('evidence_unavailable');
+    await showHeld(projection.controls,item=>read(root,'DOM.describeNode',{backendNodeId:item.backendNodeId,depth:0}));
     const name=String(object(ax.nodes.find(node=>node.backendDOMNodeId===root.backendNodeId)?.name).value??'').slice(0,256);
     const fields:Omit<EngineFieldView,'ref'>[]=[],bindings=[root];
     const build=(refs:readonly string[],complete:boolean)=>view([{kind:'form',recordId:identity(root),ref:refs[0]!,name,fields:fields.map((field,index)=>({...field,ref:refs[index+1]!})),complete}],complete,'output_limit');

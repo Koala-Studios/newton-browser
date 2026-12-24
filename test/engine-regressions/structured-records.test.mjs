@@ -42,7 +42,7 @@ test('MCP table, form and link records preserve structure, budgets and actionabl
     assert.equal(compact.observation.state,'incomplete');assert.equal(compact.observation.records[0].complete,false);assert.ok(compact.observation.records[0].rows.length>0);
     const formView=await call('browser.observe',{sessionId,mode:'records',recordShape:'form',maxBytes:8192});const form=formView.observation.records[0];
     assert.equal(form.kind,'form');assert.equal(form.name,'Profile');assert.ok(form.fields.find(field=>field.name==='Active').checked);
-    assert.ok(!JSON.stringify(formView).includes('SYNTHETIC_PASSWORD'));assert.ok(form.fields.every(field=>field.value===undefined));
+    assert.ok(!JSON.stringify(formView).includes('SYNTHETIC_PASSWORD'));assert.deepEqual(form.fields.filter(field=>field.value!==undefined).map(field=>[field.name,field.value]),[['Name','original']]);
     const name=form.fields.find(field=>field.name==='Name');assert.ok(name?.ref);
     const fill=await call('browser.act',{sessionId,command:{commandId:1,action:{kind:'fill',target:{kind:'ref',ref:name.ref},value:'Updated'}}});assert.equal(fill.postcondition.state,'met');
     const links=await call('browser.observe',{sessionId,mode:'records',recordShape:'links',previousSnapshotId:formView.observation.snapshotId,maxBytes:8192});

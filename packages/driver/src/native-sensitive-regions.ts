@@ -6,6 +6,12 @@ import type {ReadonlyWorlds} from './readonly-world.ts';
 import {projectFrameMaskQuad} from './frame-mask-geometry.ts';
 
 const QUERY='[type="password" i], [autocomplete*="password" i], [autocomplete*="one-time-code" i], [autocomplete*="cc-" i], [autocomplete*="webauthn" i]';
+/** Whether DOM.describeNode's flat attribute list is of a field whose content is never read: the same fields as QUERY. */
+export function sensitiveField(attributes:unknown):boolean{
+  if(!Array.isArray(attributes))return true;
+  const of=(name:string)=>{for(let index=0;index+1<attributes.length;index+=2)if(String(attributes[index]).toLowerCase()===name)return String(attributes[index+1]);return '';};
+  return of('type').trim().toLowerCase()==='password'||/password|one-time-code|cc-|webauthn/iu.test(of('autocomplete'));
+}
 export const SENSITIVE_NODE_VISIBLE_FUNCTION=String.raw`function(){
   if(this.nodeType!==1)return false;
   const type=(this.getAttribute('type')||'').toLowerCase(),autocomplete=this.getAttribute('autocomplete')||'';
