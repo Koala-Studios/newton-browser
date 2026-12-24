@@ -3013,11 +3013,13 @@ export class PageExecutor implements EngineExecutor {
       const scroll = object(object((await context.read(() => this.send(binding, "Runtime.evaluate", { expression: "({x:scrollX,y:scrollY})", returnByValue: true, silent: true }))).result).value);
       if (!finiteNumber(scroll.x) || !finiteNumber(scroll.y)) throw new EngineError("evidence_unavailable");
       const documentPoint = { x: Math.round(x + scroll.x), y: Math.round(y + scroll.y) };
-      let hit: RecordValue;
-      try { hit = await context.read(() => this.send(binding, "DOM.getNodeForLocation", { ...documentPoint, includeUserAgentShadowDOM: false })); }
-      catch (error) { if (context.cancellation) throw error; break; }
-      let child: EnginePageStamp | undefined;
-      for (const frame of children) if ((await context.read(() => this.send(binding, "DOM.getFrameOwner", { frameId: frame.frameId }))).backendNodeId === hit.backendNodeId) { child = frame; break; }
+      let hit: RecordValue, node: RecordValue;
+      try {
+        hit = await context.read(() => this.send(binding, "DOM.getNodeForLocation", { ...documentPoint, includeUserAgentShadowDOM: false }));
+        node = object((await context.read(() => this.send(binding, "DOM.describeNode", { backendNodeId: hit.backendNodeId }))).node);
+      } catch (error) { if (context.cancellation) throw error; break; }
+      // An element that shows a frame names it, so the page's other frames need not be asked whose they are.
+      const child = children.find(frame => frame.frameId === node.frameId);
       if (!child) break;
       // The frame's own viewport starts at its owner's content box.
       const content = object((await context.read(() => this.send(binding, "DOM.getBoxModel", { backendNodeId: hit.backendNodeId }))).model).content;
