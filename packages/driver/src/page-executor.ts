@@ -284,6 +284,8 @@ export class PageExecutor implements EngineExecutor {
   private readonly routeParents = new Map<string, string>();
   // Frames seen attaching but not yet committed, with when they were first seen.
   private readonly pendingFrames = new Map<string, number>();
+  /** Of the pending frames, those Chrome is loading. One out of view that waits to be scrolled to loads nothing. */
+  private readonly loadingFrames = new Set<string>();
   // When a frame last attached, committed or went away.
   private lastFrameChange = 0;
   // Page/frame work skipped under limits or after a child attachment failure: observations say incomplete.
@@ -361,7 +363,7 @@ export class PageExecutor implements EngineExecutor {
       pendingAttachments: () => this.pendingAttachments.size,
       // A frame that never committed stops counting after ten seconds, as it does for observe.
       pendingFrames: () => { this.prunePendingFrames(); return this.pendingFrames.size; },
-      freshFrames: () => { const since = performance.now() - SETTLE_MS; return [...this.pendingFrames.values()].filter(seen => seen > since).length; },
+      freshFrames: () => this.freshFrames(),
     });
     connection.signal.addEventListener("abort", () => { this.closed = true; this.unsubscribe?.(); }, { once: true });
   }
@@ -467,9 +469,12 @@ export class PageExecutor implements EngineExecutor {
           }
         } else if (event.method === "Page.frameStartedLoading") {
           const pageId = this.routes.get(event.sessionId ?? "");
+          this.frameLoads(pageId, string(event.params.frameId));
           if (pageId) { this.navigationStarts++; this.lastNavigation = { pageId, top: event.params.frameId === pageId }; this.wakeConditions(); }
         } else if (event.method === "Page.frameStoppedLoading") {
-          const pageId = this.routes.get(event.sessionId ?? "");
+          const pageId = this.routes.get(event.sessionId ?? ""), frameId = string(event.params.frameId);
+          // Stopped without a document (a download, an empty answer): nothing more is coming.
+          if (this.loadingFrames.delete(frameId) && this.pendingFrames.has(frameId)) this.pendingFrames.set(frameId, performance.now());
           if (pageId && event.params.frameId === pageId && this.pendingNavigations.delete(pageId)) this.wakeConditions();
         } else if (event.method === "Page.frameNavigated") {
           this.lastFrameChange = performance.now();
@@ -482,7 +487,7 @@ export class PageExecutor implements EngineExecutor {
           this.lastFrameChange = performance.now();
           const pageId = this.routes.get(event.sessionId ?? "");
           if (pageId) this.directory.detachFrame(pageId, string(event.params.frameId), event.sessionId!);
-          if (event.params.reason === "remove") this.pendingFrames.delete(string(event.params.frameId));
+          if (event.params.reason === "remove") { this.pendingFrames.delete(string(event.params.frameId)); this.loadingFrames.delete(string(event.params.frameId)); }
           this.wakeConditions();
         } else if (event.method === 'Page.navigatedWithinDocument') {
           const pageId=this.routes.get(event.sessionId??'');
@@ -1321,6 +1326,7 @@ export class PageExecutor implements EngineExecutor {
   }
   /** Whether the page loaded and nothing in it changed, moved on or was being fetched for `ms`. */
   private stillFor(page: EnginePageStamp, pulses: PagePulses, ms: number, spinners: boolean, repeating = false): boolean {
+    this.prunePendingFrames();
     if (this.pendingNavigations.has(page.pageId) || this.pendingFrames.size || this.pendingAttachments.size || this.requests.idleMs(page.pageId) < Math.min(ms, 1_000)) return false;
     // A request that ended a second ago without the page changing brought nothing to see: analytics go out all the time.
     const frames = this.directory.frames(page.pageId);
@@ -1996,6 +2002,7 @@ export class PageExecutor implements EngineExecutor {
     const published = this.directory.publish(bindings);
     // Frames still attaching, or an empty page whose document has not finished loading: say so, so an
     // early read is not mistaken for the page's content.
+    this.prunePendingFrames();
     let loading = this.pendingFrames.size > 0 || this.pendingAttachments.size > 0;
     if (!loading && !scoped && nodes.length === 0) {
       try {
@@ -2294,7 +2301,7 @@ export class PageExecutor implements EngineExecutor {
           if(phase!=='frame_churn'&&phase!=='geometry'||context.cancellation)throw error;
           if(attempt>=5||context.deadline-performance.now()<FRAME_QUIET_MS*3){
             if(phase==='geometry')throw new EngineError('stale_target',undefined,'the page kept scrolling or resizing during capture; retry may help');
-            const pending=this.pendingFrames.size+this.pendingAttachments.size;
+            const pending=this.freshFrames()+this.pendingAttachments.size;
             throw new EngineError('evidence_unavailable',undefined,pending
               ?`${pending} frame(s) still loading, so password masks could not be proven; retry after the page settles`
               :'frames kept attaching or detaching during capture, so masks could not be proven; retry may help');
@@ -2334,8 +2341,7 @@ export class PageExecutor implements EngineExecutor {
     const options = rawOptions && typeof rawOptions === "object" && !Array.isArray(rawOptions) ? rawOptions as Record<string, unknown> : {};
     const zones = Array.isArray(options.sensitiveZones) ? options.sensitiveZones : [];
     if(this.pendingAttachments.size)await context.read(()=>Promise.all([...this.pendingAttachments]));
-    this.prunePendingFrames();
-    if(this.pendingFrames.size)throw new EngineError('evidence_unavailable','frame_churn');
+    if(this.freshFrames())throw new EngineError('evidence_unavailable','frame_churn');
     const root = this.directory.binding(page, 1);
     const spatial = await this.captureSpatialState(context, root);
     const viewport = { width: spatial.width, height: spatial.height };
@@ -2419,13 +2425,13 @@ export class PageExecutor implements EngineExecutor {
     if(!sameCaptureSpatial(spatial,await this.captureSpatialState(context,root))){
       // Native full-page capture can change scrollbar geometry. Discard its pixels
       // and rebuild all evidence once, sharing the original cancellation/deadline.
-      if(beyondViewport&&!recaptured&&!this.pendingAttachments.size&&!this.pendingFrames.size){
+      if(beyondViewport&&!recaptured&&!this.pendingAttachments.size&&!this.freshFrames()){
         const after=await collectRegions();
-        if(!this.pendingAttachments.size&&!this.pendingFrames.size&&JSON.stringify(collected.frames)===JSON.stringify(after.frames))return this.captureScreenshot(context,page,budget,rawOptions,true,observed);
+        if(!this.pendingAttachments.size&&!this.freshFrames()&&JSON.stringify(collected.frames)===JSON.stringify(after.frames))return this.captureScreenshot(context,page,budget,rawOptions,true,observed);
       }
       throw new EngineError('stale_target','geometry');
     }
-    if(this.pendingAttachments.size||this.pendingFrames.size||JSON.stringify(collected)!==JSON.stringify(await collectRegions()))throw new EngineError('stale_target','frame_churn');
+    if(this.pendingAttachments.size||this.freshFrames()||JSON.stringify(collected)!==JSON.stringify(await collectRegions()))throw new EngineError('stale_target','frame_churn');
     this.nextCapture++;
     await marked;
     this.captures.set(captureId, {
@@ -2525,22 +2531,39 @@ export class PageExecutor implements EngineExecutor {
       if (!(error instanceof EngineError && error.code === "work_limit" && parentId)) throw error;
       this.degraded = true;
     }
-    this.pendingFrames.delete(frameId);
+    this.pendingFrames.delete(frameId); this.loadingFrames.delete(frameId);
+  }
+  /** Pending frames still in their first moment. One that is slower shows nothing yet, so it holds up neither an action
+   * nor a picture: a document it gets while the picture is taken changes the frame set, and the picture is taken again. */
+  private freshFrames(): number {
+    this.prunePendingFrames();
+    const since = performance.now() - SETTLE_MS;
+    return [...this.pendingFrames.values()].filter(seen => seen > since).length;
+  }
+  /** Chrome loads a document into a frame that has none yet: just attached, or out of view until now. */
+  private frameLoads(pageId: string | undefined, frameId: string): void {
+    if (!pageId || !frameId || frameId === pageId || !this.pendingFrames.has(frameId) && this.directory.frames(pageId).some(frame => frame.frameId === frameId)) return;
+    if (!this.pendingFrames.has(frameId)) this.pendingFrames.set(frameId, performance.now());
+    this.loadingFrames.add(frameId);
   }
   /** Wait, within the command budget, until no frame has changed for FRAME_QUIET_MS and none is attaching. */
   private async frameQuiet(context: CommandContext): Promise<void> {
     for(;;){
       context.checkpoint();
-      this.prunePendingFrames();
-      const wait=Math.max(this.pendingFrames.size||this.pendingAttachments.size?50:0,this.lastFrameChange+FRAME_QUIET_MS-performance.now());
+      const wait=Math.max(this.freshFrames()||this.pendingAttachments.size?50:0,this.lastFrameChange+FRAME_QUIET_MS-performance.now());
       if(wait<=0||context.deadline-performance.now()<wait+FRAME_QUIET_MS)return;
       await context.read(()=>new Promise(resolve=>setTimeout(resolve,Math.min(wait,100))));
     }
   }
-  /** A frame that has not committed within ten seconds is treated as abandoned. */
+  /** A frame that has not committed within ten seconds is treated as abandoned; one that loads nothing is not waited for. */
   private prunePendingFrames(): void {
-    const cutoff = performance.now() - 10_000;
-    for (const [frameId, seen] of this.pendingFrames) if (seen < cutoff) { this.pendingFrames.delete(frameId); this.degraded = true; }
+    const now = performance.now();
+    for (const [frameId, seen] of this.pendingFrames) {
+      const loads = this.loadingFrames.has(frameId);
+      if (seen >= now - (loads ? 10_000 : FRAME_QUIET_MS)) continue;
+      this.pendingFrames.delete(frameId); this.loadingFrames.delete(frameId);
+      if (loads) this.degraded = true;
+    }
   }
   private frameTree(pageId: string, tree: RecordValue, route: string): void {
     this.frame(pageId, object(tree.frame), route);
@@ -2758,6 +2781,7 @@ export class PageExecutor implements EngineExecutor {
   /** The page is still loading: a document navigation pending, a frame attaching, or a frame whose document is not
    * complete. A frame that fired load is complete without asking; at most 32 others are asked. */
   private async pageLoading(context: CommandContext, page: EnginePageStamp): Promise<boolean> {
+    this.prunePendingFrames();
     if (this.pendingNavigations.has(page.pageId) || this.pendingFrames.size || this.pendingAttachments.size) return true;
     let asked = 0;
     for (const frame of this.directory.frames(page.pageId)) {
