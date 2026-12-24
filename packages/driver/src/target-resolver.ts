@@ -320,7 +320,7 @@ export class TargetResolver {
     const key = `${frame.frameId}:${frame.documentGeneration}`;
     let done = false, timer: ReturnType<typeof setTimeout> | undefined;
     const walked = this.owner(frame) ? new Promise<RecordValue[] | undefined>(resolve => {
-      const walk = () => { if (done) return; void walkAXTree(send, frame.frameId).then(resolve, () => resolve(undefined)); };
+      const walk = () => { if (done) return; void walkAXTree((method, params) => done ? Promise.reject(new EngineError("cancelled")) : send(method, params), frame.frameId).then(resolve, () => resolve(undefined)); };
       if (this.undrawn.has(key)) walk(); else timer = setTimeout(walk, WALK_AFTER_MS);
     }).then(tree => { if (tree && !done) { this.undrawn.delete(key); this.undrawn.add(key); if (this.undrawn.size > 256) this.undrawn.delete(this.undrawn.values().next().value!); } return tree; }) : undefined;
     try {

@@ -176,7 +176,7 @@ test('a frame attaching during capture discards the image and recaptures once fr
 test('frames still loading at the deadline refuse with what failed',async()=>{
   const {executor,page,calls}=fixture({});
   const context=new CommandContext(1_500);
-  executor.pendingFrames.set('stuck-frame',performance.now());
+  executor.pendingFrames.set('stuck-frame',performance.now());executor.loadingFrames.add('stuck-frame');
   try{
     await assert.rejects(executor.screenshot(context,page,1_000_000,{}),error=>error.code==='evidence_unavailable'&&/1 frame\(s\) still loading/.test(error.detail));
     assert.equal(calls.filter(call=>call.method==='Page.captureScreenshot').length,0);
