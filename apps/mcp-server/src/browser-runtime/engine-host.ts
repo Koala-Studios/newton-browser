@@ -129,7 +129,7 @@ export class EngineHost {
       connect = () => this.connectExisting!(input);
     } else throw new EngineError("unsupported_capability");
     if (this.closing) throw new EngineError("session_closed");
-    if (this.sessions.size + this.starts.size >= 16) throw new EngineError("work_limit");
+    if (this.sessions.size + this.starts.size >= 16) throw new EngineError("work_limit", undefined, "16 sessions are open, the most there can be; browser.sessions.list shows them. Stop one no longer needed with browser.session.stop.");
     const start = (async () => {
       const connection = await connect().catch(launchFailure);
       const executor = new PageExecutor(connection);
@@ -211,7 +211,7 @@ export class EngineHost {
     const at = opened.closed ?? this.executors.get(sessionId)?.whereabouts();
     if (!at?.url || !/^https?:/u.test(at.url)) throw new EngineError("connection_lost", undefined, "The browser went away and the page's address is not known; start a new session.");
     const engine = this.sessions.get(sessionId)!;
-    if (!opened.closed) await engine.stop().catch(() => undefined);
+    if (!opened.closed) await engine.stop("connection_lost").catch(() => undefined);
     const tab = opened.mode === "existing" ? await this.existingTab(at, look) : undefined;
     const connection = await (tab?.connect ?? opened.connect)().catch(launchFailure);
     const executor = new PageExecutor(connection);

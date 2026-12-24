@@ -46,7 +46,9 @@ export function encodeEngineReceipt(receipt: EngineReceipt, maxBytes: number, co
   let result = encode(receipt);
   // The reader must choose its output before allocating refs. Never silently drop published refs here.
   if (size(result) > maxBytes) {
-    result = encode({ ...receipt, observation: { state: "unavailable", errorCode: "output_budget" } });
+    // One that says why there is none keeps its reason, in the short.
+    const { observation } = receipt;
+    result = encode({ ...receipt, observation: { state: "unavailable", errorCode: observation.state === "unavailable" ? observation.errorCode : "output_budget" } });
   }
   if (size(result) > maxBytes) throw new EngineError("output_budget");
   return result;

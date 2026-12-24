@@ -1,12 +1,18 @@
-import { type EngineView, type EngineControlQuery, type EngineStepFacts, ENGINE_LIMITS, EngineError, signInSiteName, boundedInteger, engineErrorCode, engineErrorDetail, parseEngineCommand, readObservationBudget, receiptObservationBudget, type EngineObservationBudget, type EngineCommand, type EngineCommandState,
+import { type EngineView, type EngineControlQuery, type EngineErrorCode, type EngineStepFacts, ENGINE_LIMITS, EngineError, signInSiteName, boundedInteger, engineErrorCode, engineErrorDetail, parseEngineCommand, readObservationBudget, receiptObservationBudget, type EngineObservationBudget, type EngineCommand, type EngineCommandState,
   type EngineInputAction, type EngineHostFill, type EngineSignInFieldResult, parseEngineTarget, boundedString, type EngineObservation, type EngineObservationRecord, type EnginePageStamp, type EnginePostcondition, type EngineReceipt, type EngineStepReceipt, type EngineTarget } from "@newton-browser/core";
-import { CommandContext, engineClock, type EngineClock } from "./command-context.ts";
+import { CommandContext, engineClock, type Cancellation, type EngineClock } from "./command-context.ts";
 import { CommandStore, type CommandRecord } from "./command-store.ts";
 import {encodeEngineResult,type EngineRecordShape,type EngineObservationDelta} from '@newton-browser/core';
 import { SessionWatches } from "./session-watch.ts";
 
 // The receipt budget reserves room for the longest detail a failure after the actions can add.
-const LONGEST_LATE_DETAIL=[engineErrorDetail("timed_out"),engineErrorDetail("cancelled"),engineErrorDetail("evidence_unavailable"),engineErrorDetail("cleanup_uncertain")].reduce((a,b)=>a.length>=b.length?a:b);
+const LONGEST_LATE_DETAIL=[engineErrorDetail("timed_out"),engineErrorDetail("cancelled"),engineErrorDetail("evidence_unavailable"),engineErrorDetail("connection_lost"),engineErrorDetail("cleanup_uncertain")].reduce((a,b)=>a.length>=b.length?a:b);
+
+/** A read that gave nothing says why and what to do next: the failure's own words, or what its code means. */
+const LATE_READ = "The page did not answer this read in time. Take a screenshot, or read again with a longer timeoutMs.";
+const unavailable = (errorCode: EngineErrorCode, detail = errorCode === "timed_out" ? LATE_READ : engineErrorDetail(errorCode)): EngineObservation => ({ state: "unavailable", errorCode, detail });
+// What covers a target is the bare name of a page element, not a reason.
+const unread = (error: unknown): EngineObservation => unavailable(engineErrorCode(error), error instanceof EngineError && error.code !== "target_covered" ? error.detail : undefined);
 
 const postconditionKind=(action:EngineInputAction):Exclude<EnginePostcondition,{state:'not_requested'}>['kind']=>
   action.kind==='set_files'?'files':action.kind==='resize'?'viewport':
@@ -156,7 +162,7 @@ export class SessionEngine {
       const index = this.queue.indexOf(item);
       if (index !== -1) {
         this.queue.splice(index, 1); this.bytes -= bytes; context.dispose();
-        record.complete({ ...this.cancelled(item), reason: context.cancellation!, errorCode: context.cancellation! });
+        record.complete(this.cancelled(item, context.cancellation));
         if (item.host) item.host.values.length = 0;
       }
     });
@@ -182,7 +188,7 @@ export class SessionEngine {
     if (options.beforeRead) item.beforeRead = options.beforeRead;
     void context.aborted.then(() => {
       const index = this.queue.indexOf(item);
-      if (index !== -1) { this.queue.splice(index, 1); context.dispose(); complete({ state: "unavailable", errorCode: context.cancellation! }); }
+      if (index !== -1) { this.queue.splice(index, 1); context.dispose(); complete(unavailable(context.cancellation!)); }
     });
     this.pump(); return result;
   }
@@ -199,7 +205,7 @@ export class SessionEngine {
     this.queue.push(item);
     void context.aborted.then(() => {
       const index = this.queue.indexOf(item);
-      if (index !== -1) { this.queue.splice(index, 1); context.dispose(); complete({ state: "unavailable", errorCode: context.cancellation! }); }
+      if (index !== -1) { this.queue.splice(index, 1); context.dispose(); complete(unavailable(context.cancellation!)); }
     });
     this.pump(); return result;
   }
@@ -216,16 +222,17 @@ export class SessionEngine {
     this.queue.push(item);
     void context.aborted.then(() => {
       const index = this.queue.indexOf(item);
-      if (index !== -1) { this.queue.splice(index, 1); context.dispose(); complete({ state: "unavailable", errorCode: context.cancellation! }); }
+      if (index !== -1) { this.queue.splice(index, 1); context.dispose(); complete(unavailable(context.cancellation!)); }
     });
     this.pump(); return result;
   }
-  stop(): Promise<void> {
+  /** `cause` is what a call still under way is told; the default is that it was cancelled. */
+  stop(cause: Cancellation = "cancelled"): Promise<void> {
     if (this.stopping) return this.stopping;
     this.admission = "closed";
     this.watches.endAll("session_stopped");
-    this.active?.context.cancel();
-    this.cancelQueued();
+    this.active?.context.cancel(cause);
+    this.cancelQueued(cause);
     // Invoke immediately, independently of any held executor promise.
     this.stopping = Promise.resolve().then(() => this.executor.close()).catch(() => {
       this.admission = "quarantined"; this.stopping = undefined; throw new EngineError("cleanup_uncertain");
@@ -290,7 +297,7 @@ export class SessionEngine {
         try {
           if (!this.executor.screenshotAfterAction) throw new EngineError("unsupported_capability");
           observation = await this.executor.screenshotAfterAction(context, this.executor.bindPage(item.page.pageId), item.command.view);
-        } catch (error) { observation = { state: "unavailable", errorCode: engineErrorCode(error), ...(error instanceof EngineError && error.detail ? { detail: error.detail } : {}) }; }
+        } catch (error) { observation = unread(error); }
       }
       else if (!context.cancellation && (item.command.observe === "local" || item.command.observe === "document") && failure !== "previous_failed") {
         try {
@@ -300,11 +307,11 @@ export class SessionEngine {
           const budget = receiptObservationBudget(item.command.maxBytes,{sessionId:this.sessionId,commandId:item.command.commandId,state:"finished",reason:"timed_out",dispatch:"acknowledged",postcondition:{state:"unknown",kind:"navigation"},nextCommandId:Number.MAX_SAFE_INTEGER,page:item.page,steps,errorCode:"unsupported_capability",detail:failureDetail??LONGEST_LATE_DETAIL,stoppedAt:steps.length});
           observation = item.command.observe === "document" ? await this.documentAfterAction(context, page, budget, item.command.view?.scope) : this.executor.observeAfterAction ? await this.executor.observeAfterAction(context, page, budget) : await this.executor.observe(context, page, budget);
         }
-        catch (error) { observation = { state: "unavailable", errorCode: engineErrorCode(error), ...(item.command.observe === "document" && error instanceof EngineError && error.detail ? { detail: error.detail } : {}) }; }
+        catch (error) { observation = unread(error); }
       }
     })().catch(error => { failure = engineErrorCode(error); });
     const restarted = await this.reconcile(execution, context, () => { item.record.state = { commandId: item.record.id, state: "reconciling", dispatch: context.dispatch }; }, item.page);
-    if (restarted) observation = { state: "unavailable", errorCode: "timed_out" };
+    if (restarted) observation = unavailable("timed_out");
     // A timed-out optional read cannot rewrite already-known input effects.
     // Its own unavailable observation carries that timeout/cancellation.
     failure = actionPhaseFinished ? failure : context.cancellation ?? failure;
@@ -331,7 +338,7 @@ export class SessionEngine {
   private async runRead(item: ReadItem): Promise<void> {
     let observation: EngineObservation = { state: "unavailable", errorCode: "read_failed" };
     try { item.beforeRead?.(); }
-    catch (error) { item.complete({ state: "unavailable", errorCode: engineErrorCode(error) }); item.context.dispose(); this.active = undefined; this.pump(); return; }
+    catch (error) { item.complete(unread(error)); item.context.dispose(); this.active = undefined; this.pump(); return; }
     const readBudget=readObservationBudget(item.maxBytes);
     const budget:EngineObservationBudget=item.mode!=="records"?readBudget:{maxBytes:item.maxBytes,fits:value=>{
       if(value.state!=="available"&&value.state!=="incomplete")return readBudget.fits(value);
@@ -355,10 +362,10 @@ export class SessionEngine {
       : item.mode === 'records' && this.executor.readRecords ? this.executor.readRecords(item.context,page,budget,item.recordShape??'controls',item.scope,item.query)
       : this.executor.observe(item.context, page, budget, item.mode === "records", item.scope, item.query);
     }).then(value => { observation = item.mode === "records" ? this.records(value, item.page, item.maxBytes, item.previousSnapshotId, item.scope,item.recordShape) : value; }).catch(error => {
-      observation = { state: "unavailable", errorCode: engineErrorCode(error), ...(error instanceof EngineError && error.detail && error.code !== "target_covered" ? { detail: error.detail } : {}) };
+      observation = unread(error);
     });
     await this.reconcile(execution, item.context, () => undefined, item.page);
-    item.complete(item.context.cancellation ? { state: "unavailable", errorCode: item.context.cancellation } : observation);
+    item.complete(item.context.cancellation ? unavailable(item.context.cancellation) : observation);
     item.context.dispose(); this.active = undefined; this.pump();
   }
   private records(observation: EngineObservation, page: EnginePageStamp, maxBytes: number, previousSnapshotId?: string, scope?: EngineTarget,shape:EngineRecordShape='controls'): EngineObservation {
@@ -421,10 +428,10 @@ export class SessionEngine {
     finally { dispose(); }
   }
   static RECOVERY_MS = 15_000;
-  private cancelled(item: QueueItem): EngineReceipt {
-    return { sessionId: this.sessionId, commandId: item.record.id, state: "finished", reason: "cancelled",
+  private cancelled(item: QueueItem, cause: Cancellation = "cancelled"): EngineReceipt {
+    return { sessionId: this.sessionId, commandId: item.record.id, state: "finished", reason: cause === "connection_lost" ? "rejected" : cause,
       dispatch: "not_started", postcondition: { state: "not_requested" }, nextCommandId: this.store.nextId,
-      page: item.page, steps: [], errorCode: "cancelled", observation: { state: "none" } };
+      page: item.page, steps: [], errorCode: cause, observation: { state: "none" } };
   }
   /** The operator takes the page: queued model actions are cancelled and an in-flight one finishes first. Reads continue. */
   async pause(reason: string): Promise<void> {
@@ -441,11 +448,11 @@ export class SessionEngine {
   }
   resume(): void { this.operator = undefined; }
   get operatorControl(): string | undefined { return this.operator; }
-  private cancelQueued(): void {
+  private cancelQueued(cause: Cancellation = "cancelled"): void {
     for (const item of this.queue.splice(0)) {
-      this.bytes -= item.bytes; item.context.cancel(); item.context.dispose();
-      if (item.kind === "command") { item.record.complete(this.cancelled(item)); if (item.host) item.host.values.length = 0; }
-      else item.complete({ state: "unavailable", errorCode: "cancelled" });
+      this.bytes -= item.bytes; item.context.cancel(cause); item.context.dispose();
+      if (item.kind === "command") { item.record.complete(this.cancelled(item, cause)); if (item.host) item.host.values.length = 0; }
+      else item.complete(unavailable(cause));
     }
   }
 }
