@@ -324,9 +324,8 @@ function pause(wait: Value, path: string, note: (text: string) => void): void {
     if (unit === undefined) continue;
     wait[to] = Math.round(given * unit); delete wait[key]; note(`${path}.${key} ${given} → ${path}.${to} ${wait[to] as number}`);
   }
-  // A pause has no condition to go on waiting for, and needs no limit of its own.
+  // A pause needs no limit of its own.
   if (typeof wait.ms === "number" && !condition) {
-    if (wait.keepWaiting !== undefined) { delete wait.keepWaiting; note(`${path}.keepWaiting dropped: ms alone always waits that long`); }
     if (typeof wait.timeoutMs === "number" && wait.timeoutMs >= wait.ms) { delete wait.timeoutMs; note(`${path}.timeoutMs dropped: ms alone is the whole wait`); }
   }
   const only = Object.keys(wait).filter(key => key !== "kind");

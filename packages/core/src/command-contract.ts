@@ -90,9 +90,9 @@ export type EngineWaitFor = Readonly<{
   /** settled, with nothing else: the page loaded and stopped changing. */
   state?: "attached" | "detached" | "visible" | "hidden" | "enabled" | "disabled" | "checked" | "unchecked" | "value" | "settled";
   timeoutMs?: number;
-  /** Wait the whole timeoutMs also on a page that stands still: for what comes from outside it, such as a job on a server. */
+  /** Wait the whole timeoutMs, or ms, also on a page that stands still: for what comes from outside it, such as a job on a server. */
   keepWaiting?: true;
-  /** Only this long, with no condition. */
+  /** Only this long, with no condition; more than 5 s of it ends once the page has stood still for 5 s. */
   ms?: number;
 }>;
 export const ENGINE_WAIT_STATES = ["attached", "detached", "visible", "hidden", "enabled", "disabled", "checked", "unchecked", "value", "settled"] as const;
@@ -157,6 +157,8 @@ export type EngineStepFacts = Readonly<{
   followed?: true;
   /** A point on a clipped screenshot: the clip, in page CSS pixels. The point was in pixels of that clip's image. */
   clip?: Readonly<{ x: number; y: number; width: number; height: number }>;
+  /** A wait of a set length that ended before it, and how to wait it all. */
+  endedEarly?: string;
   /** A wait that was not met: what the page shows instead. `nearest` are its lines closest to what was waited for
    * (untrusted page content). */
   seen?: Readonly<{ url?: string; title?: string; nearest?: readonly string[]; text?: string }>;
@@ -333,15 +335,15 @@ function wrongWait(why: string): EngineError {
 }
 function parseWaitFor(raw: unknown): EngineWaitFor {
   const value = exactObject(raw, ["url", "title", "text", "target", "value", "state", "timeoutMs", "ms", "keepWaiting"]);
+  if (value.keepWaiting !== undefined && typeof value.keepWaiting !== "boolean") throw new EngineError("invalid_arguments");
   if (value.ms !== undefined) {
-    if (Object.keys(value).length > 1) throw wrongWait("ms alone waits that long, with nothing beside it; for a condition give timeoutMs instead of ms");
-    return Object.freeze({ ms: boundedInteger(value.ms, 1, 120_000) });
+    if (Object.keys(value).some(key => key !== "ms" && key !== "keepWaiting")) throw wrongWait("ms alone waits that long, with only keepWaiting beside it; for a condition give timeoutMs instead of ms");
+    return Object.freeze({ ms: boundedInteger(value.ms, 1, 120_000), ...(value.keepWaiting === true ? { keepWaiting: true as const } : {}) });
   }
   if (value.state === "settled") {
     if (Object.keys(value).some(key => key !== "state" && key !== "timeoutMs")) throw wrongWait("state \"settled\" waits for the page alone: only timeoutMs goes with it");
     return Object.freeze({ state: "settled", ...(value.timeoutMs === undefined ? {} : { timeoutMs: boundedInteger(value.timeoutMs, 1, 120_000) }) });
   }
-  if (value.keepWaiting !== undefined && typeof value.keepWaiting !== "boolean") throw new EngineError("invalid_arguments");
   const output: Record<string, unknown> = value.keepWaiting === true ? { keepWaiting: true } : {};
   for (const key of ["url", "title", "text", "value"] as const) {
     if (value[key] !== undefined) output[key] = boundedString(value[key], 1024, key === "value");

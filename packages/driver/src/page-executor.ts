@@ -1267,7 +1267,12 @@ export class PageExecutor implements EngineExecutor {
 
   private async waitFor(context: CommandContext, page: EnginePageStamp, waitFor: EngineWaitFor, wholeCommand = false): Promise<EnginePostcondition> {
     if (waitFor.ms !== undefined) {
-      const until = performance.now() + waitFor.ms;
+      const from = performance.now(), until = from + waitFor.ms;
+      if (waitFor.ms > STILL_MS && waitFor.keepWaiting !== true && await this.stoodStill(context, page, from, until)) {
+        const seconds = (ms: number) => Number((ms / 1000).toFixed(1));
+        this.stepFacts = { ...this.stepFacts, endedEarly: `Waited ${seconds(performance.now() - from)} of ${seconds(waitFor.ms)} s: the page has stood still for ${STILL_MS / 1000} s with nothing loading. For what this page cannot show (a job on a server, another site), keepWaiting: true waits it all.` };
+        return { state: "met", kind: "condition", condition: "still" };
+      }
       while (performance.now() < until) await this.waitForCondition(context, context.deadline, Math.max(1, until - performance.now()));
       return { state: "met", kind: "condition", condition: "ms" };
     }
@@ -1302,9 +1307,22 @@ export class PageExecutor implements EngineExecutor {
         if (incomplete) throw incomplete;
         throw await this.unmet(context, page, waitFor, `Not there after ${((performance.now() - from) / 1000).toFixed(1)} s.`);
       }
-      if (!incomplete && waitFor.keepWaiting !== true && this.stillFor(page, pulses, STILL_MS, true))
+      // Stillness from before the wait says nothing: the click that led here may not have changed the page yet.
+      if (!incomplete && waitFor.keepWaiting !== true && performance.now() - from >= STILL_MS && this.stillFor(page, pulses, STILL_MS, true))
         throw await this.unmet(context, page, waitFor, `Not there, and the page has stood still with nothing loading for ${STILL_MS / 1000} s, so the wait ended after ${((performance.now() - from) / 1000).toFixed(1)} s. If it comes from outside the page (a job on a server), wait with keepWaiting: true.`);
     }
+  }
+  /** Whether the page stood still for STILL_MS before `until`. A page that cannot be looked at has not. */
+  private async stoodStill(context: CommandContext, page: EnginePageStamp, from: number, until: number): Promise<boolean> {
+    // What already turned as the wait began may be the work waited for, so it holds the wait however long it turns.
+    const pulses: PagePulses = { frames: new Map(), pending: new Map(), from };
+    try {
+      while (performance.now() < until) {
+        await this.pageChange(context, this.directory.stamp(page.pageId), pulses, 0, until);
+        if (performance.now() - from >= STILL_MS && this.stillFor(page, pulses, STILL_MS, true)) return true;
+      }
+    } catch (error) { if (context.cancellation) throw error; }
+    return false;
   }
   /** Until the page loaded and has not changed or fetched anything for a moment. A page that never rests is not a failure:
    * the wait ends at its limit and says so. */
@@ -1335,7 +1353,7 @@ export class PageExecutor implements EngineExecutor {
       const known = pulses.frames.get(key);
       const asked = pulses.pending.get(key) ?? (async () => {
         const contextId = await this.readonlyWorlds.context(binding);
-        const reply = await this.connection.wire.send("Runtime.evaluate", { expression: pulseExpression(known?.count ?? -1, pulseMs), contextId, awaitPromise: true, returnByValue: true, silent: true }, route);
+        const reply = await this.connection.wire.send("Runtime.evaluate", { expression: pulseExpression(known?.count ?? -1, pulseMs, pulses.from === undefined ? undefined : 15_000 + performance.now() - pulses.from), contextId, awaitPromise: true, returnByValue: true, silent: true }, route);
         const pulse = object(object(reply.result).value) as Partial<FramePulse>;
         if (typeof pulse.count !== "number" || typeof pulse.quietMs !== "number") return;
         pulses.frames.set(key, pulse as FramePulse);
@@ -3305,7 +3323,7 @@ const SETTLED_MS = 500, SETTLE_WAIT_MS = 8_000;
 const REPEATING_MS = 1_500;
 /** A wait looks at the page this often when the page announces nothing (a closed shadow root, a style rule). */
 const PULSE_MS = 1_000;
-type PagePulses = { frames: Map<string, FramePulse>; pending: Map<string, Promise<void>> };
+type PagePulses = { frames: Map<string, FramePulse>; pending: Map<string, Promise<void>>; /** When a wait of a set length began. */ from?: number };
 /** A wait's check that failed because the page moved under it, not because the request is wrong. */
 function retryableProbe(error: unknown): boolean {
   return !(error instanceof EngineError) || ["search_incomplete", "stale_target", "evidence_unavailable", "read_failed", "timed_out"].includes(error.code);

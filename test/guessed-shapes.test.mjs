@@ -62,8 +62,10 @@ test('a key action presses its keys, and a duration is in seconds',()=>{
 
 // Refused five times on 2026-12-24, each time costing a turn.
 test('a pause takes keepWaiting, and never ends as timed out for its own length',()=>{
-  runs([[{kind:'wait_for',ms:14000,keepWaiting:true},{kind:'wait_for',ms:14000}],[seq({kind:'reload'},{kind:'wait_for',ms:9000,keepWaiting:true}),seq({kind:'reload'},{kind:'wait_for',ms:9000})],[{kind:'wait_for',state:'settled',keepWaiting:true},{kind:'wait_for',state:'settled'}]]);
+  runs([[{kind:'wait_for',state:'settled',keepWaiting:true},{kind:'wait_for',state:'settled'}]]);
   const read=(action,extra)=>parseEngineCommand(act(action,extra).args.command);
+  assert.deepEqual(read({kind:'wait_for',ms:14000,keepWaiting:true}).action.waitFor,{ms:14000,keepWaiting:true});
+  assert.deepEqual(read({kind:'wait_for',ms:14000,keepWaiting:false}).action.waitFor,{ms:14000});
   assert.equal(read({kind:'wait_for',ms:120000},{timeoutMs:120000}).action.waitFor.ms,115000);
   assert.equal(read({kind:'wait_for',ms:20000},{timeoutMs:20000}).timeoutMs,30000);
   assert.equal(read({kind:'wait_for',ms:20000},{timeoutMs:25000}).timeoutMs,25000);

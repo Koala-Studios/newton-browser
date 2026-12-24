@@ -250,6 +250,16 @@ export class SessionEngine {
     if (previous?.state === "finished" && previous.reason === "completed" && (previous.postcondition.state === "met" || previous.postcondition.state === "not_requested")) return;
     throw new EngineError("previous_failed");
   }
+  /** The step, its fixed wait made a whole one when what comes after it leaves the page: the caller then waits for something
+   * this page cannot show, such as a save to reach the site it opens next. */
+  private wholeWait(actions: readonly EngineInputAction[], index: number): EngineInputAction {
+    const action = actions[index]!, pause = (step: EngineInputAction) => "waitFor" in step && step.waitFor?.ms !== undefined ? step.waitFor : undefined;
+    const waitFor = pause(action);
+    if (!waitFor) return action;
+    const queued = this.queue.flatMap(item => item.kind !== "command" ? [] : item.command.action.kind === "sequence" ? item.command.action.steps : [item.command.action]);
+    const next = [...actions.slice(index + 1), ...queued].find(step => step.kind !== "wait_for" || !pause(step));
+    return next && ["navigate", "reload", "back", "forward"].includes(next.kind) ? { ...action, waitFor: { ...waitFor, keepWaiting: true } } as EngineInputAction : action;
+  }
   private async run(item: QueueItem, context: CommandContext): Promise<void> {
     const steps: EngineStepReceipt[] = [];
     let observation: EngineObservation = { state: "none" };
@@ -267,7 +277,7 @@ export class SessionEngine {
             context.checkpoint();
             if (index === 0 && item.command.afterPrevious) this.requirePrevious(item.command.commandId);
             const stepPage = index === 0 && !item.command.afterPrevious ? item.page : this.executor.bindPage(item.page.pageId);
-            postcondition = await this.executor.act(context, stepPage, actions[index]!, item.host);
+            postcondition = await this.executor.act(context, stepPage, this.wholeWait(actions, index), item.host);
             context.checkpoint();
             steps.push({ index, dispatch: context.since(mark), postcondition, ...this.executor.takeStepFacts?.() });
           if (postcondition.state !== "met" && postcondition.state !== "not_requested") { stoppedAt = index; break; }
