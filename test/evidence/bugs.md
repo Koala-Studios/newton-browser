@@ -3903,3 +3903,12 @@ person looking at it and would have left the window behind; there, the window mu
 A session started at 390 was laid out at 375. The size check allowed for a classic scrollbar, so nothing reported it.
 Scrollbars are hidden below 500 and come back above it. An add-on from before this refuses the command in a borrowed
 tab; the page then stays as it was.
+
+## Guessed calls were refused, or did something else — 2026-12-24
+
+Of 2,148 calls agents made in two days, five waits with `ms` and `keepWaiting` were refused with only "does not match the
+tool's schema", and a sequence stopped halfway at `keys: ["Meta+a"]`. Two clicks on `:has-text()` selectors answered
+`search_incomplete`, which says to retry, because the frames were checked before the selector. A pause of 120 s in a command
+of 120 s ended as timed out. Writing out the shapes of the tools the models are trained on showed worse: a `key` action
+typed its chord as text and a wait of two seconds lasted two milliseconds, both reported as completed.
+Regression: guessed-shapes, plain-commands. Replayed, 2,139 of those calls are read exactly as before and none is lost.

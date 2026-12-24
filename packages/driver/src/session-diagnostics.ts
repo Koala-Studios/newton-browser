@@ -13,6 +13,18 @@ export type NetworkEntry = { requestId: string; pageId: string; frame?: string; 
 
 const CONSOLE_MAX = 500, NETWORK_MAX = 500, TEXT_MAX = 2000, URL_MAX = 2048;
 
+/** A pattern matches as written; and, as other tools take expressions and globs, `a|b` is either and `*` or `.*` any run of
+ * characters. Fixed pieces are searched in order: linear, with nothing compiled from agent input. */
+function shows(text: string, pattern: string): boolean {
+  if (text.includes(pattern)) return true;
+  if (!/[|*\\]/u.test(pattern)) return false;
+  return pattern.split("|").some(way => {
+    const pieces = way.replace(/^\^|\$$/gu, "").split(/\.?\*+/u).map(piece => piece.replace(/\\(.)/gu, "$1")).filter(Boolean);
+    let from = 0;
+    return pieces.length > 0 && pieces.every(piece => { const at = text.indexOf(piece, from); from = at + piece.length; return at !== -1; });
+  });
+}
+
 /**
  * Console and network records for one session, collected only after the session asks
  * for them: enabling the Runtime domain is observable to pages, so nothing is enabled
@@ -104,7 +116,7 @@ export class SessionDiagnostics {
   readConsole(options: { level?: ConsoleEntry["level"]; pattern?: string; limit: number; clear?: boolean; pageId?: string }) {
     const pattern = options.pattern?.toLowerCase();
     const matching = this.console.filter(entry => (!options.level || entry.level === options.level) && (!options.pageId || entry.pageId === options.pageId)
-      && (!pattern || entry.text.toLowerCase().includes(pattern)));
+      && (!pattern || shows(entry.text.toLowerCase(), pattern)));
     const entries = newest(matching, options.limit);
     const result = { entries, ...(matching.length > entries.length ? { omitted: matching.length - entries.length } : {}), ...(this.consoleDropped ? { dropped: this.consoleDropped } : {}) };
     if (options.clear) { this.console = []; this.consoleDropped = 0; }
@@ -114,7 +126,7 @@ export class SessionDiagnostics {
   readNetwork(options: { urlPattern?: string; failedOnly?: boolean; limit: number; pageId?: string }) {
     const pattern = options.urlPattern?.toLowerCase();
     const matching = [...this.network.values()].filter(entry => (!options.pageId || entry.pageId === options.pageId)
-      && (!pattern || entry.url.toLowerCase().includes(pattern)) && (!options.failedOnly || entry.failed !== undefined || (entry.status ?? 0) >= 400));
+      && (!pattern || shows(entry.url.toLowerCase(), pattern)) && (!options.failedOnly || entry.failed !== undefined || (entry.status ?? 0) >= 400));
     const entries = newest(matching, options.limit);
     return { entries, ...(matching.length > entries.length ? { omitted: matching.length - entries.length } : {}), ...(this.networkDropped ? { dropped: this.networkDropped } : {}) };
   }

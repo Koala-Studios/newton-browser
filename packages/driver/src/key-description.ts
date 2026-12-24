@@ -21,6 +21,7 @@ const NAMED_KEYS: Readonly<Record<string, NamedKey>> = Object.freeze({
   Space: { code: "Space", vk: 32, text: " " },
 });
 
+/** Other names of a key, compared without case, spaces, `_` or `-`: "ctrl", "CTRL", "Page_Down", "page-down". */
 const KEY_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   AltGraph: "Alt",
   Cmd: "Meta",
@@ -34,8 +35,10 @@ const KEY_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   Return: "Enter",
   Right: "ArrowRight",
   Up: "ArrowUp",
-  " ": "Space",
+  Super: "Meta", Win: "Meta", Windows: "Meta", Opt: "Alt", Spacebar: "Space", PgUp: "PageUp", PgDn: "PageDown", PgDown: "PageDown", KPEnter: "Enter",
 });
+const keyName = (name: string): string => name.toLowerCase().replace(/[\s_-]+/gu, "");
+const KEY_BY_NAME = new Map([...["Alt", "Control", "Meta", "Shift"], ...Object.keys(NAMED_KEYS)].map(key => [keyName(key), key] as const).concat(Object.entries(KEY_ALIASES).map(([name, key]) => [keyName(name), key] as const)));
 
 const PRINTABLE_CODES: Readonly<Record<string, readonly [string, number]>> = Object.freeze({
   "-": ["Minus", 189], "=": ["Equal", 187], "[": ["BracketLeft", 219], "]": ["BracketRight", 221],
@@ -88,7 +91,8 @@ export function keyDescriptor(input: unknown, modifiers = 0): KeyDescriptor {
 
 export function normalizeKey(input: unknown): string {
   const raw = String(input ?? "");
-  return KEY_ALIASES[raw] ?? raw;
+  if (raw.length === 1) return raw === " " ? "Space" : raw;
+  return /^f\d{1,2}$/iu.test(raw) ? raw.toUpperCase() : KEY_BY_NAME.get(keyName(raw)) ?? raw;
 }
 
 function isModifierKey(key: string): key is ModifierKey {

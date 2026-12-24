@@ -38,7 +38,7 @@ test("a FAQ heading click reaches dispatch past a 0x0 sandbox frame; a collapsed
       action: { kind: "click", target: { kind: "semantic", role: "heading", name: "Is there a money-back guarantee?" } } } }));
     assert.equal(click.dispatch, "acknowledged", JSON.stringify(click));
     const notCss = text(await engine.call("browser.act", { sessionId, command: { commandId: click.nextCommandId,
-      action: { kind: "click", target: { kind: "selector", selector: 'h3:has-text("Shipping")' } } } }));
+      action: { kind: "click", target: { kind: "selector", selector: 'main > h3:has-text("Shipping")' } } } }));
     assert.equal(notCss.errorCode, "invalid_arguments", JSON.stringify(notCss));
     assert.match(notCss.detail, /not valid CSS/);
     const expanded = text(await engine.call("browser.document.read", { sessionId, scope: panel })).observation;

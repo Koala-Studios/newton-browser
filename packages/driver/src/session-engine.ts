@@ -15,6 +15,7 @@ const postconditionKind=(action:EngineInputAction):Exclude<EnginePostcondition,{
   action.kind==='wait_for'||(('waitFor' in action)&&action.waitFor)?'condition':'visible';
 
 export interface EngineExecutor {
+  readonly lastCaptureId?: string | undefined;
   bindPage(pageId?: string): EnginePageStamp;
   /** `host` carries host-only values (a saved sign-in fill) beside the command; it is never part of the command. */
   act(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition>;
@@ -82,6 +83,7 @@ export class SessionEngine {
     return "To see what an action did, put observe: \"screenshot\" in its command: the picture comes with the receipt, without this call.";
   }
   get nextCommandId(): number { return this.store.nextId; }
+  get lastCaptureId(): string | undefined { return this.executor.lastCaptureId; }
   get state(): string { return this.admission; }
   /** Nothing running or queued, no watch open and no person at the controls. */
   get idle(): boolean { return this.active === undefined && !this.queue.length && this.operator === undefined && !this.watches.open; }

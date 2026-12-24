@@ -278,6 +278,7 @@ export function boundedInteger(value: unknown, min: number, max: number): number
   if (!Number.isSafeInteger(value) || Number(value) < min || Number(value) > max) throw new EngineError("invalid_arguments");
   return Number(value);
 }
+const NOT_CSS = /:(?:has-text|text|text-is|text-matches|contains|nth-match)\(|:visible\b|>>|^\s*(?:text|xpath|role|css)=|^\s*\/\//u;
 export function parseEngineTarget(raw: unknown): EngineTarget {
   const value = exactObject(raw, ["kind", "ref", "snapshotId", "selector", "role", "name", "exact"]);
   if (value.kind === "ref") {
@@ -286,6 +287,9 @@ export function parseEngineTarget(raw: unknown): EngineTarget {
   }
   if (value.kind === "selector") {
     exactObject(raw, ["kind", "selector"]);
+    // Playwright's and jQuery's own additions are never CSS; what is quoted is a value and may hold anything.
+    if (typeof value.selector === "string" && NOT_CSS.test(value.selector.replace(/"[^"]*"|'[^']*'/gu, "\"\""))) throw new EngineError("invalid_arguments", undefined,
+      `Selector ${JSON.stringify(value.selector.slice(0, 80))} is not valid CSS (:has-text(), text=, xpath= and >> are not CSS). Name the element by its text: {"kind":"semantic","role":"button","name":"Save","exact":false}, or use a CSS selector or a ref.`);
     return Object.freeze({ kind: "selector", selector: boundedString(value.selector, 1024) });
   }
   if (value.kind === "semantic") {
@@ -317,14 +321,17 @@ function parseEdit(raw:unknown):EngineEdit {
     ...(value.suffix===undefined?{}:{suffix:boundedString(value.suffix,4096,true)}),
     ...(value.occurrence===undefined?{}:{occurrence:boundedInteger(value.occurrence,1,65536)})});
 }
+function wrongWait(why: string): EngineError {
+  return new EngineError("invalid_arguments", undefined, `A wait is refused: ${why}. Examples: {"kind":"wait_for","text":"Saved","timeoutMs":8000}, {"kind":"wait_for","ms":2000}, {"kind":"wait_for","state":"settled"}.`);
+}
 function parseWaitFor(raw: unknown): EngineWaitFor {
   const value = exactObject(raw, ["url", "title", "text", "target", "value", "state", "timeoutMs", "ms", "keepWaiting"]);
   if (value.ms !== undefined) {
-    exactObject(raw, ["ms"]);
+    if (Object.keys(value).length > 1) throw wrongWait("ms alone waits that long, with nothing beside it; for a condition give timeoutMs instead of ms");
     return Object.freeze({ ms: boundedInteger(value.ms, 1, 120_000) });
   }
   if (value.state === "settled") {
-    exactObject(raw, ["state", "timeoutMs"]);
+    if (Object.keys(value).some(key => key !== "state" && key !== "timeoutMs")) throw wrongWait("state \"settled\" waits for the page alone: only timeoutMs goes with it");
     return Object.freeze({ state: "settled", ...(value.timeoutMs === undefined ? {} : { timeoutMs: boundedInteger(value.timeoutMs, 1, 120_000) }) });
   }
   if (value.keepWaiting !== undefined && typeof value.keepWaiting !== "boolean") throw new EngineError("invalid_arguments");
@@ -337,9 +344,9 @@ function parseWaitFor(raw: unknown): EngineWaitFor {
   if (value.state !== undefined) output.state = value.state;
   if (value.timeoutMs !== undefined) output.timeoutMs = boundedInteger(value.timeoutMs, 1, 120_000);
   // Without a target a state applies to text: hidden or detached waits for the text to go away.
-  if (value.state !== undefined && value.target === undefined && !(value.text !== undefined && (value.state === "hidden" || value.state === "detached"))) throw new EngineError("invalid_arguments");
-  if ((value.state === "value") !== (value.value !== undefined)) throw new EngineError("invalid_arguments");
-  if (value.target === undefined && value.url === undefined && value.title === undefined && value.text === undefined) throw new EngineError("invalid_arguments");
+  if (value.state !== undefined && value.target === undefined && !(value.text !== undefined && (value.state === "hidden" || value.state === "detached"))) throw wrongWait(`state ${JSON.stringify(value.state)} needs the element as target`);
+  if ((value.state === "value") !== (value.value !== undefined)) throw wrongWait("value and state \"value\" go together, with a target");
+  if (value.target === undefined && value.url === undefined && value.title === undefined && value.text === undefined) throw wrongWait("nothing to wait for");
   return Object.freeze(output as EngineWaitFor);
 }
 function parseClick(raw: unknown): EngineClick {

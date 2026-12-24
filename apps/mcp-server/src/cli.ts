@@ -27,12 +27,37 @@ import { MAX_MCP_IN_FLIGHT_REQUESTS, MAX_MCP_LINE_BYTES, MODERN_MCP_PROTOCOL_VER
 import { EngineHost } from "./browser-runtime/engine-host.ts";
 import { createDefaultEngineHost } from "./browser-runtime/default-engine-host.ts";
 import { callBridge, startSocketBridge } from "./socket-bridge.ts";
+import { ENGINE_TOOL_CATALOG, toolNamed } from "./engine-mcp.ts";
 
 export { NEWTON_BROWSER_VERSION };
 const MINIMUM_NODE_RANGE = PACKAGE_METADATA.nodeRange;
 const MINIMUM_NODE_MAJOR = PACKAGE_METADATA.nodeMajor;
 
+/** Runs a command of the `newton-browser` executable; false starts the MCP server, which is what no command means. */
 export async function handleUtilityCommand(args: string[]): Promise<boolean> {
+  const command = args[0];
+  // Names other servers give the same start.
+  if (command === undefined || args.length === 1 && ["mcp", "serve", "server", "stdio"].includes(command)) return false;
+  if (args.length > 1 && command !== "identity" && args.slice(1).some(arg => arg === "--help" || arg === "-h")) {
+    process.stdout.write(`${usageOf(command) || utilityHelp()}\n`);
+    return true;
+  }
+  try {
+    // A tool named as the command (newton-browser screenshot '{…}') is a call of it.
+    if (await runUtilityCommand(!COMMANDS.has(command) && toolNamed(command) ? ["call", ...args] : args)) return true;
+  } catch (error) {
+    // A refused command shows how it is written.
+    const usage = /_invalid_(?:arguments|json)$/u.test((error as { code?: string } | undefined)?.code ?? "") ? usageOf(command) : "";
+    if (usage) (error as Error).message += `\nUsage:\n${usage}`;
+    throw error;
+  }
+  // Anything else used to start the MCP server, which waits on stdin and says nothing.
+  throw Object.assign(new Error(`unknown_command: ${command.slice(0, 80)}\n\n${utilityHelp()}`), { code: "unknown_command" });
+}
+const COMMANDS = new Set(["adapter", "bridge", "call", "tools", "help", "setup", "doctor", "source", "identity", "install"]);
+const usageOf = (command: string): string => utilityHelp().split("\n").filter(line => line.startsWith(`  newton-browser ${command} `) || line === `  newton-browser ${command}`).join("\n");
+
+async function runUtilityCommand(args: string[]): Promise<boolean> {
   if(args[0]==='adapter'){
     const operation=args[1];
     if(!['prepare','setup','status','update','recover'].includes(operation??''))throw utilityError('adapter_invalid_arguments');
@@ -97,17 +122,27 @@ export async function handleUtilityCommand(args: string[]): Promise<boolean> {
   }
   if (args[0] === "call") {
     const tool = args[1];
-    if (!tool || !/^browser\.[a-z.]{1,64}$/u.test(tool)) throw utilityError("call_invalid_arguments");
+    if (!tool || !/^[\w.-]{1,100}$/u.test(tool)) throw utilityError("call_invalid_arguments");
     const json = args[2] !== undefined && !args[2].startsWith("--") ? args[2] : undefined;
-    const flags = parseUtilityFlags(args.slice(json === undefined ? 2 : 3), new Set(["--out"]));
+    const { out: into, fields } = callFlags(args.slice(json === undefined ? 2 : 3));
     let toolArguments: unknown;
     try { toolArguments = JSON.parse(json === "-" ? fs.readFileSync(0, "utf8") : json ?? "{}"); }
     catch { throw utilityError("call_invalid_json"); }
+    if (Object.keys(fields).length) {
+      if (!toolArguments || typeof toolArguments !== "object" || Array.isArray(toolArguments) || Object.keys(fields).some(key => key in (toolArguments as object))) throw utilityError("call_invalid_arguments");
+      toolArguments = { ...toolArguments, ...fields };
+    }
     const directory = ensureConfigDirectory(configDirectory());
-    const out = path.resolve(flags.single("--out") ?? path.join(directory, "bridge-images"));
+    const out = path.resolve(into ?? path.join(directory, "bridge-images"));
     const result = await callBridge({ directory, tool, args: toolArguments, out });
     process.stdout.write(`${JSON.stringify(result.output)}\n`);
     if (result.isError) process.exitCode = 1;
+    return true;
+  }
+  if (args[0] === "tools" && args.length <= 2) {
+    const tool = args[1] === undefined ? undefined : ENGINE_TOOL_CATALOG.find(entry => entry.name === toolNamed(args[1]));
+    if (args[1] !== undefined && !tool) throw utilityError("tools_invalid_arguments");
+    process.stdout.write(tool ? `${JSON.stringify(tool, null, 2)}\n` : `${ENGINE_TOOL_CATALOG.map(entry => `${entry.name}  ${entry.description.split(/(?<=[.:]) /u)[0]}`).join("\n")}\n`);
     return true;
   }
   if (args[0] === "--help" || args[0] === "-h" || args[0] === "help") {
@@ -191,7 +226,7 @@ export async function handleUtilityCommand(args: string[]): Promise<boolean> {
     process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
     return true;
   }
-  if (args.length === 1 && (args[0] === "--version" || args[0] === "-v")) {
+  if (args.length === 1 && ["--version", "-v", "-V", "version"].includes(args[0]!)) {
     process.stdout.write(`${NEWTON_BROWSER_VERSION}\n`);
     return true;
   }
@@ -241,7 +276,8 @@ function utilityHelp(): string {
     "",
     "Bridge, when an agent's MCP connection dropped (Unix socket in the data directory, bearer token):",
     "  newton-browser bridge",
-    "  newton-browser call <tool> ['<json>' | -] [--out DIRECTORY]",
+    "  newton-browser call <tool> ['<json>' | -] [--<argument> VALUE …] [--out DIRECTORY]",
+    "  newton-browser tools [tool]  (the tools a call takes, or one tool's arguments)",
     "",
     "Diagnostics:",
     "  newton-browser doctor [--live]",
@@ -266,6 +302,25 @@ function parseUtilityFlags(
     values.set(name, value);
   }
   return Object.freeze({ single: (name: string) => values.get(name) });
+}
+
+/** A call's arguments as flags: `--session-id s1 --full-page` is `{"sessionId":"s1","fullPage":true}`. */
+function callFlags(args: readonly string[]): { out?: string; fields: Record<string, unknown> } {
+  const fields: Record<string, unknown> = {};
+  let out: string | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const [, name, written] = /^--([a-zA-Z][\w-]{0,60})(?:=([\s\S]*))?$/u.exec(args[index]!) ?? [];
+    if (!name) throw utilityError("call_invalid_arguments");
+    const value = written ?? (args[index + 1] !== undefined && !args[index + 1]!.startsWith("--") ? args[++index] : undefined);
+    const key = name.replace(/-([a-z])/gu, (_all, letter: string) => letter.toUpperCase());
+    if (key === "out" ? !value || out !== undefined : key in fields) throw utilityError("call_invalid_arguments");
+    if (key === "out") { out = value; continue; }
+    let parsed: unknown = value ?? true;
+    // Numbers, true, false, objects and lists read as JSON; anything else is text.
+    if (value !== undefined && /^(?:-?\d{1,15}(?:\.\d+)?|true|false|[[{][\s\S]*)$/u.test(value)) try { parsed = JSON.parse(value); } catch { throw utilityError("call_invalid_json"); }
+    fields[key] = parsed;
+  }
+  return { ...(out === undefined ? {} : { out }), fields };
 }
 
 /**

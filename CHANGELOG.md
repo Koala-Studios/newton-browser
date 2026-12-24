@@ -7,6 +7,26 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Calls written the way other browser tools take them run: Claude's browser and computer tools (`action`, `coordinate`,
+  `{ name, input }` batches, `form_input`), Playwright MCP (`browser_fill_form`, `element` beside `ref`, `textGone`,
+  `button:has-text("Save")`) and OpenAI's computer tool (`scroll_x`, `keypress`). The result says how each was read, and the
+  tool schema is unchanged. What names no single thing, such as a point without its screenshot, is refused with the call to
+  send. Test: guessed-shapes.
+- The command line takes a tool by its shown name and arguments as flags (`newton-browser call browser_observe --session-id
+  s1`), lists them with `tools`, and shows the usage of a refused command. Test: guessed-shapes.
+
+### Fixed
+
+- `{ kind: "key", text: "cmd+a" }` presses the chord; it typed "cmd+a" into the field. `duration` and `time` are seconds, as
+  every other tool has them; `duration: 2` waited 2 ms.
+- `ms` with `keepWaiting` is that pause; it was refused. A pause as long as its command's timeout no longer ends as timed out.
+- `["Meta+a"]` is a chord; it failed halfway through a sequence. Key names are read in any case ("CTRL", "Page_Down").
+- A console or network `pattern` with `a|b` or `.*` finds what it says; it matched nothing.
+- `fill` on a native list chooses the option; it typed into the list.
+- An unknown command says so; it started the MCP server, which waited in silence.
+
 ## [0.8.3] - 2026-12-23
 
 ### Fixed

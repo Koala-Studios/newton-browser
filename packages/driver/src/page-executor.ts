@@ -345,6 +345,8 @@ export class PageExecutor implements EngineExecutor {
   private documentBytes = 0;
   private nextDocumentSnapshot = 1;
   private nextCapture = 1;
+  /** The newest screenshot points can be read from. */
+  get lastCaptureId(): string | undefined { return [...this.captures.keys()].at(-1); }
   private nextDialog = 1;
   private readonly dialogWaiters = new Set<(pageId: string) => void>();
   private readonly suspendedInputs = new Set<NativeInput>();
@@ -710,6 +712,8 @@ export class PageExecutor implements EngineExecutor {
       return this.resolver.inspect(context, field, { editable: true });
     });
     if(action.kind==='edit')return this.edit(context,binding,initial,action);
+    // A list has nothing to type: its value is one of its options.
+    if (action.kind === "fill" && initial.tag === "select") return this.select(context, binding, initial, action.value);
     if (!initial.focused && requiresEditable && action.kind !== "select") {
       await context.input(() => this.send(binding, "DOM.focus", { backendNodeId: binding.backendNodeId }));
     }

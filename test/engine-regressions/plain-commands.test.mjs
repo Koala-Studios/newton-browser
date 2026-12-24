@@ -67,6 +67,18 @@ test("commands the way agents write them run", { timeout: 60_000 }, async t => {
     await done({ kind: "sequence", steps: [{ kind: "click", target: { text: "Email" } }, { kind: "type", text: "a@b.co" }] });
     assert.equal(await evaluate("document.querySelector('#email').value"), "a@b.co");
 
+    // Calls of other browser tools do on the page what they say: a chord selects and is not typed, a form value chooses an option.
+    const whole = process.platform === "darwin" ? "cmd+a" : "ctrl+a";
+    await done({ kind: "browser_batch", actions: [{ name: "computer", input: { action: "left_click", selector: "#email" } }, { name: "computer", input: { action: "key", text: whole } }, { name: "computer", input: { action: "type", text: "b@c.co" } }, { name: "computer", input: { action: "key", text: "BackSpace BackSpace" } }] });
+    assert.equal(await evaluate("document.querySelector('#email').value"), "b@c.");
+    await done({ kind: "browser_fill_form", fields: [{ name: "Email", type: "textbox", selector: "#email", value: "d@e.co" }, { name: "Size", type: "combobox", selector: "select", value: "Small" }] });
+    assert.deepEqual(await evaluate("[document.querySelector('#email').value, document.querySelector('select').value]"), ["d@e.co", "Small"]);
+    await done({ kind: "form_input", selector: "select", value: "Large" });
+    assert.equal(await evaluate("document.querySelector('select').value"), "Large");
+    await evaluate("window.saved=0,document.querySelectorAll('button')[2].remove()");
+    await done({ kind: "click", target: { kind: "selector", selector: "button:has-text('Save')" } });
+    assert.equal(await evaluate("window.saved"), 1);
+
     await done({ kind: "wait_for", text: "More details", state: "visible", timeoutMs: 3000 });
     const from = performance.now();
     await done({ kind: "wait", ms: 400 });
