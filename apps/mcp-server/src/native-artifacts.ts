@@ -1,10 +1,10 @@
 import fs from "node:fs/promises";
-import type {Stats} from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {hashNativeFile} from "./native-file.ts";
+import {plainDirectory, publishDirectory, removeStage} from "./whole-file.ts";
 
 const execute = promisify(execFile);
 
@@ -23,12 +23,13 @@ export async function buildNativeRuntime(
   runtimeName: "node.exe" | "node",
 ): Promise<{ digest: string; directory: string; }> {
   if (runtimeName !== "node" && runtimeName !== "node.exe") throw new Error("native_install_arguments");
-  const canonicalRoot = await validateDirectory(root, "native_directory_invalid");
+  if (!path.isAbsolute(root)) throw new Error("native_directory_invalid");
+  const canonicalRoot = await plainDirectory(root, "native_directory_invalid");
   if (entry.length > MAX_BYTES) throw new Error("native_file_invalid");
   const digest = createHash("sha256").update(entry).digest("hex");
   const builds = path.join(canonicalRoot, "builds");
   await fs.mkdir(builds, { recursive: true });
-  const verifiedBuilds = await validateDirectory(builds, "native_directory_invalid");
+  const verifiedBuilds = await plainDirectory(builds, "native_directory_invalid");
   const directory = path.join(verifiedBuilds, digest);
   const verifyExisting = async () => {
     const directoryStat = await fs.lstat(directory);
@@ -62,15 +63,10 @@ export async function buildNativeRuntime(
       flag: "wx",
       mode: 0o600,
     });
-    try {
-      await fs.rename(stage, directory);
-    } catch (error) {
-      if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-      await verifyExisting();
-    }
+    if (!await publishDirectory(stage, directory)) await verifyExisting();
     return { digest, directory };
   } finally {
-    await removeStageFiles(stage, identity, verifiedBuilds, ["native-host.js", runtimeName, "build.json"]);
+    await removeStage(stage, identity, ["native-host.js", runtimeName, "build.json"]);
   }
 }
 
@@ -89,7 +85,8 @@ export async function buildNativeLauncher(
     throw new Error("native_install_arguments");
   }
   if (sourceBytes.length > MAX_BYTES) throw new Error("native_file_invalid");
-  const canonicalRoot = await validateDirectory(root, "native_directory_invalid");
+  if (!path.isAbsolute(root)) throw new Error("native_directory_invalid");
+  const canonicalRoot = await plainDirectory(root, "native_directory_invalid");
   const script = process.platform !== "win32";
   if (script && (!path.isAbsolute(runtimePath) || path.relative(path.join(canonicalRoot, "builds"), runtimePath).startsWith("..") || /['\n\0]/u.test(runtimePath))) {
     throw new Error("native_install_arguments");
@@ -98,7 +95,7 @@ export async function buildNativeLauncher(
   const sourceDigest = createHash("sha256").update(sourceBytes).update(script ? `\0${runtimePath}` : "").digest("hex");
   const parent = path.join(canonicalRoot, "launchers");
   await fs.mkdir(parent, { recursive: true });
-  const verifiedParent = await validateDirectory(parent, "native_directory_invalid");
+  const verifiedParent = await plainDirectory(parent, "native_directory_invalid");
   const directory = path.join(verifiedParent, sourceDigest);
   const verifyExisting = async () => {
     const directoryStat = await fs.lstat(directory);
@@ -144,15 +141,10 @@ export async function buildNativeLauncher(
     const binaryDigest = await hashNativeFile(binaryPath);
     if (process.platform !== "win32") await fs.chmod(binaryPath, 0o700);
     await fs.writeFile(metadataPath, JSON.stringify({ sourceDigest, binaryDigest }) + "\n", { flag: "wx", mode: 0o600 });
-    try {
-      await fs.rename(stage, directory);
-    } catch (error) {
-      if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-      await verifyExisting();
-    }
+    if (!await publishDirectory(stage, directory)) await verifyExisting();
     return path.join(directory, launcherName);
   } finally {
-    await removeStageFiles(stage, identity, verifiedParent, ["launcher.cjs", "sea.json", launcherName, "launcher.json"]);
+    await removeStage(stage, identity, ["launcher.cjs", "sea.json", launcherName, "launcher.json"]);
   }
 }
 
@@ -173,36 +165,4 @@ async function runSeaBuild(config: string): Promise<void> {
     maxBuffer: SEA_BUILD_MAX_BUFFER,
     env: environment,
   });
-}
-
-async function validateDirectory(target: string, errorCode: string): Promise<string> {
-  if (!path.isAbsolute(target)) throw new Error(errorCode);
-  const resolved = path.resolve(target);
-  const stat = await fs.lstat(resolved);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(errorCode);
-  const canonical = await fs.realpath(resolved);
-  if (canonical !== resolved) throw new Error(errorCode);
-  return canonical;
-}
-
-async function removeStageFiles(
-  stage: string,
-  identity: Stats,
-  expectedParent: string,
-  files: readonly string[],
-): Promise<void> {
-  const current = await fs.lstat(stage).catch(error => { if (error.code === "ENOENT") return undefined; throw error; });
-  if (!current) return;
-  const resolvedStage = await fs.realpath(stage);
-  const resolvedParent = await fs.realpath(expectedParent);
-  const expectedParentPath = path.resolve(expectedParent);
-  if (resolvedParent !== expectedParentPath) throw new Error("native_stage_changed");
-  if (resolvedStage !== path.resolve(stage) || path.dirname(resolvedStage) !== expectedParentPath) throw new Error("native_stage_changed");
-  if (!current.isDirectory() || current.isSymbolicLink() || current.ino !== identity.ino || current.dev !== identity.dev) {
-    throw new Error("native_stage_changed");
-  }
-  for (const file of files) {
-    await fs.unlink(path.join(stage, file)).catch(error => { if (error.code !== "ENOENT") throw error; });
-  }
-  await fs.rmdir(stage);
 }

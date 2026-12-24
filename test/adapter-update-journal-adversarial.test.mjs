@@ -81,7 +81,7 @@ test("a failed journal write retains the prior recovery snapshot and poisons lat
     await assert.rejects(journal.transition("publishing", record.next));
     assert.deepEqual(journal.read(), record);
     await assert.rejects(journal.transition("publishing", record.next), /recovery_required/);
-    assert.deepEqual((await fs.readdir(root)).filter((name) => name.startsWith("update-") && name.endsWith(".stage")), []);
+    assert.deepEqual((await fs.readdir(root)).filter((name) => name.endsWith(".stage")), []);
   } finally {
     await journal.close();
   }

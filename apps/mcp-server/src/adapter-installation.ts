@@ -1,11 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
+import { plainDirectory, publishWhole } from "./whole-file.ts";
 import type { AdapterInstallation } from "./adapter-update.ts";
 
 export type AdapterControl = Pick<AdapterInstallation, "quiesce" | "reload" | "waitBootstrap" | "smoke">;
 export async function readAdapterBuilds(directory:string,staged:string):Promise<{root:string;oldCode:Buffer;newCode:Buffer}>{
-  const root = await checkedDirectory(directory), stage = await checkedDirectory(staged);
+  const root = await plainDirectory(directory, "adapter_path_invalid"), stage = await plainDirectory(staged, "adapter_path_invalid");
   const currentManifest = await checkedFile(path.join(root, "manifest.json"), 16 * 1024);
   const stagedManifest = await checkedFile(path.join(stage, "manifest.json"), 16 * 1024);
   const current=JSON.parse(currentManifest.toString()),candidate=JSON.parse(stagedManifest.toString());
@@ -25,21 +26,11 @@ export function adapterCodeInstallation(root:string,oldCode:Buffer,newCode:Buffe
     async validateBuild(digest) { if (digest !== next || !versions.has(digest)) throw new Error("adapter_build_changed"); },
     async currentDigest() { return hash(await checkedFile(path.join(root, "worker.js"), 1024 * 1024)); },
     async publish(digest) {
-      if (await checkedDirectory(root) !== root) throw new Error("adapter_path_changed");
+      await plainDirectory(root, "adapter_path_invalid");
       const code = versions.get(digest); if (!code || hash(code) !== digest) throw new Error("adapter_build_unknown");
-      const filename = path.join(root, `worker-${randomUUID()}.stage`);
-      const handle = await fs.open(filename, "wx");
-      try{
-        try { await handle.writeFile(code); await handle.sync(); } finally { await handle.close(); }
-        await fs.rename(filename, path.join(root, "worker.js"));
-      }finally{await fs.unlink(filename).catch(error=>{if(error.code!=='ENOENT')throw error;});}
+      await publishWhole(path.join(root, "worker.js"), code);
     },
   };
-}
-async function checkedDirectory(directory: string): Promise<string> {
-  const resolved = path.resolve(directory), canonical = await fs.realpath(resolved);
-  if (canonical !== resolved || (await fs.lstat(resolved)).isSymbolicLink()) throw new Error("adapter_path_invalid");
-  return canonical;
 }
 async function checkedFile(filename: string, cap: number): Promise<Buffer> {
   const stat = await fs.lstat(filename);

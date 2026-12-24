@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {plainDirectory} from './whole-file.ts';
 
 type Manifest={name:string;description:string;path:string;type:'stdio';allowed_origins:string[]};
 const invalid=()=>new Error('native_registration_changed');
@@ -54,11 +55,7 @@ export async function removeNativeRegistrationFile(root:string,destination:strin
   await fs.unlink(destination);
 }
 
-async function ownedDirectory(directory:string):Promise<string>{
-  const absolute=path.resolve(directory),stat=await fs.lstat(absolute);
-  if(!stat.isDirectory()||stat.isSymbolicLink()||stat.uid!==process.getuid?.()||(stat.mode&0o022)!==0||await fs.realpath(absolute)!==absolute)throw invalid();
-  return absolute;
-}
+const ownedDirectory=(directory:string)=>plainDirectory(directory,'native_registration_changed','shared');
 
 async function ensureRegistrationDirectory(directory:string):Promise<string>{
   const absolute=path.resolve(directory);
