@@ -5,7 +5,7 @@ export type NodeBinding = Readonly<{
   documentGeneration: number; backendNodeId: number;
 }>;
 interface Frame { id: string; parentId?: string; route: string; documentGeneration: number; loaderId: string; }
-interface Page { id: string; frames: Map<string, Frame>; root: string; title?: string; url?: string; openerPageId?: string; }
+interface Page { id: string; frames: Map<string, Frame>; root: string; title?: string; url?: string; openerPageId?: string; framesLeft?: number; }
 interface Snapshot { id: string; refs: string[]; }
 
 /** The authority for document lifetimes, bounded tab metadata and public references. */
@@ -64,9 +64,12 @@ export class PageDirectory {
   }
   detachFrame(pageId: string, frameId: string, route: string): void {
     const page = this.pages.get(pageId);
+    if (page) page.framesLeft = this.framesLeft(pageId) + 1;
     if (!page || page.frames.get(frameId)?.route !== route) return;
     this.removeDescendants(page, frameId); page.frames.delete(frameId); this.pruneRefs();
   }
+  /** How many frames left the page so far, those that never showed a document included. */
+  framesLeft(pageId: string): number { return this.pages.get(pageId)?.framesLeft ?? 0; }
   removePage(pageId: string, endedBecause?: string): void {
     const existed = this.pages.delete(pageId);
     if (existed && endedBecause) {

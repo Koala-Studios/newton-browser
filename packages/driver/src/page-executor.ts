@@ -282,6 +282,8 @@ const ACTION_SCREENSHOT_BYTES = 1_536 * 1024;
 const JPEG_QUALITIES = [80, 60, 40] as const;
 // Frames must be still this long before a screenshot proves its masks.
 const FRAME_QUIET_MS = 300;
+/** How long a capture waits for that on a page whose frames keep changing. */
+const FRAME_CHURN_MS = 1_000;
 // How long a read waits for a hidden borrowed tab to render a frame before reading what is there.
 const HIDDEN_FRAME_MS = 1500;
 // Shadow-root children fetched natively per read to find closed roots.
@@ -2338,9 +2340,12 @@ export class PageExecutor implements EngineExecutor {
     const capture=async(observed:boolean)=>{
       for(let attempt=0;;attempt++){
         if(attempt||this.freshFrames()||this.pendingAttachments.size)await this.frameQuiet(context);
+        const frames=this.lastFrameChange;
         try{return await this.captureScreenshot(context,page,budgetValue,rawOptions,false,observed);}
         catch(error){
-          const phase=error instanceof EngineError?error.phase:undefined;
+          // A frame that left while it was asked fails its own way.
+          const left=this.lastFrameChange!==frames&&(frameLeft(error)||error instanceof EngineError&&error.code==='evidence_unavailable')&&this.directory.stamp(page.pageId).documentGeneration===page.documentGeneration;
+          const phase=left?'frame_churn':error instanceof EngineError?error.phase:undefined;
           if(phase!=='frame_churn'&&phase!=='geometry'||context.cancellation)throw error;
           if(attempt>=6||context.deadline-performance.now()<FRAME_QUIET_MS*3){
             if(phase==='geometry')throw new EngineError('stale_target',undefined,'the page kept scrolling or resizing during capture; retry may help');
@@ -2420,7 +2425,8 @@ export class PageExecutor implements EngineExecutor {
         if(!regions.some(existing=>existing.x===mapped.x&&existing.y===mapped.y&&existing.width===mapped.width&&existing.height===mapped.height))regions.push(mapped);
         if(regions.length>32)throw new EngineError('work_limit');
       }
-    return {regions,frames:discovered.frames};
+    // How many frames left counts too: one that came and went between the two searches was seen by neither.
+    return {regions,frames:discovered.frames,left:this.directory.framesLeft(page.pageId)};
     };
     const collected=await collectRegions(),regions=collected.regions;
     const shoot=(format:'png'|'jpeg',quality?:number)=>context.read(()=>this.send(root,"Page.captureScreenshot",{
@@ -2471,7 +2477,7 @@ export class PageExecutor implements EngineExecutor {
       // and rebuild all evidence once, sharing the original cancellation/deadline.
       if(beyondViewport&&!recaptured&&!this.pendingAttachments.size&&!this.freshFrames()){
         const after=await again;
-        if(!this.pendingAttachments.size&&!this.freshFrames()&&JSON.stringify(collected.frames)===JSON.stringify(after.frames))return this.captureScreenshot(context,page,budget,rawOptions,true,observed);
+        if(!this.pendingAttachments.size&&!this.freshFrames()&&JSON.stringify(collected.frames)===JSON.stringify(after.frames)&&collected.left===after.left)return this.captureScreenshot(context,page,budget,rawOptions,true,observed);
       }
       // Its last messages would take node ids from the capture that follows.
       await again.catch(()=>undefined);
@@ -2592,13 +2598,18 @@ export class PageExecutor implements EngineExecutor {
     if (!this.pendingFrames.has(frameId)) this.pendingFrames.set(frameId, performance.now());
     this.loadingFrames.add(frameId);
   }
-  /** Wait, within the command budget, until no frame has changed for FRAME_QUIET_MS and none is attaching. */
+  /** Wait, within the command budget, until no frame has changed for FRAME_QUIET_MS and none is attaching. Frames that
+   * go on changing leave no such moment: then until just after a change, when the next one is furthest away. */
   private async frameQuiet(context: CommandContext): Promise<void> {
-    for(;;){
+    const from=performance.now();
+    for(let seen=this.lastFrameChange;;){
       context.checkpoint();
-      const wait=Math.max(this.freshFrames()||this.pendingAttachments.size?50:0,this.lastFrameChange+FRAME_QUIET_MS-performance.now());
+      const coming=this.freshFrames()||this.pendingAttachments.size;
+      const wait=Math.max(coming?50:0,this.lastFrameChange+FRAME_QUIET_MS-performance.now());
       if(wait<=0||context.deadline-performance.now()<wait+FRAME_QUIET_MS)return;
-      await context.read(()=>new Promise(resolve=>setTimeout(resolve,Math.min(wait,100))));
+      if(!coming&&performance.now()-from>FRAME_CHURN_MS&&this.lastFrameChange!==seen)return;
+      if(!coming)seen=this.lastFrameChange;
+      await this.waitForCondition(context,context.deadline,Math.min(wait,100));
     }
   }
   /** A frame that has not committed within ten seconds is treated as abandoned; one that loads nothing is not waited for. */
