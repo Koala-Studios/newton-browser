@@ -173,11 +173,23 @@ const HIT_TARGET = `function(x,y){
   const ancestors=target=>{const found=new Set();for(let node=up(target),depth=0;node&&depth<256;depth++,node=up(node))found.add(node);return found;};
   const at=node=>{const range=node.ownerDocument.createRange();range.selectNodeContents(node);for(const rect of range.getClientRects())if(x>=rect.left&&x<=rect.right&&y>=rect.top&&y<=rect.bottom)return true;return false;};
   const slottedHere=(ancestor,target)=>[...ancestor.childNodes].some(child=>child.assignedSlot&&within(child,target)&&at(child));
+  const controls='a[href],button,input:not([type=hidden]),select,textarea,summary,[contenteditable=true],[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[role=tab],[role=menuitem],[role=option],[role=dialog],[role=alertdialog]';
+  // A design system hides the real checkbox or radio under the one it draws: its label, or, when the real one
+  // is not to be seen, a box of its own that holds no other control. A click there is a click on it.
+  const drawnFor=(hit,target)=>{
+    if(!(target.localName==='input'&&/^(checkbox|radio)$/.test(target.type)||/^(checkbox|radio|switch)$/.test(target.getAttribute('role')||'')))return false;
+    const pressable=hit.closest(controls);
+    for(const label of target.labels||[])if(within(hit,label)&&(!pressable||!within(pressable,label)))return true;
+    let box=target.parentElement;
+    while(box&&!within(hit,box))box=box.parentElement;
+    const style=getComputedStyle(target),unseen=Number(style.opacity)===0||Number(style.zIndex)<0||style.clipPath!=='none'||style.clip!=='auto';
+    return unseen&&!!box&&box!==target.ownerDocument.body&&[...box.querySelectorAll(controls)].every(item=>item===target);
+  };
   let target=this;
   for(let depth=0;depth<32;depth++){
     const root=target.getRootNode(),hit=root.elementFromPoint(x,y);
     if(!hit)return false;
-    if(hit!==target&&!within(hit,target)&&!(ancestors(target).has(hit)&&slottedHere(hit,target)))return describe(hit);
+    if(hit!==target&&!within(hit,target)&&!(ancestors(target).has(hit)&&slottedHere(hit,target))&&!drawnFor(hit,target))return describe(hit);
     if(!root.host)return true;
     target=root.host;
   }
@@ -788,18 +800,21 @@ export class PageExecutor implements EngineExecutor {
       // fabricated and the site's file-change handling runs normally.
       if(!chooser&&(facts.tag!=='input'||facts.type!=='file'||facts.disabled||(!facts.multiple&&paths.length>1)))throw new EngineError('target_not_editable');
       checkFile(()=>prepared.assertUnchanged());
-      await context.input(()=>this.send(binding,'DOM.setFileInputFiles',{backendNodeId:binding.backendNodeId,files:prepared.paths}));
-      checkFile(()=>prepared.assertUnchanged());
       const resolved=await context.read(()=>this.send(binding,'DOM.resolveNode',{backendNodeId:binding.backendNodeId}));
       const objectId=string(object(resolved.object).objectId);if(!objectId)throw new EngineError('stale_target');
-      let names:string[];
+      let names:string[],seenId='';
       try{
-        const result=await context.read(()=>this.send(binding,'Runtime.callFunctionOn',{objectId,functionDeclaration:"function(chooser){if(this.localName!=='input'||this.type!=='file'||!this.isConnected&&!chooser)return null;const count=this.files.length;return {count,names:count>8?[]:Array.from(this.files).map(file=>file.name.slice(0,1024))};}",arguments:[{value:chooser}],returnByValue:true,silent:true}));
+        // Uploaders take the files in their own handler, then empty the field or put a fresh one in its place, so what it
+        // held is noted as the page is told of it.
+        seenId=string(object((await context.read(()=>this.send(binding,'Runtime.callFunctionOn',{objectId,functionDeclaration:"function(){const seen={files:null},note=()=>{seen.files??=Array.from(this.files).map(file=>file.name.slice(0,1024));};for(const type of ['input','change'])this.addEventListener(type,note,{capture:true,once:true});return seen;}",returnByValue:false,silent:true}))).result).objectId);
+        await context.input(()=>this.send(binding,'DOM.setFileInputFiles',{backendNodeId:binding.backendNodeId,files:prepared.paths}));
+        checkFile(()=>prepared.assertUnchanged());
+        const result=await context.read(()=>this.send(binding,'Runtime.callFunctionOn',{objectId,functionDeclaration:"function(chooser,seen){const names=seen&&seen.files;if(names)return {count:names.length,names:names.length>8?[]:names};if(this.localName!=='input'||this.type!=='file'||!this.isConnected&&!chooser)return null;const count=this.files.length;return {count,names:count>8?[]:Array.from(this.files).map(file=>file.name.slice(0,1024))};}",arguments:[{value:chooser},seenId?{objectId:seenId}:{value:null}],returnByValue:true,silent:true}));
         if(result.exceptionDetails)throw new EngineError('evidence_unavailable');
         const accepted=object(object(result.result).value);
         if(!Array.isArray(accepted.names)||!accepted.names.every(name=>typeof name==='string')||accepted.count!==accepted.names.length)throw new EngineError('evidence_unavailable');
         names=accepted.names as string[];
-      }finally{void Promise.resolve().then(()=>this.send(binding,'Runtime.releaseObject',{objectId})).catch(()=>{});}
+      }finally{for(const id of seenId?[objectId,seenId]:[objectId])void Promise.resolve().then(()=>this.send(binding,'Runtime.releaseObject',{objectId:id})).catch(()=>{});}
       this.localField=binding;this.localFileNames=[...names];
       return {state:JSON.stringify(names)===JSON.stringify(prepared.names)?'met':'not_met',kind:'files'};
     }finally{prepared.close();}
@@ -2678,8 +2693,13 @@ export class PageExecutor implements EngineExecutor {
     return { state: "not_requested" };
   }
   private async clickAt(context: CommandContext, page: EnginePageStamp, action: EngineClickAt): Promise<EnginePostcondition> {
-    const marked = await this.markedPoint(context, page, action);
-    const at = marked && !("lost" in marked) ? { ...marked.point, clip: marked.clip } : await this.capturePoint(context, page, action, marked?.lost);
+    // A move presses nothing: where the control it was on has changed, been covered or left, it goes to the point itself.
+    const presses = action.kind !== "move";
+    const marked = await this.markedPoint(context, page, action).catch((error: unknown) => {
+      if (presses || context.cancellation || !(error instanceof EngineError)) throw error;
+      return undefined;
+    });
+    const at = marked && !("lost" in marked) ? { ...marked.point, clip: marked.clip } : await this.capturePoint(context, page, action, marked?.lost, presses);
     let point = await this.framePoint(context, this.directory.binding(page, 1), at.x, at.y);
     // Name what is under the point before input changes it, so a point in the wrong frame of reference shows.
     const hit = await this.pointHit(context, page, point);
@@ -2687,7 +2707,7 @@ export class PageExecutor implements EngineExecutor {
     const starts = this.navigationStarts;
     const move = () => context.input(() => this.send(point.binding, "Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 }));
     await move();
-    if (marked && !("lost" in marked)) {
+    if (presses && marked && !("lost" in marked)) {
       // The pointer arriving can move the control (a hover effect, late content); go after it before anything is pressed.
       for (let place: { x: number; y: number } = at, tries = 0; ; tries++) {
         const now = await this.findMarked(context, page, action.captureId, marked.from, true);

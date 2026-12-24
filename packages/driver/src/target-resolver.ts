@@ -85,6 +85,7 @@ interface TargetResolverContext {
     frames(pageId: string): readonly EnginePageStamp[];
     parent(page: EnginePageStamp): EnginePageStamp | undefined;
     route(binding: NodeBinding): string;
+    publish(bindings: readonly NodeBinding[]): { refs: readonly string[] };
   };
   send(binding: NodeBinding, method: string, params: RecordValue): Promise<RecordValue>;
   pendingAttachments(): number;
@@ -121,6 +122,25 @@ const ROLES_PRESENT = `function(){
 export function frameLeft(error: unknown): boolean {
   return !(error instanceof EngineError) || error.code === "search_incomplete" || error.code === "stale_target";
 }
+/** Matches an ambiguous target names by ref. */
+const CANDIDATES = 6;
+/** For each argument: whether it shows, its middle in the window, how it reads, and the argument before it that holds it (its own middle on this one). */
+const CANDIDATE_FACTS = `function(...items){
+  const up = node => node.assignedSlot || node.parentNode || node.host || null;
+  const holds = (outer, node) => { for (let depth = 0; node && depth < 512; depth++) { if (node === outer) return true; node = up(node); } return false; };
+  const shown = items.map(item => { const rect = item.getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && (!item.checkVisibility || item.checkVisibility({ visibilityProperty: true })); });
+  return items.map((item, index) => {
+    const rect = item.getBoundingClientRect(), x = Math.round(rect.left + rect.width / 2), y = Math.round(rect.top + rect.height / 2);
+    let inPrevious = -1;
+    // Only where a click on the outer one lands on this one anyway.
+    for (let other = index - 1; other >= 0 && inPrevious < 0; other--) if (shown[other] && item !== items[other] && holds(items[other], item)) {
+      const outer = items[other].getBoundingClientRect(), midX = outer.left + outer.width / 2, midY = outer.top + outer.height / 2;
+      if (midX >= rect.left && midX <= rect.right && midY >= rect.top && midY <= rect.bottom) inPrevious = other;
+    }
+    const text = String(item.getAttribute('aria-label') || item.innerText || item.getAttribute('title') || item.getAttribute('name') || '').replace(/\\s+/g, ' ').trim().slice(0, 60);
+    return { shown: shown[index], x, y, inView: x >= 0 && y >= 0 && x < innerWidth && y < innerHeight, inPrevious, text };
+  });
+}`;
 type SemanticNode = { binding: NodeBinding; name: string };
 const REMOVED = "The element was removed from the page; observe again.";
 const quoted = (value: string): string => JSON.stringify(value.length > 80 ? `${value.slice(0, 79)}…` : value);
@@ -219,8 +239,7 @@ export class TargetResolver {
       }
       const ids = Array.isArray(result.nodeIds) ? result.nodeIds : [];
       count += ids.length;
-      if (count > 1 && !firstOfMany) throw new EngineError("ambiguous", undefined, `Selector ${quoted(target.selector)} matches more than one element; make it match one, or act on a ref from observe.`);
-      const wanted = firstOfMany?.candidates ? READ_CANDIDATE_LIMIT : 1;
+      const wanted = !firstOfMany ? CANDIDATES : firstOfMany.candidates ? READ_CANDIDATE_LIMIT : 1;
       for (const id of ids) {
         if (matches.length >= wanted) break;
         const described = await context.read(() => this.sendBinding(base, "DOM.describeNode", { nodeId: id }));
@@ -231,6 +250,7 @@ export class TargetResolver {
     const unread = loading ?? (skipped ? `${skipped} frame(s) were being replaced.` : undefined);
     if (!matches.length) throw new EngineError(unread ? "search_incomplete" : "not_found", undefined, `${unread ? `${unread} ` : ""}No element matches selector ${quoted(target.selector)}.`);
     if (firstOfMany) { firstOfMany.count += count; firstOfMany.candidates?.push(...matches); }
+    else if (count > 1) return this.oneOf(context, matches, count, `Selector ${quoted(target.selector)} matches ${count} elements`);
     return matches[0]!;
   }
   /** As written first: Chromium compares the name in the renderer, so only matching nodes cross the connection. Then as
@@ -244,21 +264,42 @@ export class TargetResolver {
     if ((target.exact || target.role === "control") && target.name) {
       const written = await this.search(context, page, axRoles, target.name, firstOfMany !== undefined || leaveOut);
       const found = written.nodes.filter(node => node.name === target.name);
-      if (found.length) return this.choose(found, target, firstOfMany);
+      if (found.length) return this.choose(context, found, target, firstOfMany);
     }
     const all = await this.search(context, page, axRoles, undefined, firstOfMany !== undefined || leaveOut);
-    // Any control named by part of its text: the one that reads exactly so comes before those that contain it.
-    const whole = target.role === "control" && !target.exact ? all.nodes.filter(node => nameKey(node.name).toLocaleLowerCase() === nameKey(target.name).toLocaleLowerCase()) : [];
+    // Named by part of its text: the one that reads exactly so comes before those that contain it.
+    const whole = !target.exact ? all.nodes.filter(node => nameKey(node.name).toLocaleLowerCase() === nameKey(target.name).toLocaleLowerCase()) : [];
     const found = whole.length ? whole : all.nodes.filter(node => nameMatches(node.name, target.name, target.exact));
-    if (found.length) return this.choose(found, target, firstOfMany);
+    if (found.length) return this.choose(context, found, target, firstOfMany);
     const incomplete = [loading, all.incomplete].filter(Boolean).join(" ");
     throw new EngineError(incomplete ? "search_incomplete" : "not_found", undefined, `${incomplete ? `${incomplete} ` : ""}${missingDetail(all.nodes, target, roles)}`);
   }
-  private choose(found: readonly SemanticNode[], target: Extract<EngineTarget, { kind: "semantic" }>, firstOfMany: { count: number; candidates?: NodeBinding[] } | undefined): NodeBinding {
+  private async choose(context: CommandContext, found: readonly SemanticNode[], target: Extract<EngineTarget, { kind: "semantic" }>, firstOfMany: { count: number; candidates?: NodeBinding[] } | undefined): Promise<NodeBinding> {
     if (firstOfMany) { firstOfMany.count += found.length; firstOfMany.candidates?.push(...found.slice(0, READ_CANDIDATE_LIMIT).map(node => node.binding)); return found[0]!.binding; }
-    if (found.length > 1) throw new EngineError("ambiguous", undefined,
-      `${found.length} elements with role ${target.role} match ${quoted(readableName(target.name))}: ${listed(found)}. Act on a ref from observe, or use a selector.`);
-    return found[0]!.binding;
+    if (found.length === 1) return found[0]!.binding;
+    return this.oneOf(context, found.map(node => node.binding), found.length, `${found.length} elements with role ${target.role} match ${quoted(readableName(target.name))}`, listed(found));
+  }
+  /** Several matches for an action: the only one that shows, or the innermost when each holds the next (one click reaches
+   * them all). Otherwise refuses, naming each by a ref to act on next and where it is, so nothing has to be read again. */
+  private async oneOf(context: CommandContext, bindings: readonly NodeBinding[], count: number, what: string, names?: string): Promise<NodeBinding> {
+    const first = bindings.slice(0, CANDIDATES);
+    let facts: RecordValue[] = [];
+    if (first.every(binding => this.directory.route(binding) === this.directory.route(first[0]!) && binding.frameId === first[0]!.frameId)) try {
+      const ids = await Promise.all(first.map(async binding => string(object((await context.read(() => this.sendBinding(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId }))).object).objectId)));
+      try {
+        if (ids.every(Boolean)) facts = array(object((await context.read(() => this.sendBinding(first[0]!, "Runtime.callFunctionOn", { objectId: ids[0], functionDeclaration: CANDIDATE_FACTS, arguments: ids.map(objectId => ({ objectId })), returnByValue: true, silent: true }))).result).value);
+      } finally { for (const objectId of ids) if (objectId) void this.sendBinding(first[0]!, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
+    } catch (error) { if (context.cancellation) throw error; }
+    if (count === first.length && facts.length === count) {
+      const shown = facts.map((fact, index) => ({ fact, index })).filter(({ fact }) => fact.shown === true);
+      if (shown.length && shown.every(({ fact }, at) => !at || fact.inPrevious === shown[at - 1]!.index)) return first[shown.at(-1)!.index]!;
+    }
+    const { refs } = this.directory.publish(first);
+    const each = refs.map((ref, index) => {
+      const fact = facts[index], text = string(fact?.text);
+      return `${ref}${text ? ` ${quoted(text)}` : ""}${!fact ? "" : fact.shown !== true ? " (hidden)" : ` at ${Number(fact.x)},${Number(fact.y)}${fact.inView === true ? "" : " (outside the window)"}`}`;
+    });
+    throw new EngineError("ambiguous", undefined, `${what}${facts.length || !names ? "" : `: ${names}`}. Act on one by its ref: ${each.join("; ")}${count > first.length ? `; and ${count - first.length} more` : ""}.`);
   }
   private async search(context: CommandContext, page: EnginePageStamp, axRoles: readonly string[], accessibleName: string | undefined, read: boolean): Promise<{ nodes: SemanticNode[]; incomplete?: string }> {
     // Every frame is searched at once, so frames that each withhold their reply cost one bound, not one each.
