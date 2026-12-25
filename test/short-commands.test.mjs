@@ -68,7 +68,7 @@ test("a task runs in a shell with short commands, and sessions of the same name 
   const second = await run("open", `${base}/`), id = /session (s\d+)\./u.exec(second.out)?.[1]; assert.ok(id, second.out);
   assert.match((await run("text", "-s", id)).out, /Save as draft/u); assert.match((await run("text")).out, /Order 42/u);
   // A name its worker gave is that worker's: opening again goes on in the same session.
-  await run("open", `${base}/`, "-s", "mine"); const again = await run("open", `${base}/done`, "-s", "mine");
+  const first = await run("open", `${base}/`, "-s", "mine", "--screenshot", "--text", "--out", path.join(root, "pics")); assert.equal(first.code, 0, first.out); assert.match(first.out, /picture .+\.png/u); const again = await run("open", `${base}/done`, "-s", "mine");
   assert.match(again.out, /session mine, already open/u); assert.match(again.out, /Order 42/u);
   assert.equal((await run("sessions")).out.trim().split("\n").length, 3); assert.equal((await run("close", "-s", "mine")).code, 0);
   assert.equal((await run("close", "-s", id)).code, 0); assert.equal((await run("close")).code, 0);

@@ -130,7 +130,7 @@ export async function runShortCommand(args: readonly string[], options: { direct
       const address = need(0, "an address"); write(`session ${name}, already open`);
       return runShortCommand(["goto", address, "-s", name, "--snapshot"], options);
     }
-    const { out: _out, browser: _browser, headed: _headed, headless: _headless, ...extra } = flags;
+    const { out: _out, browser: _browser, headed: _headed, headless: _headless, screenshot: pictured, snapshot: _snapshot, text: texted, fullPage, full, scale, ...extra } = flags;
     const started = await call("browser.session.start", { url: need(0, "an address"), ...extra });
     const id = String(started.sessionId);
     if (!taken) { fs.mkdirSync(names, { recursive: true, mode: 0o700 }); fs.writeFileSync(file, `${id}\n`, { mode: 0o600 }); }
@@ -139,6 +139,8 @@ export async function runShortCommand(args: readonly string[], options: { direct
     heading(observation);
     for (const node of list(observation.nodes).slice(0, 40)) write(controlLine(node));
     if (list(observation.nodes).length > 40 || observation.state === "incomplete") write("more: snapshot, find or text");
+    if (texted) write(String(object((await call("browser.document.read", { sessionId: id, maxBytes: 65_536 })).observation).text ?? ""));
+    if (pictured) pictures(await call("browser.screenshot", { sessionId: id, ...(fullPage || full ? { fullPage: true } : {}), ...(typeof scale === "string" ? { scale: Number(scale) } : {}) }));
     if (started.siteNote) write(`siteNote ${typeof started.siteNote === "string" ? started.siteNote : JSON.stringify(started.siteNote)}`);
     return true;
   }
