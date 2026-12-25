@@ -7,6 +7,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-24
+
+### Fixed
+
+- `back`, `forward`, `reload`, and keys and scrolls without a target wait for the page the step before them opened. They
+  ran before it had come: `back` went one page too far or nowhere, and the link's page opened after all. Found on a live site; every
+  version before did the same. Test: history-commits.
+- A sequence that stops at a step whose result did not come says so in words (`detail`), and that later steps did not run.
+- `account` on `browser.session.start` takes a single object too.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added

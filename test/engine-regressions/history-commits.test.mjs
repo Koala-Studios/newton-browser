@@ -19,7 +19,7 @@ const moves = [
 ];
 test('back, forward and scroll answer for what a busy page did', async () => {
   const temp = temporaryRoot('history-commits');
-  const server = http.createServer((req, res) => { res.setHeader('content-type', 'text/html'); res.end('<h1>page</h1>'); });
+  const server = http.createServer((req, res) => { res.setHeader('content-type', 'text/html'); setTimeout(() => res.end(req.url === '/one' ? '<h1>one</h1><a href="/slow">Slow</a>' : '<h1>page</h1><script>onkeydown=event=>{window.keyed=event.key}</script>'), req.url === '/slow' ? 600 : 0); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   let executor;
@@ -55,5 +55,15 @@ test('back, forward and scroll answer for what a busy page did', async () => {
     await busy(); assert.equal((await act({ kind: 'back' })).state, 'met');
     await busy(); assert.equal((await act({ kind: 'forward' })).state, 'met');
     assert.equal(await evaluate('location.pathname'), '/other');
+    // Dec 24: back right after a click on a link left the page before the link's page had come: it went one page too far
+    // or nowhere, and the link's page opened after all.
+    const link = { kind: 'click', target: { kind: 'semantic', role: 'link', name: 'Slow' } };
+    for (const [step, address] of [[{ kind: 'back' }, '/one'], [{ kind: 'reload' }, '/slow'], [{ kind: 'press', keys: ['x'] }, '/slow']]) {
+      assert.equal((await act({ kind: 'navigate', url: `${base}/one` })).state, 'met');
+      await act(link); assert.ok(['met', 'not_requested'].includes((await act(step)).state), step.kind);
+      if (step.kind === 'press') assert.equal(await evaluate('window.keyed'), 'x', 'the key went to the new page');
+      await new Promise(resolve => setTimeout(resolve, 900));
+      assert.equal(await evaluate('location.pathname'), address, step.kind);
+    }
   } finally { if (executor) await executor.close(); await new Promise(resolve => server.close(resolve)); temp.remove(); }
 });

@@ -45,7 +45,7 @@ test('sequences continue after input without an expectation and bind later steps
 test('a failed local postcondition identifies the stopped sequence step', async () => {
   const engine = new SessionEngine('sequence', executor(async () => ({ state: 'not_met', kind: 'value' })));
   const result = await engine.submit({ commandId: 1, observe: 'none', action: { kind: 'sequence', steps: [request(1).action, request(2).action] } });
-  assert.equal(result.steps.length, 1); assert.equal(result.stoppedAt, 0);
+  assert.equal(result.steps.length, 1); assert.equal(result.stoppedAt, 0); assert.match(result.detail, /steps\[0\].*after it did not run/u);
 });
 
 test('record deltas use document node identities, reset missing baselines, and never strand the read queue', async () => {

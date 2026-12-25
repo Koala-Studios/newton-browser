@@ -261,7 +261,7 @@ export class SessionEngine {
     let postcondition: EnginePostcondition = { state: "unknown", kind: "value" };
     let failure: ReturnType<typeof engineErrorCode> | undefined;
     let failureDetail: string | undefined;
-    let stoppedAt: number | undefined;
+    let stoppedAt: number | undefined, stopped: string | undefined;
     let actionPhaseFinished = false;
     const execution = (async () => {
         const actions = item.command.action.kind === "sequence" ? item.command.action.steps : [item.command.action];
@@ -275,7 +275,10 @@ export class SessionEngine {
             postcondition = await this.executor.act(context, stepPage, this.wholeWait(actions, index), item.host);
             context.checkpoint();
             steps.push({ index, dispatch: context.since(mark), postcondition, ...this.executor.takeStepFacts?.() });
-          if (postcondition.state !== "met" && postcondition.state !== "not_requested") { stoppedAt = index; break; }
+          if (postcondition.state !== "met" && postcondition.state !== "not_requested") { stoppedAt = index;
+              if (index < actions.length - 1) stopped = `Stopped at steps[${index}] (${actions[index]!.kind}), whose result did not come. The steps after it did not run.`;
+              break;
+            }
         } catch (error) {
           failure = context.cancellation ?? engineErrorCode(error);
           // Every failed step says why: the failure site's own detail, or what the code means.
@@ -321,7 +324,7 @@ export class SessionEngine {
     const reason = failure === "cancelled" || failure === "timed_out" ? failure : failure ? (context.dispatch === "not_started" ? "rejected" : "failed") : "completed";
     item.record.complete({ sessionId: this.sessionId, commandId: item.record.id, state: "finished", reason,
       dispatch: context.dispatch, postcondition, nextCommandId: this.store.nextId, page: item.page,
-      steps: [...steps], ...(failure ? { errorCode: failure, detail: failureDetail!, stoppedAt: steps.length ? steps.length - 1 : 0 } : stoppedAt === undefined ? {} : { stoppedAt }), observation,
+      steps: [...steps], ...(failure ? { errorCode: failure, detail: failureDetail!, stoppedAt: steps.length ? steps.length - 1 : 0 } : stoppedAt === undefined ? {} : { stoppedAt, ...(stopped ? { detail: stopped } : {}) }), observation,
       ...(restarted ? { pageRestarted: restarted } : {}) });
     context.dispose();
     if (item.host) item.host.values.length = 0;

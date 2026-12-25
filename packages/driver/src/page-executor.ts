@@ -722,7 +722,12 @@ export class PageExecutor implements EngineExecutor {
     const target = "target" in action && !host ? action.target : undefined, named = target !== undefined && target.kind !== "ref";
     const key = named ? JSON.stringify(target) : undefined, before = this.lastTarget;
     this.lastTarget = key;
-    if (!target && action.kind !== "click_at" && action.kind !== "move") return this.performSettled(context, page, action, host);
+    if (!target && action.kind !== "click_at" && action.kind !== "move") {
+      // The last step opened a page that has not come yet: this one is for that page. Gone back from before it came, it
+      // would open afterwards all the same.
+      if (PAGE_STEPS.has(action.kind) && this.leaving(page.pageId)) page = await this.awaitCommittedNavigation(context, page) ?? this.directory.stamp(page.pageId);
+      return this.performSettled(context, page, action, host);
+    }
     // What the page says at the end of the command needs a moment of its own.
     const from = performance.now(), until = Math.min(context.deadline - 750, from + TARGET_WAIT_MS), pulses: PagePulses = { frames: new Map(), pending: new Map() };
     this.watchRequests(page.pageId);
@@ -3656,6 +3661,8 @@ function literalPieces(url: string, pattern: string): boolean {
 
 /** A document still parsing after this long is stalled (a script that never loads): it returns as loading. */
 /** How long a step waits for its target at the most, and how long the page must have brought nothing new before it stops. */
+/** Steps for the page as a whole, not for a control on it. */
+const PAGE_STEPS = new Set<EngineInputAction["kind"]>(["back", "forward", "reload", "press", "scroll"]);
 const TARGET_WAIT_MS = 15_000, TARGET_STILL_MS = 1_000;
 /** Whether what stopped a step before any input can pass by itself: the element is not there yet, or not usable yet. */
 const mayCome = (error: unknown): boolean => error instanceof EngineError && (["not_found", "search_incomplete", "target_covered"].includes(error.code) || error.phase === NOT_YET);

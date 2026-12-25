@@ -228,3 +228,9 @@ test('a Playwright locator names its target, and one that says more is left to b
     assert.deepEqual(parseEngineCommand(act({kind:'click',target:written}).args.command).action.target,meant,written);
   for(const written of ["getByRole('button').first()","getByRole('button', { name: /^a.*b/ })"])assert.throws(()=>parseEngineCommand(act({kind:'click',target:written}).args.command),undefined,written);
 });
+
+test('one account may be given without a list',()=>{
+  const start=account=>normalizeToolArguments('browser.session.start',{url:'https://admin.example.com/store/acme',account}).args.account;
+  const one={url:'https://admin.example.com/store/acme'};
+  assert.deepEqual(start(one),[one]);assert.deepEqual(start([one]),[one]);
+});
