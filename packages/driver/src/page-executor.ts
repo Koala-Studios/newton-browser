@@ -5,7 +5,7 @@ import { type EngineView, ENGINE_ERRORS, EngineError, detachedDetail, readableNa
 import { CommandContext } from "./command-context.ts";
 import type { EngineConnection, EngineWire } from "./connection.ts";
 import { PageDirectory, type NodeBinding } from "./page-directory.ts";
-import { DRAWN_BOX, TargetResolver, frameLeft } from "./target-resolver.ts";
+import { DRAWN_BOX, NOT_YET, TargetResolver, frameLeft } from "./target-resolver.ts";
 import { NativeInput } from "./native-input.ts";
 import { readGeometry } from './geometry-reader.ts';
 import { OPEN_SHADOW_CHILDREN_FUNCTION, DOCUMENT_READ_FUNCTION, FRAME_SCOPE_FUNCTION, documentChunk, boundDocumentUtf8 } from "./document-reader.ts";
@@ -367,6 +367,16 @@ export class PageExecutor implements EngineExecutor {
   private readonly barless = new Set<string>();
   /** Document loads started in any frame, and the last one, so a click can say it started one. */
   private navigationStarts = 0;
+  /** Inputs that change nothing on the page by themselves: the pointer moved, a field focused, an element scrolled into view. */
+  private gentle = 0;
+  private lastInputAt = performance.now();
+  /** When the running command's first step began, and the document it began on. */
+  private commandFrom = 0;
+  private commandDocument: EnginePageStamp | undefined;
+  /** What the last command set off had not all come when its answer was due. */
+  private arriving = false;
+  /** What the last step named, to know the same control named again. */
+  private lastTarget: string | undefined;
   private lastNavigation: { pageId: string; frameId: string; top: boolean; url?: string } | undefined;
   /** What the current act met, for its step receipt. */
   private stepFacts: { -readonly [K in keyof EngineStepFacts]: EngineStepFacts[K] } | undefined;
@@ -614,6 +624,7 @@ export class PageExecutor implements EngineExecutor {
   async act(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
     if (host) this.personal = true;
     this.stepFacts = undefined;
+    if(!this.actionPages.has(context)){this.commandFrom=performance.now();this.commandDocument=page;this.watchRequests(page.pageId);}
     if(!this.actionPages.has(context))this.actionPages.set(context,new Set(this.directory.inventory().map(item=>item.pageId)));
     if (this.input) throw new EngineError("queue_full");
     this.localField = undefined;
@@ -628,7 +639,7 @@ export class PageExecutor implements EngineExecutor {
       },
     });
     this.input = input;
-    try { return await this.performSettled(context, page, action, host); }
+    try { return await this.performReady(context, page, action, host); }
     catch (error) {
       if (error instanceof EngineError && error.code === "dialog_opened") return { state: "unknown", kind: action.kind==='set_files'?'files':action.kind==='resize'?'viewport':'visible' };
       throw error;
@@ -675,6 +686,49 @@ export class PageExecutor implements EngineExecutor {
     const state = await context.read(() => this.send(this.directory.binding(page, 1), "Runtime.evaluate", { expression: "document.readyState", returnByValue: true, silent: true })).catch(() => undefined);
     const value = object(state?.result).value;
     return value === "loading" || value === "interactive";
+  }
+  /** A step waits for what it acts on: until it is on the page, usable and uncovered. Nothing is pressed or typed before,
+   * so looking again repeats no input. It gives up when the page has nothing more to bring: loaded, with nothing
+   * fetched, turning or new for a second, and five seconds past the last input, whose effect may be what is awaited. */
+  private async performReady(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
+    const target = "target" in action && !host ? action.target : undefined, named = target !== undefined && target.kind !== "ref";
+    const key = named ? JSON.stringify(target) : undefined, before = this.lastTarget;
+    this.lastTarget = key;
+    if (!target && action.kind !== "click_at" && action.kind !== "move") return this.performSettled(context, page, action, host);
+    // What the page says at the end of the command needs a moment of its own.
+    const from = performance.now(), until = Math.min(context.deadline - 750, from + TARGET_WAIT_MS), pulses: PagePulses = { frames: new Map(), pending: new Map() };
+    this.watchRequests(page.pageId);
+    // The last step's page is leaving, or its work is still going and this step names the same control: that one is the old one.
+    if (named) {
+      if (this.pendingNavigations.has(page.pageId)) page = await this.awaitCommittedNavigation(context, page) ?? page;
+      if (key === before) while (this.requests.openSince(page.pageId, this.lastInputAt - 50) && performance.now() < until) await this.waitForCondition(context, context.deadline, 50);
+      page = this.directory.stamp(page.pageId);
+    }
+    for (;;) {
+      const [inputs] = context.mark(), gentle = this.gentle, looked = performance.now();
+      try { return await this.performSettled(context, page, action, host); }
+      catch (error) {
+        const current = this.directory.stamp(page.pageId), moved = current.documentGeneration !== page.documentGeneration;
+        const pressed = context.mark()[0] - inputs > this.gentle - gentle;
+        if (pressed || context.cancellation || this.dialogOpen(page.pageId) || (moved ? !named : !mayCome(error))) throw error;
+        const now = performance.now();
+        if (now >= until || !moved && now - this.lastInputAt >= STILL_MS && this.stillFor(page, pulses, TARGET_STILL_MS, true, true)) throw error;
+        page = current;
+        await this.pageChange(context, page, pulses, Math.min(until, now + Math.min(500, Math.max(50, 2 * (now - looked)))), until);
+      } finally {
+        const waited = Math.round(performance.now() - from);
+        if (waited >= 1_000 && performance.now() - looked < waited - 500) this.stepFacts = { ...this.stepFacts, waitedMs: waited };
+      }
+    }
+  }
+  /** Has the browser report what the page's frames fetch, from now on. */
+  private watchRequests(pageId: string): void {
+    for (const frame of this.directory.frames(pageId)) {
+      try {
+        const route = this.directory.route(this.directory.binding(frame, 1));
+        if (this.requests.claim(route) && !this.diagnostics.isEnabled("network")) void this.connection.wire.send("Network.enable", { maxTotalBufferSize: 1, maxResourceBufferSize: 1 }, route).catch(() => undefined);
+      } catch { /* the frame left */ }
+    }
   }
   /** Some pages swap a plain field for their scripted one when it gets focus, or as their script starts. A field named by
    * role or selector is found again then, under the same name when its text role changed (searchbox to combobox); keys for
@@ -974,10 +1028,10 @@ export class PageExecutor implements EngineExecutor {
     if (facts.pointerInView === false) {
       await context.input(() => this.send(binding,"DOM.scrollIntoViewIfNeeded",{backendNodeId:binding.backendNodeId}));
       facts = await this.resolver.inspect(context,binding,{editable:false,pointer:true});
-      if (!facts.pointerInView) throw new EngineError("target_not_editable", undefined, OUT_OF_VIEW);
+      if (!facts.pointerInView) throw new EngineError("target_not_editable", NOT_YET, OUT_OF_VIEW);
     }
     const box = facts.bbox;
-    if (!box || box.width <= 0 || box.height <= 0) throw new EngineError("target_not_editable", undefined, "The element has no size to point at.");
+    if (!box || box.width <= 0 || box.height <= 0) throw new EngineError("target_not_editable", NOT_YET, "The element has no size to point at.");
     // A drawn box's middle may be off screen; pointerPoint checks the part that shows is what gets hit.
     if (!facts.drawn) await this.verifyHit(context, binding, box.x + box.width / 2, box.y + box.height / 2);
     const { x, y } = await this.pointerPoint(context, binding);
@@ -2341,20 +2395,52 @@ export class PageExecutor implements EngineExecutor {
       page = await this.awaitCommittedNavigation(context, page) ?? page;
       if (this.dialogOpen(page.pageId)) break;
       if (this.leaving(page.pageId)) return this.pendingNavigationView(page);
-      const until = Math.min(performance.now() + 2_000, context.deadline - 500);
-      while (performance.now() < until && await this.pageLoading(context, page)) await this.waitForCondition(context, context.deadline, 50);
+      await this.arrived(context, page);
       const root = this.directory.binding(this.directory.stamp(page.pageId), 1);
       // An infinite animation never finishes; a hidden page finishes none, so the wait has its own bound.
       await context.read(() => this.send(root, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, silent: true,
         expression: "Promise.race([new Promise(done=>setTimeout(done,500)),new Promise(done=>setTimeout(done,16)).then(()=>Promise.allSettled(document.getAnimations().filter(a=>a.playState==='running'&&Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished)))]).then(()=>true)" })).catch((error: unknown) => { if (context.cancellation) throw error; });
       if (!this.pendingNavigations.has(page.pageId) && this.directory.stamp(page.pageId).documentGeneration === page.documentGeneration) break;
     }
-    const observation = await this.screenshot(context, page, ACTION_SCREENSHOT_BYTES, view);
+    let observation: EngineObservation;
+    try { observation = await this.screenshot(context, page, ACTION_SCREENSHOT_BYTES, view); } finally { this.arriving = false; }
     const opened = this.actionPages.get(context);
     if (!opened || observation.state !== "available" && observation.state !== "incomplete") return observation;
     const inventory = this.directory.inventory(), current = inventory.find(item => item.pageId === page.pageId);
     const newPages = inventory.filter(item => !opened.has(item.pageId)).slice(0, 8).map(item => ({ ...item, ...(item.title ? { title: item.title.slice(0, 128) } : {}), ...(item.url ? { url: item.url.slice(0, 256) } : {}) }));
     return { ...observation, page, ...(current?.title ? { title: current.title.slice(0, 256) } : {}), ...(current?.url ? { url: current.url.slice(0, 1024) } : {}), ...(newPages.length ? { newPages } : {}) };
+  }
+  /** Waits for what the command set off: its document, what that or the page then fetches from its own site, and work the
+   * page shows as going on. Frames, other companies' servers and moving pictures are given a moment, not the whole time. */
+  private async arrived(context: CommandContext, page: EnginePageStamp): Promise<void> {
+    this.arriving = true;
+    const from = performance.now(), until = Math.min(from + ARRIVE_MS, context.deadline - 2_000), since = this.commandFrom;
+    const fresh = this.commandDocument?.pageId !== page.pageId || this.commandDocument.documentGeneration !== page.documentGeneration;
+    for (let calm = 0; performance.now() < until;) {
+      const waited = performance.now() - from, fetching = this.requests.openSince(page.pageId, since);
+      let busy = fetching === "own" || fetching === "other" && waited < 1_000;
+      if (!busy) busy = await this.pageLoading(context, page) && (waited < 2_000 || this.pendingNavigations.has(page.pageId) || await this.loadingDocument(context, page));
+      if (!busy) {
+        // One answer often sets off the next request, or is drawn a moment later.
+        if (this.requests.begunSince(page.pageId, since) && ++calm < 3) { await this.waitForCondition(context, context.deadline, 40); continue; }
+        busy = await this.atWork(context, page, fresh ? undefined : performance.now() - since) && waited < (fresh ? 4_000 : ARRIVE_MS);
+        if (!busy) { this.arriving = false; return; }
+      }
+      calm = 0;
+      await this.waitForCondition(context, context.deadline, 60);
+    }
+  }
+  /** Whether a frame in sight shows work going on: marked busy, or, on a page that was there before, something that began
+   * to turn within `turning` milliseconds. */
+  private async atWork(context: CommandContext, page: EnginePageStamp, turning: number | undefined): Promise<boolean> {
+    const asked = this.directory.frames(page.pageId).slice(0, FRAMES_ASKED).map(async frame => {
+      const binding = this.directory.binding(frame, 1), contextId = await this.readonlyWorlds.context(binding);
+      const reply = await this.connection.wire.send("Runtime.evaluate", { expression: pulseExpression(-1, 0, turning), contextId, awaitPromise: true, returnByValue: true, silent: true }, this.directory.route(binding));
+      const pulse = object(object(reply.result).value) as Partial<FramePulse>;
+      return pulse.small !== true && (pulse.working === true || turning !== undefined && pulse.running === true);
+    });
+    const found = asked.map(one => one.catch(() => false));
+    return context.read(() => Promise.race([Promise.all(found).then(all => all.includes(true)), new Promise<boolean>(resolve => { setTimeout(() => resolve(false), 500); })]));
   }
   async screenshot(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, rawOptions: unknown): Promise<EngineObservation> {
     await this.front(page);
@@ -2464,7 +2550,7 @@ export class PageExecutor implements EngineExecutor {
     // Read while the picture is encoded, so its controls are the ones it shows; the checks below refuse a page that moved.
     const marked = this.markControls(context, page, `c${this.nextCapture}`);
     void marked.catch(() => undefined);
-    const loading = await unfinished, data = result ? string(result.data) : "";
+    const loading = await unfinished || this.arriving, data = result ? string(result.data) : "";
     if (result && !data) throw new EngineError("evidence_unavailable");
     let masked: ReturnType<typeof maskCapturedPng> | undefined;
     if (data) { try { masked = maskCapturedPng(data, clip, regions); } catch { throw new EngineError("evidence_unavailable"); } }
@@ -2658,6 +2744,8 @@ export class PageExecutor implements EngineExecutor {
     });
     const operation = this.connection.wire.send(method, params, this.directory.route(binding));
     if (method.startsWith("Input.")) this.entered = true;
+    if (params.type === "mouseMoved" || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded") this.gentle++;
+    if (method.startsWith("Input.") || method.startsWith("Page.navigate") || method === "Page.reload") this.lastInputAt = performance.now();
     return method.startsWith("Input.") || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === 'DOM.setFileInputFiles' || ["Page.navigate", "Page.reload", "Page.navigateToHistoryEntry"].includes(method)
       ? this.dialogAware(operation, binding.pageId) : operation;
   }
@@ -3370,6 +3458,12 @@ function literalPieces(url: string, pattern: string): boolean {
 }
 
 /** A document still parsing after this long is stalled (a script that never loads): it returns as loading. */
+/** How long a step waits for its target at the most, and how long the page must have brought nothing new before it stops. */
+const TARGET_WAIT_MS = 15_000, TARGET_STILL_MS = 1_000;
+/** Whether what stopped a step before any input can pass by itself: the element is not there yet, or not usable yet. */
+const mayCome = (error: unknown): boolean => error instanceof EngineError && (["not_found", "search_incomplete", "target_covered"].includes(error.code) || error.phase === NOT_YET);
+/** The longest an action's answer waits for the page it led to. */
+const ARRIVE_MS = 10_000;
 const WAIT_PROBE_MS = 2_000;
 /** How long a page stands still, loaded and with nothing in progress, before a wait for something on it ends. */
 const STILL_MS = 5_000;

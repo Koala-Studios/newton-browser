@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import http from "node:http";
+import test from "node:test";
+
+import { temporaryRoot } from "../../scripts/prototypes/support.mjs";
+import { discoverBrowserExecutable } from "../../apps/mcp-server/src/browser-runtime/browser-discovery.ts";
+import { createNewtonIdentity, openProfileStore } from "../../apps/mcp-server/src/browser-runtime/profile-store.ts";
+import { ownedEngineConnection } from "../../apps/mcp-server/src/browser-runtime/engine-host.ts";
+import { PageExecutor } from "../../packages/driver/src/page-executor.ts";
+import { SessionEngine } from "../../packages/driver/src/session-engine.ts";
+
+// In one day of real calls 2,890 of 3,107 waits were guessed pauses, because a step failed at once on a control the page
+// was about to show, and a picture came before what the step had set off.
+const later = (ms, body) => `setTimeout(()=>{${body}},${ms});`;
+const button = (name, more = "") => `document.body.append(Object.assign(document.createElement('button'),{textContent:'${name}',onclick(){window.pressed=(window.pressed||0)+1;${more}}}));`;
+const PAGES = {
+  "/late": `<p>Orders</p><script>${later(1200, button("Export"))}</script>`,
+  "/fetched": `<p>Orders</p><script>fetch('/wait?1500').then(()=>{${button("Export")}})</script>`,
+  "/covered": `<button onclick="window.pressed=(window.pressed||0)+1">Publish</button><div id=c style="position:fixed;inset:0;background:#fff">Saving</div><script>${later(1500, "c.remove()")}</script>`,
+  "/disabled": `<button disabled onclick="window.pressed=(window.pressed||0)+1">Save</button><script>${later(1500, "document.querySelector('button').disabled=false")}</script>`,
+  "/still": `<button>Save</button>`,
+  "/wizard": `<h1>Step 1</h1><button>Next</button><script>let n=1;document.querySelector('button').onclick=async()=>{const from=n;window.asked=[...(window.asked||[]),from];await fetch('/wait?800');n=from+1;document.querySelector('h1').textContent='Step '+n}</script>`,
+  "/results": `<button onclick="fetch('/wait?1500').then(()=>fetch('/wait?700')).then(()=>{document.body.style.background='rgb(255,0,0)'})">Show</button>`,
+  "/analytics": `<button onclick="fetch(location.origin.replace('127.0.0.1','localhost')+'/wait?6000',{mode:'no-cors'})">Show</button>`,
+  "/shell": `<iframe src="APP/app" width=600 height=300></iframe>`,
+  "/app": `<p>Loading</p><script>fetch('/wait?1500').then(()=>{document.body.innerHTML='';${button("Create", "document.body.append('Made')")}})</script>`,
+  "/leaves": `<button onclick="location.href='/after'">Open</button><button>Continue</button>`,
+  "/after": `<title>After</title><script>${later(900, button("Continue"))}</script>`,
+  "/gone": `<script>fetch('/wait?700').then(()=>{document.body.append(Object.assign(document.createElement('b'),{textContent:'Publishing'}));setTimeout(()=>document.querySelector('b').remove(),900)})</script>`,
+};
+
+/** Each case in a tab and session of its own, a few at a time in one browser. */
+async function withPages(...cases) {
+  const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });
+  if (!browser) { test.skip("Chrome is unavailable"); return; }
+  const root = temporaryRoot("step-waits"), store = openProfileStore(`${root.root}/identities`), identity = createNewtonIdentity(store, { browserFamily: "chrome" });
+  const fixture = http.createServer((request, response) => {
+    const wait = /^\/wait\?(\d+)/u.exec(request.url);
+    if (wait) { setTimeout(() => response.end("ok"), Number(wait[1])); return; }
+    response.setHeader("content-type", "text/html; charset=utf-8");
+    response.end(`<!doctype html><style>html{scrollbar-width:none}</style><body>${(PAGES[request.url] ?? "").replace("APP", `http://localhost:${fixture.address().port}`)}`);
+  });
+  await new Promise(resolve => fixture.listen(0, "127.0.0.1", resolve));
+  const connection = await ownedEngineConnection({ executablePath: browser.path, browserFamily: "chrome", profileStore: store, identityId: identity.id, ephemeralIdentity: true });
+  const origin = `http://127.0.0.1:${fixture.address().port}`, executor = new PageExecutor(connection);
+  try {
+    await executor.start(`${origin}/still`, { timeoutMs: 15_000 });
+    const engine = new SessionEngine("step-waits", executor);
+    const act = async (action, observe = "none") => {
+      const from = performance.now(), receipt = await engine.submit({ commandId: engine.nextCommandId, action, observe, maxBytes: 8192 });
+      return { receipt, ms: performance.now() - from };
+    };
+    const steps = (...list) => act({ kind: "sequence", steps: list });
+    const go = path => ({ kind: "navigate", url: origin + path }), click = name => ({ kind: "click", target: { kind: "semantic", role: "button", name } });
+    const value = async expression => (await executor.send(executor.directory.binding(executor.bindPage(), 1), "Runtime.evaluate", { expression, returnByValue: true })).result.value;
+    for (const run of cases) await run({ act, steps, go, click, value });
+  } finally { await executor.close(); await connection.close(); fixture.closeAllConnections(); await new Promise(resolve => fixture.close(resolve)); await root.remove(); }
+}
+const completed = ({ receipt }) => assert.equal(receipt.reason, "completed", JSON.stringify(receipt));
+
+test("a step waits until its control is there, uncovered and usable, and presses it once", { timeout: 60_000 }, () => withPages(async ({ steps, go, click, value }) => {
+  for (const [path, name] of [["/late", "Export"], ["/fetched", "Export"], ["/covered", "Publish"], ["/disabled", "Save"]]) {
+    const done = await steps(go(path), click(name));
+    completed(done); assert.equal(await value("window.pressed"), 1, path);
+    assert.ok(done.receipt.steps[1].waitedMs >= 1_000, JSON.stringify(done.receipt.steps));
+  }
+}, async ({ act, go, click, steps }) => {
+  // In an app from another site, by its name.
+  completed(await act(go("/shell"))); completed(await act(click("Create")));
+  // The page it leads to has a control of the same name as the one it leaves.
+  const led = await steps(go("/leaves"), click("Open"), click("Continue"));
+  completed(led); assert.ok(led.ms >= 900, "the new page's button, which comes later");
+}));
+
+test("a wrong name is told once the page has nothing more to bring", { timeout: 60_000 }, () => withPages(async ({ act, steps, go, click }) => {
+  const wrong = await steps(go("/still"), click("Send"));
+  assert.equal(wrong.receipt.errorCode, "not_found"); assert.ok(wrong.ms < 8_000, `${wrong.ms} ms`);
+  // With the page still since before, there is nothing to wait for.
+  const again = await act(click("Send"));
+  assert.equal(again.receipt.errorCode, "not_found"); assert.ok(again.ms < 2_500, `${again.ms} ms`);
+  assert.equal(again.receipt.dispatch, "not_started");
+}));
+
+test("the same control named again is pressed after the first press did its work", { timeout: 60_000 }, () => withPages(async ({ steps, go, click, value }) => {
+  completed(await steps(go("/wizard"), click("Next"), click("Next"), click("Next")));
+  assert.deepEqual(JSON.parse(await value("JSON.stringify(window.asked)")), [1, 2, 3]);
+}));
+
+test("the picture after a step shows what the step set off, and is not held up by another company's server", { timeout: 60_000 }, () => withPages(async ({ act, go, click, value }) => {
+  completed(await act(go("/results")));
+  const shown = await act(click("Show"), "screenshot");
+  completed(shown); assert.equal(shown.receipt.observation.state, "available", JSON.stringify({ ...shown.receipt.observation, imageData: "" }));
+  assert.equal(await value("document.body.style.background"), "rgb(255, 0, 0)"); assert.equal(shown.receipt.observation.loading, undefined);
+  completed(await act(go("/analytics")));
+  const free = await act(click("Show"), "screenshot");
+  completed(free); assert.ok(free.ms < 3_000, `${free.ms} ms`);
+}));

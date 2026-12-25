@@ -42,9 +42,15 @@ export const pulseExpression = (since: number, ms: number, spinMs = 15_000): str
 
 export type FramePulse = Readonly<{ count: number; ageMs: number; quietMs: number; freshMs: number; loaded: boolean; working: boolean; running: boolean; small: boolean }>;
 
+const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" ? value as Record<string, unknown> : {};
+/** The last two labels of an address's host, near enough to tell a page's own servers from other companies'. */
+function siteOf(address: unknown): string {
+  try { const { hostname } = new URL(String(address)); return /^[\d.]+$|:/u.test(hostname) ? hostname : hostname.split(".").slice(-2).join("."); } catch { return ""; }
+}
 /** Requests a page has going, from the browser's network events. Beacons and streams that never end are not work. */
 export class RequestTracker {
-  private readonly open = new Map<string, { pageId: string; at: number; document: boolean; answered?: number }>();
+  private readonly open = new Map<string, { pageId: string; at: number; document: boolean; own: boolean; answered?: number }>();
+  private readonly begun = new Map<string, number>();
   private readonly last = new Map<string, number>();
   private readonly routes = new Map<string, number>();
   /** Whether this route still has to be asked for its network events; true once per route. */
@@ -61,7 +67,7 @@ export class RequestTracker {
     if (method === "Network.requestWillBeSent") {
       if (!["Document", "Script", "Stylesheet", "XHR", "Fetch"].includes(String(params.type))) return;
       if (this.open.size >= 2_000) this.open.delete(this.open.keys().next().value!);
-      this.open.set(id, { pageId, at: performance.now(), document: params.type === "Document" }); this.last.set(pageId, performance.now());
+      this.open.set(id, { pageId, at: performance.now(), document: params.type === "Document", own: siteOf(object(params.request).url) === siteOf(params.documentURL) }); this.last.set(pageId, performance.now()); this.begun.set(pageId, performance.now());
     } else if (method === "Network.responseReceived" || method === "Network.dataReceived") {
       const request = this.open.get(id);
       if (request) request.answered = performance.now();
@@ -77,5 +83,15 @@ export class RequestTracker {
     for (const [id, request] of this.open) { if (request.pageId !== pageId) continue; if (now - (request.answered ?? now) < 1_000 && now - request.at < 15_000) return 0; this.open.delete(id); if (request.answered !== undefined) this.last.set(pageId, Math.max(this.last.get(pageId) ?? 0, request.answered)); }
     return now - (this.last.get(pageId) ?? 0);
   }
-  clear(): void { this.open.clear(); this.last.clear(); this.routes.clear(); }
+  /** What the page began to fetch at or after `at` and is still going: something from its own site, only from others
+   * (analytics, mostly), or nothing. */
+  openSince(pageId: string, at: number): "own" | "other" | undefined {
+    const now = performance.now();
+    let found: "other" | undefined;
+    for (const request of this.open.values()) if (request.pageId === pageId && request.at >= at && now - (request.answered ?? now) < 1_000 && now - request.at < 15_000) { if (request.own) return "own"; found = "other"; }
+    return found;
+  }
+  /** Whether the page began to fetch anything at or after `at`. */
+  begunSince(pageId: string, at: number): boolean { return (this.begun.get(pageId) ?? -Infinity) >= at; }
+  clear(): void { this.open.clear(); this.last.clear(); this.begun.clear(); this.routes.clear(); }
 }

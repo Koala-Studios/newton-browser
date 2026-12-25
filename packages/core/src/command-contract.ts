@@ -167,6 +167,8 @@ export type EngineStepFacts = Readonly<{
    * the element already has one; `frame`, the embedded frame's origin, when the point is inside one; `near`, for an
    * element without a name, the words in it or beside it. */
   hit?: Readonly<{ role: string; name: string; near?: string; ref?: string; frame?: string }>;
+  /** How long the step waited for its target, when a second or more. */
+  waitedMs?: number;
   /** click_at and move: the control at the point had moved, resized or been rebuilt since the screenshot, and the point went with it. */
   followed?: true;
   /** A point on a clipped screenshot: the clip, in page CSS pixels. The point was in pixels of that clip's image. */
@@ -278,7 +280,7 @@ export type EngineCommandState = Readonly<{
 }> | EngineReceipt;
 export const ENGINE_LIMITS = Object.freeze({
   queueItems: 32, queueBytes: 1024 * 1024, terminalRecords: 256, terminalTtlMs: 600_000,
-  batchSteps: 32, defaultTimeoutMs: 10_000, maxTimeoutMs: 120_000,
+  batchSteps: 32, defaultTimeoutMs: 20_000, maxTimeoutMs: 120_000,
   defaultOutputBytes: 8192, maxOutputBytes: 65536, maxInputPrimitives: 256,
   // Image blocks carry base64 pixels rather than model-readable text.
   defaultScreenshotBytes: 4 * 1024 * 1024, maxScreenshotBytes: 4 * 1024 * 1024,

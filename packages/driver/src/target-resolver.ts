@@ -95,6 +95,8 @@ interface TargetResolverContext {
   freshFrames(): number;
 }
 // Chromium can withhold an AX query reply for a frame; an unanswered frame leaves the search incomplete.
+/** The phase of a refusal that can pass by itself: the element is there, not yet usable. */
+export const NOT_YET = "not_yet";
 const AX_QUERY_MS = 2500;
 /** How long an embedded frame's role query may take before its tree is read beside it. */
 const WALK_AFTER_MS = 100;
@@ -490,12 +492,12 @@ export class TargetResolver {
       if (options.pointer && typeof facts.pointerInView !== "boolean") throw new EngineError("evidence_unavailable");
       if (!facts.connected) throw new EngineError("stale_target", undefined, REMOVED);
       if (options.actionable !== false) {
-        if (facts.disabled) throw new EngineError("target_not_editable", undefined, "The element is disabled.");
+        if (facts.disabled) throw new EngineError("target_not_editable", NOT_YET, "The element is disabled.");
         // Keys and text go where the page's keyboard focus is, as a person's do: a code editor (VS Code web, Monaco,
         // CodeMirror) types through a focused input it keeps invisible. A hidden field without focus is still refused.
-        if (!facts.visible && !(facts.focused && !options.pointer)) throw new EngineError("target_not_editable", undefined, "The element is hidden or has no size.");
+        if (!facts.visible && !(facts.focused && !options.pointer)) throw new EngineError("target_not_editable", NOT_YET, "The element is hidden or has no size.");
         if (options.editable !== false && !facts.editable) throw new EngineError("target_not_editable", undefined, "The element does not take typed text; target its text field.");
-        if (options.editable !== false && facts.readonly) throw new EngineError("target_not_editable", undefined, "The field is read-only.");
+        if (options.editable !== false && facts.readonly) throw new EngineError("target_not_editable", NOT_YET, "The field is read-only.");
       }
       // Internal effect verification needs the exact non-sensitive value. Public
       // observations redact independently; these facts never form an output view.
