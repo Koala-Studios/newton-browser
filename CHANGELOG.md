@@ -19,6 +19,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   seconds, as did a page with a part marked busy for good. Test: step-waits.
 - A wrong name on a page that never stops fetching is refused within three seconds or so when nothing was pressed for ten; it
   took up to 15. Test: step-waits.
+- On macOS, a session that waited for another to finish copying the saved sign-in could wait 5 seconds, or fail after 55,
+  although the copy was done: it relied on a folder watch, which macOS starts late. Rare, and starts are no faster. Finding
+  Chrome again after an add-on update relied on the same. Test: profile-transaction-recovery.
 - The same control pressed again waits for its first press to do its work only while nobody has waited or looked since,
   and 5 seconds at the most. A request that never ends held it up for 15. Test: step-waits.
 

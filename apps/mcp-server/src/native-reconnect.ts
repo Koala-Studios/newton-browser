@@ -3,7 +3,8 @@ import {watch} from 'node:fs';
 import path from 'node:path';
 import {connectNative,type NativeClient} from './native-client.ts';
 
-/** Subscribe before scanning immutable advertisements. No sleep or periodic poll. */
+/** Subscribe before scanning immutable advertisements. macOS starts a watch late and never tells of what came before, so
+ * the folder is also read again four times a second. */
 export async function waitForNativePeer(directory:string,accept:(client:NativeClient)=>Promise<boolean>,options:{timeoutMs?:number;signal?:AbortSignal}={}):Promise<NativeClient>{
   options.signal?.throwIfAborted();
   const stat=await fs.lstat(directory);
@@ -13,7 +14,7 @@ export async function waitForNativePeer(directory:string,accept:(client:NativeCl
     let settled=false,running=false,dirty=false;
     const seen=new Set<string>(),clients=new Set<NativeClient>();
     const finish=(error?:Error,selected?:NativeClient)=>{
-      if(settled){selected?.close();return;}settled=true;clearTimeout(timer);watcher.close();options.signal?.removeEventListener('abort',abort);
+      if(settled){selected?.close();return;}settled=true;clearTimeout(timer);clearInterval(again);watcher.close();options.signal?.removeEventListener('abort',abort);
       for(const client of clients)if(client!==selected)client.close();clients.clear();
       error?reject(error):resolve(selected!);
     };
@@ -41,6 +42,7 @@ export async function waitForNativePeer(directory:string,accept:(client:NativeCl
       finally{running=false;if(dirty){dirty=false;void scan();}}
     };
     const watcher=watch(root,()=>{void scan();});watcher.on('error',()=>finish(new Error('native_watch_failed')));
+    const again=setInterval(()=>{if(!running)void scan();},250);
     const timer=setTimeout(()=>finish(new Error('native_reconnect_timeout')),options.timeoutMs??20000);
     options.signal?.addEventListener('abort',abort,{once:true});if(options.signal?.aborted)abort();
     void scan();

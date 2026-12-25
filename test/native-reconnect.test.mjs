@@ -17,7 +17,7 @@ async function peer(root,epoch,onRequest){
   return {async close(){wire.close();await broker.close();}};
 }
 
-test('reconnect rejects another live profile and observes a later advertisement without polling',{timeout:5000},async()=>{
+test('reconnect rejects another live profile and sees a later advertisement',{timeout:5000},async()=>{
   const temp=temporaryRoot('native-reconnect'),wrongSeen=deferred();let wrong,right,selected;
   try{
     wrong=await peer(temp.root,'other-profile',async(message,wire)=>{

@@ -4,6 +4,9 @@ import { randomUUID } from "node:crypto";
 import { listNewtonIdentities, ownerIsLive, type ProfileStore } from "./profile-store.ts";
 
 export const STORE_TRANSACTION_STALE_MS = 120_000;
+/** How often a held store or identity is looked at again. A folder watch is no use here: macOS starts one late and never
+ * tells of what went before, so a store freed at once was waited for until the deadline. */
+export const STORE_RETRY_MS = 20;
 
 /** Recover a dead copy/create transaction from metadata only; never inspect browser files. */
 export function recoverProfileTransaction(store: ProfileStore): "available" | "busy" | "recovered" {

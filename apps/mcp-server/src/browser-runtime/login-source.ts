@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import { watch } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fork } from "node:child_process";
@@ -8,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { BrowserDisplay } from "./chromium-process.ts";
 import { createNewtonIdentity, inspectNewtonIdentityLease, recoverStaleNewtonIdentityLease, removeNewtonIdentity, type NewtonProfileIdentity, type ProfileStore } from "./profile-store.ts";
 import { OwnedBrowserRuntime, launchOwnedBrowserRuntime } from "./owned-browser-runtime.ts";
-import { recoverProfileTransaction, STORE_TRANSACTION_STALE_MS } from "./profile-transaction-recovery.ts";
+import { recoverProfileTransaction, STORE_RETRY_MS, STORE_TRANSACTION_STALE_MS } from "./profile-transaction-recovery.ts";
 import { freshIdentityClosureVerifier } from "./browser-closure.ts";
 
 type Generation = Readonly<{ version: 1; sourceId: string; generation: string; identityId: string; browserFamily: "chrome" | "edge" }>;
@@ -233,24 +232,10 @@ async function waitForCopyAvailability(store: ProfileStore, identityId: string, 
   if (performance.now() >= deadline) throw new Error("source_copy_timeout");
   const leasePath = path.join(store.root, identityId, ".newton-browser-profile-lease");
   const storeLock = path.join(store.root, ".newton-browser-profile-store.lock");
-  await new Promise<void>((resolve, reject) => {
-    let finished = false;
-    const watchers: ReturnType<typeof watch>[] = [];
-    const end = (error?: Error) => {
-      if (finished) return; finished = true; clearTimeout(timer); watchers.forEach(watcher => watcher.close());
-      if (error) reject(error); else resolve();
-    };
-    const exists = async (filename: string) => { try { await fs.lstat(filename); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; } };
-    const check = () => { void Promise.all([exists(leasePath), exists(storeLock)]).then(present => { if (present.every(value => !value)) end(); }, () => end(new Error("source_copy_unavailable"))); };
-    // Wake periodically so a copy that died without removing its files can be recovered.
-    const timer = setTimeout(() => end(performance.now() >= deadline ? new Error("source_copy_timeout") : undefined), Math.max(1, Math.min(5_000, deadline - performance.now())));
-    try {
-      for (const directory of [store.root, path.join(store.root, identityId)]) {
-        const watcher = watch(directory, check); watcher.on("error", () => end(new Error("source_copy_unavailable"))); watchers.push(watcher);
-      }
-      check();
-    } catch { end(new Error("source_copy_unavailable")); }
-  });
+  const exists = async (filename: string) => { try { await fs.lstat(filename); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw new Error("source_copy_unavailable"); } };
+  // After 5 s it returns all the same, so a copy that died without removing its files can be recovered.
+  const until = Math.min(deadline, performance.now() + 5_000);
+  while ((await exists(leasePath) || await exists(storeLock)) && performance.now() < until) await new Promise(resolve => setTimeout(resolve, STORE_RETRY_MS));
 }
 
 const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "ac", "edu"]);
