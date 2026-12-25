@@ -25,7 +25,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   Password, one-time-code, card and WebAuthn fields never do, nor any field once a person or a saved sign-in typed in the
   session. Test: field-values, host-live-control.
 - `adapter update` brings an installed add-on from the permissions it asked for until 0.8.3 to the present ones, under the
-  same identity, and makes no other change to what it asks for. Test: adapter-update-transaction-adversarial.
+  same identity, and makes no other change to what it asks for. Test: adapter-update-transaction.
 - The command line takes a tool by its shown name and arguments as flags (`newton-browser call browser_observe --session-id
   s1`), lists them with `tools`, and shows the usage of a refused command. Test: guessed-shapes.
 - A server that is already running takes up a newly installed version when its client next starts a session with none open.
@@ -479,7 +479,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   reload has replaced, it uses the only connected browser and reads its instance, instead of failing
   `browser_connection_missing` and needing IDs rediscovered by hand. Several connected browsers answer
   `browser_connection_ambiguous`; pass the IDs `adapter status` lists.
-  Tests: adapter-update-transaction-adversarial, adapter-cli-update.
+  Tests: adapter-update-transaction, adapter-cli-update.
 
 ## [0.7.29] - 2026-11-16
 
