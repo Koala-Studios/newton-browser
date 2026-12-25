@@ -24,10 +24,10 @@ export function createDefaultEngineHost(env: NodeJS.ProcessEnv = process.env): E
   // A hosted deployment limits owned browsers to public internet addresses.
   if (env.NEWTON_BROWSER_EGRESS !== undefined && env.NEWTON_BROWSER_EGRESS !== "public") throw new Error("configured_egress_invalid");
   let egress: Promise<EgressProxy> | undefined;
-  const proxyServer = async () => {
+  const proxy = async () => {
     if (env.NEWTON_BROWSER_EGRESS !== "public") return undefined;
     egress ??= startEgressProxy();
-    return (await egress).proxyServer;
+    return egress;
   };
 
   const connect = async (sourceId?: string, display?: BrowserDisplay) => {
@@ -36,9 +36,9 @@ export function createDefaultEngineHost(env: NodeJS.ProcessEnv = process.env): E
     if(!executable)throw new Error('configured_browser_unavailable');
     const source = await LoginSource.open(store, sourceRoot, sourceId ?? configuredSource ?? "default", family);
     const clone = await source.clone();
-    const proxy = await proxyServer();
+    const through = await proxy();
     const connection = await ownedEngineConnection({
-      ...(proxy ? { proxyServer: proxy } : {}),
+      ...(through ? { proxyServer: through.proxyServer } : {}),
       executablePath: executable.path,
       browserFamily: family,
       profileStore: store,
@@ -47,7 +47,7 @@ export function createDefaultEngineHost(env: NodeJS.ProcessEnv = process.env): E
       headless: true,
       ...(display ? { display } : {}),
     });
-    return { ...connection, loginSites: clone.sites };
+    return { ...connection, loginSites: clone.sites, ...(through ? { whyNotLoaded: through.why } : {}) };
   };
 
   const connectionsDirectory=path.join(directory,'tab-adapter-native','connections');
@@ -66,8 +66,9 @@ export function createDefaultEngineHost(env: NodeJS.ProcessEnv = process.env): E
     const executable = discoverBrowserExecutable({family,...(env.NEWTON_BROWSER_BROWSER_EXECUTABLE?{explicitPath:env.NEWTON_BROWSER_BROWSER_EXECUTABLE}:{}),env});
     if(!executable)throw new Error('configured_browser_unavailable');
     const source = await LoginSource.open(store, sourceRoot, sourceId, family);
-    const runtime = await source.beginMaintenance(executable.path, true, display, await proxyServer());
-    return { connection: engineConnectionFromRuntime(runtime), async finish(publish) {
+    const through = await proxy();
+    const runtime = await source.beginMaintenance(executable.path, true, display, through?.proxyServer);
+    return { connection: { ...engineConnectionFromRuntime(runtime), ...(through ? { whyNotLoaded: through.why } : {}) }, async finish(publish) {
       if (!publish) { await source.cancelMaintenance(runtime); return undefined; }
       return { generation: (await source.publish(runtime)).generation };
     } };

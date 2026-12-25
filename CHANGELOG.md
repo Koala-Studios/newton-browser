@@ -16,7 +16,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A click refused because its control is covered says `not_started`, also when the page was scrolled to look for a way round:
   nothing was pressed. Held to an approved control (`expectedRef`), it is `stale_target` with a new picture. Test: named-points.
 - An address that does not load is refused with the browser's own reason (ERR_NAME_NOT_RESOLVED, ERR_CONNECTION_TIMED_OUT),
-  which tells a wrong address from a site that is down. Test: address-not-loaded.
+  which tells a wrong address from a site that is down. Where the browser may reach only the public internet, its proxy gives
+  the reason: the browser itself knew only that a tunnel failed. Tests: address-not-loaded, egress-proxy.
+- A picture of an element failed with "Could not find node" when the page took another document at that moment. It looks
+  again. Test: page-pictures.
 
 ## [0.9.3] - 2026-12-25
 

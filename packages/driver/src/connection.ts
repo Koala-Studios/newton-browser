@@ -17,6 +17,8 @@ export interface EngineConnection {
   readonly loginSites?: readonly string[];
   /** Private owned process only: the session's own folder where downloads are saved, removed with the session. */
   readonly downloadDirectory?: string;
+  /** Behind a proxy of the host's: why this address's site was not reached, which the browser is not told. */
+  whyNotLoaded?(url: string): string | undefined;
   /** Borrowed tab only: from now on, closing the connection leaves a tab open that a person has in front. */
   leaveShownTabs?(): void;
   /** Borrowed tab only: ends the link to the tab and leaves the tab as it is, for a page that no longer answers. */

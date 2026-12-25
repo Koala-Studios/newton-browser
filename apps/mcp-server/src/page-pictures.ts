@@ -226,7 +226,7 @@ export async function takePictures(plan: PicturesPlan, print: (line: string) => 
           url = `${tab.server.origin}/${path.relative(root, shot.page.file).split(path.sep).map(encodeURIComponent).join("/")}${shot.page.suffix}`;
         }
         await Promise.race([tab.picture(url, plan, names[index]!, shot), new Promise<never>((_, reject) => interrupted.signal.addEventListener("abort", () => reject(new Error("interrupted")), { once: true }))]);
-      } catch (error) { shot.failed = true; shot.problems.unshift(reason(error)); }
+      } catch (error) { shot.failed = true; shot.problems.unshift(("url" in shot.page && egress?.why(shot.page.url)) || reason(error)); }
       finally { shot.problems.push(...tab.found); await tab.close(); }
       for (const line of lines(shot)) print(line);
     });
@@ -438,9 +438,15 @@ class Tab {
   /** Where the first match with a size is on the page. */
   private async box(selector: string, within: number): Promise<{ x: number; y: number; width: number; height: number } | undefined> {
     const until = performance.now() + within;
+    let replaced = 0;
     for (;;) {
       const root = object((await this.send("DOM.getDocument", { depth: 0 })).root);
-      const { nodeIds } = await this.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector }).catch(error => { throw /not a valid selector|SyntaxError/iu.test(String((error as Error).message)) ? refuse(`"${selector}" is not a CSS selector.`) : error; });
+      const { nodeIds } = await this.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector }).catch((error: Error): Params => {
+        // The page took another document between the two calls: look in that one.
+        if (/Could not find node/iu.test(error.message) && replaced++ < 100) return {};
+        throw /not a valid selector|SyntaxError/iu.test(error.message) ? refuse(`"${selector}" is not a CSS selector.`) : error;
+      });
+      if (!nodeIds) { await pause(20); continue; }
       for (const nodeId of (nodeIds as number[]).slice(0, 20)) {
         const border = object((await this.send("DOM.getBoxModel", { nodeId }).catch((): Params => ({}))).model).border as number[] | undefined;
         if (!border) continue;

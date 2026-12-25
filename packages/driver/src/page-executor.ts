@@ -612,7 +612,7 @@ export class PageExecutor implements EngineExecutor {
       if (url) {
         const before = this.directory.stamp(this.connection.rootTargetId).documentGeneration;
         const navigation = await this.connection.wire.send("Page.navigate", { url }, route);
-        if (navigation.errorText) throw notLoaded(navigation.errorText);
+        if (navigation.errorText) throw this.notLoaded(navigation.errorText, url);
         if (navigation.loaderId) await this.waitForDocument(context, string(navigation.loaderId), this.connection.rootTargetId, before, parseDeadline(context));
         const tree = await this.connection.wire.send("Page.getFrameTree", {}, route);
         this.frameTree(this.connection.rootTargetId, object(tree.frameTree), route);
@@ -1240,7 +1240,7 @@ export class PageExecutor implements EngineExecutor {
     const root = this.directory.binding(page, 1);
     const before = this.directory.stamp(page.pageId).documentGeneration;
     const result = await context.input(() => this.send(root, "Page.navigate", { url }));
-    if (result.errorText) throw notLoaded(result.errorText);
+    if (result.errorText) throw this.notLoaded(result.errorText, url);
     const loaderId = string(result.loaderId);
     if (loaderId) {
       // A committed document that is still parsing (a stalled script in its head) is the navigation's
@@ -1255,12 +1255,18 @@ export class PageExecutor implements EngineExecutor {
     return { state: "met", kind: "navigation" };
   }
 
+  /** A page that did not load, with the browser's own reason (net::ERR_NAME_NOT_RESOLVED), which tells a wrong address from a site
+   * that is down. Behind a proxy, only the proxy knows it. */
+  private notLoaded(reason: unknown, url?: string): EngineError {
+    const code = (url && this.connection.whyNotLoaded?.(url)) || /^net::(ERR_[A-Z0-9_]{1,60})$/u.exec(string(reason))?.[1];
+    return new EngineError("navigation_failed", undefined, code ? `The browser could not load the address: ${code}.` : undefined);
+  }
   private async history(context: CommandContext, page: EnginePageStamp, kind: "back" | "forward" | "reload"): Promise<EnginePostcondition> {
     const root = this.directory.binding(page, 1);
     const before = this.directory.stamp(page.pageId).documentGeneration;
     if (kind === "reload") {
       const result = await context.input(() => this.send(root, "Page.reload", {}));
-      if (result.errorText) throw notLoaded(result.errorText);
+      if (result.errorText) throw this.notLoaded(result.errorText);
       await this.waitForGeneration(context, page.pageId, before);
       return { state: "met", kind: "navigation" };
     }
@@ -1279,7 +1285,7 @@ export class PageExecutor implements EngineExecutor {
     const move = this.historyMove = { pageId: page.pageId, url: pageAddress(string(targetEntry.url)), arrived: false };
     try {
       const result = await context.input(() => this.send(root, "Page.navigateToHistoryEntry", { entryId }));
-      if (result.errorText) throw notLoaded(result.errorText);
+      if (result.errorText) throw this.notLoaded(result.errorText, string(targetEntry.url));
       await this.waitForHistoryIndex(context, page.pageId, targetIndex, () => move.arrived || this.directory.stamp(page.pageId).documentGeneration > before);
     } finally { if (this.historyMove === move) this.historyMove = undefined; }
     return { state: "met", kind: "navigation" };
@@ -3718,11 +3724,6 @@ const ARRIVE_MS = 10_000, AWAITED_MS = 500, MOMENT_MS = 1_500;
 /** Steps that press and change nothing. */
 const LOOKS = new Set<EngineInputAction["kind"]>(["navigate", "back", "forward", "reload", "scroll", "hover", "move", "resize", "wait_for", "close_page"]);
 const WAIT_PROBE_MS = 2_000;
-/** A page that did not load, with the browser's own reason (net::ERR_NAME_NOT_RESOLVED), which tells a wrong address from a site that is down. */
-function notLoaded(reason: unknown): EngineError {
-  const code = /^net::(ERR_[A-Z0-9_]{1,60})$/u.exec(string(reason))?.[1];
-  return new EngineError("navigation_failed", undefined, code ? `The browser could not load the address: ${code}.` : undefined);
-}
 /** `work`, or a refusal once `ms` passed. What it asked the browser for may still be answered; nobody waits for it. */
 async function within<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
