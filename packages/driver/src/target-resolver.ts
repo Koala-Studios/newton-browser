@@ -1,3 +1,4 @@
+import { UNLISTED_CONTROLS } from "./unlisted-controls.ts";
 import { EngineError, nameKey, nameMatches, readableName, rolesFor, type EnginePageStamp, type EngineTarget } from "@newton-browser/core";
 import type { CommandContext } from "./command-context.ts";
 import { type NodeBinding } from "./page-directory.ts";
@@ -68,9 +69,11 @@ const fieldInspection = `function(pointer=false) {
   // closest() is not side-effect free for V8's check; walk ancestors with getAttribute.
   let ariaDisabled=false;
   for(let node=this,depth=0;node&&depth<64&&!ariaDisabled;node=node.parentElement,depth++)ariaDisabled=node.getAttribute('aria-disabled')==='true';
-  return { sensitive, editable, connected: this.isConnected, disabled: !!this.disabled, ariaDisabled,
+  // A checkbox or radio's label answers for it: a choice hidden under its label is pressed and read there.
+  const real=tag==='label'?this.control:null,box=real&&real.localName==='input'&&(real.type==='checkbox'||real.type==='radio')?real:this;
+  return { sensitive, editable, connected: this.isConnected, disabled: !!box.disabled, ariaDisabled,
     readonly: !!this.readOnly, visible, focused,
-    tag, type, checked: typeof this.checked === 'boolean' ? this.checked : this.getAttribute('aria-checked') === 'true', checkable: this.localName === 'input' ? this.type === 'checkbox' || this.type === 'radio' : ['true', 'false', 'mixed'].includes(this.getAttribute('aria-checked')), selected: !!this.selected, pointerInView, drawn: !!rect.drawn,
+    tag, type, checked: typeof box.checked === 'boolean' ? box.checked : this.getAttribute('aria-checked') === 'true', checkable: box.localName === 'input' ? box.type === 'checkbox' || box.type === 'radio' : ['true', 'false', 'mixed'].includes(this.getAttribute('aria-checked')), selected: !!this.selected, pointerInView, drawn: !!rect.drawn,
     multiple: tag === 'select' || (tag === 'input' && type === 'file') ? !!this.multiple : undefined,
     bbox: visible ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height } : undefined,
     selectionStart: !sensitive && typeof this.selectionStart === 'number' ? this.selectionStart : undefined,
@@ -283,8 +286,35 @@ export class TargetResolver {
     const whole = !target.exact ? all.nodes.filter(node => nameKey(node.name).toLocaleLowerCase() === nameKey(target.name).toLocaleLowerCase()) : [];
     const found = whole.length ? whole : all.nodes.filter(node => nameMatches(node.name, target.name, target.exact));
     if (found.length) return this.choose(context, found, target, firstOfMany);
+    const unlisted = target.name && ["control", "checkbox", "radio", "clickable"].includes(target.role) ? await this.unlisted(context, page, target) : [];
+    if (unlisted.length) return this.choose(context, unlisted, target, firstOfMany);
     const incomplete = [loading, all.incomplete].filter(Boolean).join(" ");
     throw new EngineError(incomplete ? "search_incomplete" : "not_found", undefined, `${incomplete ? `${incomplete} ` : ""}${missingDetail(all.nodes, target, roles)}`);
+  }
+  /** Controls of this name that the accessibility tree leaves out. */
+  private async unlisted(context: CommandContext, page: EnginePageStamp, target: Extract<EngineTarget, { kind: "semantic" }>): Promise<SemanticNode[]> {
+    const frames = await Promise.all(this.directory.frames(page.pageId).map(async frame => {
+      const base = this.directory.binding(frame, 1), group = "newton-browser-unlisted";
+      const send = (method: string, params: RecordValue) => context.read(() => this.sendBinding(base, method, params));
+      try {
+        if (!await this.rendered(context, frame)) return [];
+        const objectId = string(object((await send("Runtime.evaluate", { expression: `(${UNLISTED_CONTROLS})(200,20000).items`, returnByValue: false, silent: true, objectGroup: group })).result).objectId);
+        if (!objectId) return [];
+        const named = array(object((await send("Runtime.callFunctionOn", { objectId, functionDeclaration: "function(){return this.map((item,index)=>({index,name:item[1],role:item[2]}));}", returnByValue: true, silent: true })).result).value);
+        const fits = named.filter(item => (target.role === "control" || item.role === target.role) && nameMatches(string(item.name), target.name, target.exact));
+        // A filter's words often carry a count after them ("Black 74"): the one that says just the name comes first, then one that starts with it.
+        const exact = fits.filter(item => nameMatches(string(item.name), target.name, true) || nameKey(string(item.name).replace(/\s*\(?\d[\d.,]*\)?$/u, "")).toLocaleLowerCase() === nameKey(target.name).toLocaleLowerCase()), first = exact.length ? exact : fits.filter(item => nameKey(string(item.name)).toLocaleLowerCase().startsWith(nameKey(target.name).toLocaleLowerCase()));
+        const nodes: SemanticNode[] = [];
+        for (const item of (first.length ? first : fits).slice(0, READ_CANDIDATE_LIMIT)) {
+          const element = string(object((await send("Runtime.callFunctionOn", { objectId, functionDeclaration: "function(index){return this[index][0];}", arguments: [{ value: item.index }], silent: true, objectGroup: group })).result).objectId);
+          const node = object((await send("DOM.describeNode", { objectId: element })).node);
+          if (Number.isSafeInteger(node.backendNodeId) && Number(node.backendNodeId) > 0) nodes.push({ binding: this.directory.binding(frame, Number(node.backendNodeId)), name: string(item.name) });
+        }
+        return nodes;
+      } catch (error) { if (context.cancellation) throw error; return []; }
+      finally { void this.sendBinding(base, "Runtime.releaseObjectGroup", { objectGroup: group }).catch(() => undefined); }
+    }));
+    return frames.flat();
   }
   private async choose(context: CommandContext, found: readonly SemanticNode[], target: Extract<EngineTarget, { kind: "semantic" }>, firstOfMany: { count: number; candidates?: NodeBinding[] } | undefined): Promise<NodeBinding> {
     if (firstOfMany) { firstOfMany.count += found.length; firstOfMany.candidates?.push(...found.slice(0, READ_CANDIDATE_LIMIT).map(node => node.binding)); return found[0]!.binding; }

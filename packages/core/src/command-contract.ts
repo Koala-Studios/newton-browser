@@ -550,7 +550,8 @@ export function parseEngineCommand(raw: unknown): EngineCommand {
 function defaultCommandTimeout(action: EngineAction): number {
   const steps = action.kind === "sequence" ? action.steps : [action];
   const waits = steps.reduce((total, step) => total + ((step.kind === "wait_for" ? step.waitFor.ms ?? step.waitFor.timeoutMs : "waitFor" in step ? step.waitFor?.ms ?? step.waitFor?.timeoutMs : undefined) ?? 0), 0);
-  return Math.min(ENGINE_LIMITS.defaultTimeoutMs + waits, ENGINE_LIMITS.maxTimeoutMs);
+  // Each step may wait for its own target.
+  return Math.min(ENGINE_LIMITS.defaultTimeoutMs + 5_000 * (steps.length - 1) + waits, ENGINE_LIMITS.maxTimeoutMs);
 }
 /** A sign-in site as a host gives it: a bare lower-case host name, no scheme, port, path or wildcard. */
 export function signInSiteName(raw: unknown): string {

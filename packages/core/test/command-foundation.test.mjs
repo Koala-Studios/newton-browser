@@ -75,9 +75,9 @@ test('native assembly is bounded, ordered, expires partial data, and reconstruct
 });
 
 test('a command without its own timeout covers the time its waits ask for',()=>{
-  assert.equal(parseEngineCommand({commandId:1,action:{kind:'wait_for',text:'Hovers',timeoutMs:60000}}).timeoutMs,70000);
-  assert.equal(parseEngineCommand({commandId:1,action:{kind:'sequence',steps:[{kind:'reload'},{kind:'wait_for',text:'x',timeoutMs:45000},{kind:'click',target:{kind:'ref',ref:'e1'},waitFor:{text:'y',timeoutMs:30000}}]}}).timeoutMs,85000);
+  assert.equal(parseEngineCommand({commandId:1,action:{kind:'wait_for',text:'Hovers',timeoutMs:60000}}).timeoutMs,80000);
+  assert.equal(parseEngineCommand({commandId:1,action:{kind:'sequence',steps:[{kind:'reload'},{kind:'wait_for',text:'x',timeoutMs:45000},{kind:'click',target:{kind:'ref',ref:'e1'},waitFor:{text:'y',timeoutMs:30000}}]}}).timeoutMs,105000);
   assert.equal(parseEngineCommand({commandId:1,action:{kind:'wait_for',text:'x',timeoutMs:120000}}).timeoutMs,120000);
   assert.equal(parseEngineCommand({commandId:1,timeoutMs:5000,action:{kind:'wait_for',text:'x',timeoutMs:60000}}).timeoutMs,5000);
-  assert.equal(parseEngineCommand({commandId:1,action:{kind:'click',target:{kind:'ref',ref:'e1'}}}).timeoutMs,10000);
+  assert.equal(parseEngineCommand({commandId:1,action:{kind:'click',target:{kind:'ref',ref:'e1'}}}).timeoutMs,20000);
 });

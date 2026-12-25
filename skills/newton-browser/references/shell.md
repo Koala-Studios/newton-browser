@@ -16,7 +16,7 @@ Each command is short so that several go in one line: `;` goes on after a failur
 | --- | --- |
 | Go | `open <address>`, `goto <address>`, `back`, `forward`, `reload` |
 | Act | `click`, `dblclick`, `rightclick`, `hover`, `check`, `uncheck <target>`; `fill <target> <text> [--submit]`; `select <target> <option>`; `type <text>` into the focused field; `press Enter`, `press Control+a`; `upload <target> <file>`; `drag <from> <to>`; `scroll down`, `up`, `<target>` or `<x> <y>`; `resize 390 844` |
-| Read | `snapshot [target]` controls, and the text too of a part you name; `find <text>`; `text [target]`; `screenshot [target] [--full-page]`; `console [--errors]`; `network [--failed]` |
+| Read | `snapshot [target]` the controls, then the text; `find <text>`; `text [target]`; `screenshot [target] [--full-page]`; `console [--errors]`; `network [--failed]` |
 | Wait | `wait "Saved"`, `wait Saving --gone`, `wait settled`, `wait 2000` |
 | Tabs and questions | `tabs`, `tab-select 1`, `tab-close 1`, `dialog-accept [text]`, `dialog-dismiss` |
 | Session | `sessions`, `close` |

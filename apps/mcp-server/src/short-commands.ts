@@ -43,6 +43,8 @@ export const SHORT_USAGE = [
   "-s NAME (or NEWTON_BROWSER_SESSION) keeps sessions apart; pictures go to --out DIRECTORY.",
 ].join("\n");
 
+/** How much of the page's text a snapshot shows. */
+const SNAPSHOT_TEXT = 3_000;
 const failure = (code: string, detail: string): Error & { code: string } => Object.assign(new Error(`${code}: ${detail}`), { code });
 
 /** Whether these arguments are a short command, given anywhere after a leading -s. */
@@ -151,6 +153,10 @@ export async function runShortCommand(args: readonly string[], options: { direct
     const read = object((await call("browser.document.read", { sessionId, maxBytes: 65_536, ...(scope ? { scope } : {}) })).observation);
     return { text: String(read.text ?? ""), read };
   };
+  const pageText = async (scope?: unknown) => {
+    const { text } = await documentText(scope), cut = text.length > SNAPSHOT_TEXT;
+    if (text.trim()) write(`text:\n${cut ? text.slice(0, SNAPSHOT_TEXT) : text}${cut ? "\n… more: text, or find" : ""}`);
+  };
   const picture = async () => { pictures(await call("browser.screenshot", { sessionId, ...(flags.fullPage || flags.full ? { fullPage: true } : {}), ...(typeof flags.scale === "string" ? { scale: Number(flags.scale) } : {}) })); };
   const act = async (make: (exact: boolean) => Value, pageId?: string): Promise<boolean> => {
     let output: Value = {};
@@ -173,7 +179,7 @@ export async function runShortCommand(args: readonly string[], options: { direct
     for (const page of list(object(output.observation).newPages)) write(`new tab ${String(page.url ?? page.pageId)}`);
     if (Array.isArray(output.candidates)) for (const node of list(output.candidates)) write(controlLine(node));
     pictures(output);
-    if (done && flags.snapshot) await snapshot();
+    if (done && flags.snapshot) { await snapshot(); await pageText(); }
     if (done && flags.text) write((await documentText()).text);
     return done;
   };
@@ -219,8 +225,8 @@ export async function runShortCommand(args: readonly string[], options: { direct
         : /^@?e\d+$/u.test(what) ? { kind: "wait_for", target: shortTarget(what), state: flags.gone ? "hidden" : "visible" } : { kind: "wait_for", text: what, ...(flags.gone ? { state: "hidden" } : {}) });
     }
     case "snapshot": {
-      if (!rest[0]) { await snapshot(); return true; }
-      const scope = shortTarget(rest[0]); await snapshot(scope); write((await documentText(scope)).text); return true;
+      const scope = rest[0] ? shortTarget(rest[0]) : undefined;
+      await snapshot(scope); await pageText(scope); return true;
     }
     case "text": {
       const { text, read } = await documentText(rest[0] ? shortTarget(rest[0]) : undefined); heading(read); write(text);

@@ -31,6 +31,7 @@ const EXPECTED_FILES = [
   "native-sensitive-regions.d.ts", "native-sensitive-regions.js",
   "page-directory.d.ts", "page-directory.js",
   "page-executor.d.ts", "page-executor.js", "page-pulse.d.ts", "page-pulse.js",
+  "pressed-control.d.ts", "pressed-control.js",
   "raster-mask.d.ts",
   "raster-mask.js",
   "readonly-world.d.ts", "readonly-world.js",
@@ -44,6 +45,7 @@ const EXPECTED_FILES = [
   "target-resolver.js",
   "text-edit-range.d.ts",
   "text-edit-range.js",
+  "unlisted-controls.d.ts", "unlisted-controls.js",
   "upload-files.d.ts", "upload-files.js",
 ];
 

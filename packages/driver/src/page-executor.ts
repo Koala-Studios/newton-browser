@@ -6,6 +6,7 @@ import { type EngineView, ENGINE_ERRORS, EngineError, detachedDetail, readableNa
 import { CommandContext } from "./command-context.ts";
 import type { EngineConnection, EngineWire } from "./connection.ts";
 import { PageDirectory, type NodeBinding } from "./page-directory.ts";
+import { UNLISTED_CONTROLS } from "./unlisted-controls.ts";
 import { DRAWN_BOX, NOT_YET, TargetResolver, frameLeft } from "./target-resolver.ts";
 import { NativeInput } from "./native-input.ts";
 import { readGeometry } from './geometry-reader.ts';
@@ -135,6 +136,7 @@ type CaptureSpatialState = Readonly<{
   zoom: number;
 }>;
 /** A control found again from a screenshot point: where that point on it is in the page's viewport. */
+type UnlistedControl = { backendNodeId: number; name: string; role: string; checked?: boolean };
 type MarkedControl = Readonly<{ x: number; y: number; moved: boolean; inView: boolean; covered?: string; node: NodeBinding }>;
 type CaptureRecord = Readonly<{
   captureBeyondViewport?:boolean;
@@ -2104,11 +2106,18 @@ export class PageExecutor implements EngineExecutor {
         for (const item of [...extras.cover, ...extras.clickables]) {
           if (known.has(item.backendNodeId)) continue;
           known.add(item.backendNodeId);
-          candidates.push({ view: { role: "clickable", name: item.name }, binding: this.directory.binding(page, item.backendNodeId), primary: false });
+          candidates.push({ view: { role: item.role, name: item.name, ...(item.checked === undefined ? {} : { checked: item.checked }) }, binding: this.directory.binding(page, item.backendNodeId), primary: false });
         }
         for (const item of extras.cover) coverIds.add(item.backendNodeId);
         if (extras.coverText !== undefined) cover = { text: extras.coverText };
         incomplete ||= extras.incomplete;
+        // An embedded app's too, in the frames that show.
+        await Promise.all(this.directory.frames(page.pageId).filter(frame => frame.frameId !== page.frameId).slice(0, FRAMES_ASKED).map(async frame => {
+          try {
+            if (!await this.frameShown(context, frame)) return;
+            for (const item of (await this.discoverPageExtras(context, frame)).clickables) candidates.push({ view: { role: item.role, name: item.name, ...(item.checked === undefined ? {} : { checked: item.checked }) }, binding: this.directory.binding(frame, item.backendNodeId), primary: false });
+          } catch (error) { if (context.cancellation) throw error; }
+        }));
       } catch (error) { if (context.cancellation || error instanceof EngineError && error.code === "stale_target") throw error; }
     }
     const nodes: ReturnType<typeof readAXControls>["controls"][number]["view"][] = [];
@@ -2189,7 +2198,7 @@ export class PageExecutor implements EngineExecutor {
   /** One bounded read-only page query. Role-less elements that act like buttons (pointer cursor, onclick or
    * tabindex, a visible label, no interactive child), and a fixed layer covering the viewport centre with its controls. */
   private async discoverPageExtras(context: CommandContext, page: EnginePageStamp): Promise<{
-    clickables: { backendNodeId: number; name: string }[]; cover: { backendNodeId: number; name: string }[]; coverText?: string; incomplete: boolean }> {
+    clickables: UnlistedControl[]; cover: UnlistedControl[]; coverText?: string; incomplete: boolean }> {
     const binding = this.directory.binding(page, 1);
     const send = (method: string, params: Record<string, unknown>) => context.read(() => this.send(binding, method, params));
     const group = "newton-browser-discovery";
@@ -2210,7 +2219,8 @@ export class PageExecutor implements EngineExecutor {
           const label = string(object(object(pair.find(item => item.name === "1")).value).value).slice(0, 120);
           if (!elementId || !label) return undefined;
           const node = object(object(await send("DOM.describeNode", { objectId: elementId })).node);
-          return Number.isSafeInteger(node.backendNodeId) && Number(node.backendNodeId) > 0 ? { backendNodeId: Number(node.backendNodeId), name: label } : undefined;
+          const role = string(object(object(pair.find(item => item.name === "2")).value).value), checked = object(object(pair.find(item => item.name === "3")).value).value;
+          return Number.isSafeInteger(node.backendNodeId) && Number(node.backendNodeId) > 0 ? { backendNodeId: Number(node.backendNodeId), name: label, role: role || "clickable", ...(typeof checked === "boolean" ? { checked } : {}) } : undefined;
         }));
         return found.filter(item => item !== undefined);
       };
@@ -3069,6 +3079,9 @@ export class PageExecutor implements EngineExecutor {
     }
     const last = this.lastNavigation;
     if (this.navigationStarts === starts || !last || last.pageId !== pageId) return;
+    // A frame nobody sees (a tracker's, mostly) is not where the click led.
+    const frame = last.top ? undefined : this.directory.frames(pageId).find(item => item.frameId === last.frameId);
+    if (!last.top && !(frame && await this.frameShown(context, frame).catch(() => true))) return;
     // A frame's is told without its query, where an embedded app carries its keys.
     const url = last.top ? address()?.slice(0, 256) : /^https?:[^?#]+/u.exec(address() ?? "")?.[0];
     this.stepFacts = { ...this.stepFacts, navigation: { state: "started", ...(url ? { url } : {}), ...(last.top ? {} : { inFrame: true as const }) } };
@@ -3643,22 +3656,10 @@ function captureClip(clip: CaptureRecord["clip"], spatial: CaptureSpatialState, 
 
 /** Read-only and bounded: scans at most 4000 elements and returns element/label pairs, never page data beyond labels. */
 const PAGE_EXTRAS_SCRIPT = `(() => {
-  const W = innerWidth, H = innerHeight, native = "a,button,input,select,textarea,summary,label,option,[contenteditable],[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=option],[role=textbox],[role=combobox],[role=slider]";
+  const W = innerWidth, H = innerHeight;
   const label = el => (el.getAttribute("aria-label") || el.innerText || el.title || "").replace(/\\s+/g, " ").trim().slice(0, 120);
   const visible = el => { const r = el.getBoundingClientRect(); return r.width >= 8 && r.height >= 8 && r.bottom > 0 && r.top < H * 3 && r.right > 0 && r.left < W; };
-  const clickables = []; let scanned = 0, incomplete = false;
-  for (const el of document.body ? document.body.querySelectorAll("*") : []) {
-    if (++scanned > 4000) { incomplete = true; break; }
-    if (clickables.length >= 24) { incomplete = true; break; }
-    if (el.matches(native) || el.closest(native) || el.querySelector(native)) continue;
-    const signal = el.hasAttribute("onclick") || el.hasAttribute("tabindex") && el.tabIndex >= 0;
-    if (!signal) {
-      if (getComputedStyle(el).cursor !== "pointer") continue;
-      if (el.parentElement && getComputedStyle(el.parentElement).cursor === "pointer") continue;
-    }
-    if (!visible(el)) continue;
-    const name = label(el); if (name) clickables.push([el, name]);
-  }
+  const { items: clickables, incomplete } = (${UNLISTED_CONTROLS})(24, 4000);
   let coverLayer = null;
   for (let el = document.elementFromPoint(W / 2, H / 2); el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
     const style = getComputedStyle(el);
