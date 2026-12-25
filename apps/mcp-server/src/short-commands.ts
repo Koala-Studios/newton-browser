@@ -246,11 +246,16 @@ export async function runShortCommand(args: readonly string[], options: { direct
       heading(read);
       for (const line of lines.slice(0, most)) write(line);
       if (told.length) write("text:"); for (const line of told.slice(0, most)) write(line);
-      // What a closed list offers is not on the page: look there before saying there is nothing.
-      if (!lines.length && !told.length) for (const box of list(read.nodes).filter(node => node.role === "combobox" && node.ref).slice(0, 8)) {
-        const inside = object((await call("browser.observe", { sessionId, scope: { kind: "ref", ref: box.ref }, maxBytes: 65_536 })).observation);
-        const offered = list(inside.nodes).filter(node => node.role === "option" && wanted.test(String(node.name)));
-        if (offered.length) { write(`${controlLine(box)} offers:`); for (const node of offered.slice(0, most)) { write(`  ${JSON.stringify(node.name)}`); lines.push(String(node.name)); } }
+      // A read of the page has only some of what a long closed list offers.
+      const offers = await Promise.all(list(read.nodes).filter(node => node.role === "combobox" && node.ref).slice(0, 8).map(async box => {
+        const inside = object((await call("browser.observe", { sessionId, scope: { kind: "ref", ref: box.ref }, maxBytes: 65_536 }).catch(() => ({} as Value))).observation);
+        return { box, options: list(inside.nodes).filter(node => node.role === "option" && wanted.test(String(node.name))).map(node => JSON.stringify(node.name)) };
+      }));
+      for (const { box, options } of offers) {
+        if (!options.length || options.every(option => lines.some(line => line.includes(option)))) continue;
+        write(`${controlLine(box)} offers:`); for (const option of options.slice(0, most)) write(`  ${option}`);
+        if (options.length > most) write(`  and ${options.length - most} more`);
+        lines.push(...options);
       }
       if (!lines.length && !told.length) write(`nothing on the page has ${wanted}`);
       else if (lines.length > most || told.length > most) write("more: --limit 200, or a narrower text");
