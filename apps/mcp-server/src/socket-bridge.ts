@@ -136,6 +136,16 @@ export async function callBridge(input: { directory: string; tool: string; args:
   return { output: images.length ? { ...output, images } : output, isError: result.isError === true };
 }
 
+/** Whether a bridge serves this directory now. */
+export function bridgeAnswers(directory: string): Promise<boolean> {
+  return new Promise(resolve => {
+    if (!readAdvertisement(bridgeTokenFile(directory))) { resolve(false); return; }
+    const probe = net.connect({ path: bridgeSocketPath(directory) });
+    probe.once("connect", () => { probe.destroy(); resolve(true); });
+    probe.once("error", () => resolve(false));
+  });
+}
+
 /** One JSON request over the bridge socket. */
 export function post(socket: string, token: string | undefined, body: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: unknown }> {
   return new Promise((resolve, reject) => {

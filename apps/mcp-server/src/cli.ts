@@ -29,6 +29,7 @@ import { createDefaultEngineHost } from "./browser-runtime/default-engine-host.t
 import { callBridge, startSocketBridge } from "./socket-bridge.ts";
 import { ENGINE_TOOL_CATALOG, toolNamed } from "./engine-mcp.ts";
 import { parsePictures, takePictures } from "./page-pictures.ts";
+import { isShortCommand, runShortCommand, SHORT_USAGE } from "./short-commands.ts";
 
 export { NEWTON_BROWSER_VERSION };
 const MINIMUM_NODE_RANGE = PACKAGE_METADATA.nodeRange;
@@ -39,6 +40,11 @@ export async function handleUtilityCommand(args: string[]): Promise<boolean> {
   const command = args[0];
   // Names other servers give the same start.
   if (command === undefined || args.length === 1 && ["mcp", "serve", "server", "stdio"].includes(command)) return false;
+  if (isShortCommand(args) && !(args.length > 1 && args.some(arg => arg === "--help" || arg === "-h"))) {
+    process.stdout.on("error", error => { if ((error as { code?: string }).code !== "EPIPE") throw error; });
+    if (!await runShortCommand(args, { directory: ensureConfigDirectory(configDirectory()), entry: fs.realpathSync(process.argv[1]!), write: line => { process.stdout.write(`${line}\n`); } })) process.exitCode = 1;
+    return true;
+  }
   // `screenshot` with an address or a file is Playwright's and Chrome's way to say it; with JSON or a session it is the tool.
   if (/^(?:shots?|screenshots|capture)$/u.test(command) || command === "screenshot" && args.length > 1 && !args.slice(1).some(arg => /^\s*\{|^-$|^--session/u.test(arg))) args = ["shots", ...args.slice(1)];
   if (args.length > 1 && command !== "identity" && args.slice(1).some(arg => arg === "--help" || arg === "-h")) {
@@ -57,8 +63,10 @@ export async function handleUtilityCommand(args: string[]): Promise<boolean> {
   // Anything else used to start the MCP server, which waits on stdin and says nothing.
   throw Object.assign(new Error(`unknown_command: ${command.slice(0, 80)}\n\n${utilityHelp()}`), { code: "unknown_command" });
 }
+/** How long a bridge the short commands started stays with no session open. */
+const BRIDGE_IDLE_MS = 600_000;
 const COMMANDS = new Set(["adapter", "bridge", "call", "tools", "shots", "help", "setup", "doctor", "source", "identity", "install"]);
-const usageOf = (command: string): string => command === "shots" ? SHOTS_USAGE : utilityHelp().split("\n").filter(line => line.startsWith(`  newton-browser ${command} `) || line === `  newton-browser ${command}`).join("\n");
+const usageOf = (command: string): string => command === "shots" ? SHOTS_USAGE : isShortCommand([command]) ? SHORT_USAGE : utilityHelp().split("\n").filter(line => line.startsWith(`  newton-browser ${command} `) || line === `  newton-browser ${command}`).join("\n");
 
 async function runUtilityCommand(args: string[]): Promise<boolean> {
   if(args[0]==='adapter'){
@@ -111,14 +119,19 @@ async function runUtilityCommand(args: string[]): Promise<boolean> {
     return true;
   }
   if (args[0] === "bridge") {
-    if (args.length !== 1) throw utilityError("bridge_invalid_arguments");
+    if (args.length > 2 || args.length === 2 && args[1] !== "--idle-exit") throw utilityError("bridge_invalid_arguments");
     const directory = ensureConfigDirectory(configDirectory());
     const host = createDefaultEngineHost();
     host.idleMs = EngineHost.SESSION_IDLE_MS;
     host.watchDirectory = path.join(directory, "watches");
     const bridge = await startSocketBridge({ host, directory });
     process.stdout.write(`${JSON.stringify({ state: "listening", socket: bridge.socket, tokenFile: bridge.tokenFile, version: NEWTON_BROWSER_VERSION })}\n`);
-    await new Promise<void>(resolve => { for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => resolve()); });
+    let idle: ReturnType<typeof setInterval> | undefined, used = Date.now();
+    await new Promise<void>(resolve => {
+      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => resolve());
+      if (args[1] === "--idle-exit") idle = setInterval(() => { if (host.list().length) used = Date.now(); else if (Date.now() - used >= BRIDGE_IDLE_MS) resolve(); }, 30_000);
+    });
+    clearInterval(idle);
     await bridge.close();
     process.stdout.write(`${JSON.stringify({ state: "stopped" })}\n`);
     return true;
@@ -280,6 +293,9 @@ const SHOTS_USAGE = [
 function utilityHelp(): string {
   return [
     `Newton Browser ${NEWTON_BROWSER_VERSION}`,
+    "",
+    "Use a browser from a shell (the first open starts what it needs):",
+    SHORT_USAGE,
     "",
     "Optional browser preference:",
     "  newton-browser adapter prepare [--browser chrome|edge]",

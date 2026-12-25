@@ -420,7 +420,7 @@ function normalizeScroll(action: Value, path: string, note: (text: string) => vo
 }
 
 /** `"e12"` is a ref; an object with exactly one way to find the element gets its `kind`. */
-function normalizeTarget(target: unknown, path: string, note: (text: string) => void): unknown {
+export function normalizeTarget(target: unknown, path: string, note: (text: string) => void): unknown {
   if (typeof target === "string" && REF.test(target)) { note(`${path} "${target}" → { kind: "ref" }`); return { kind: "ref", ref: target }; }
   if (typeof target === "string") {
     const bracketed = /^(?:\[(?:ref=)?|ref=|@)(e\d{1,9})\]?$/u.exec(target);
