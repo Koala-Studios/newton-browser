@@ -17,6 +17,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A look after a page opened, or after a scroll or hover, waits 1.5 seconds at the most for what the page goes on loading;
   only what was pressed or filled is given longer. Shops that never stop calling their own site held each up for 5
   seconds, as did a page with a part marked busy for good. Test: step-waits.
+- A wrong name on a page that never stops fetching is refused in about a second when nothing was pressed for ten; it took
+  up to 15. Test: step-waits.
 - The same control pressed again waits for its first press to do its work only while nobody has waited or looked since,
   and 5 seconds at the most. A request that never ends held it up for 15. Test: step-waits.
 

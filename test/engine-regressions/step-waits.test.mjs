@@ -151,6 +151,11 @@ test("a look after opening, scrolling or hovering is not held up by a page that 
     const from = performance.now(), read = await engine.observe({ maxBytes: 8192 }), ms = performance.now() - from;
     assert.equal(read.state, "available", JSON.stringify(read)); assert.ok(ms < most, `${path} ${step.kind} ${ms} ms`);
   }
+  // Long after the last press, its requests alone promise no new control.
+  if (path !== "/shop") return;
+  await new Promise(resolve => setTimeout(resolve, 10_200));
+  const wrong = await act({ kind: "click", target: { kind: "semantic", role: "button", name: "Send" } });
+  assert.equal(wrong.receipt.errorCode, "not_found"); assert.ok(wrong.ms < 4_000, `${wrong.ms} ms`);
 })));
 
 test("a click on a native list says its options show in no picture", { timeout: 60_000 }, () => withPages(async ({ act, go }) => {

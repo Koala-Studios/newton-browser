@@ -728,7 +728,8 @@ export class PageExecutor implements EngineExecutor {
   }
   /** A step waits for what it acts on: until it is on the page, usable and uncovered. Nothing is pressed or typed before,
    * so looking again repeats no input. It gives up when the page has nothing more to bring: loaded, with nothing
-   * fetched, turning or new for a second, and five seconds past the last input, whose effect may be what is awaited. */
+   * fetched, turning or new for a second, and five seconds past the last input, whose effect may be what is awaited. Ten
+   * seconds past it, what is fetched alone promises nothing: some pages never stop. */
   private async performReady(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
     const target = "target" in action && !host ? action.target : undefined, named = target !== undefined && target.kind !== "ref";
     const key = named ? JSON.stringify(target) : undefined, before = this.lastTarget;
@@ -757,7 +758,7 @@ export class PageExecutor implements EngineExecutor {
         const pressed = context.mark()[0] - inputs > this.gentle - gentle;
         if (pressed || context.cancellation || this.dialogOpen(page.pageId) || (moved ? !named : !mayCome(error))) throw error;
         const now = performance.now();
-        if (now >= until || !moved && now - this.lastInputAt >= STILL_MS && this.stillFor(page, pulses, TARGET_STILL_MS, true, true)) throw error;
+        if (now >= until || !moved && now - this.lastInputAt >= STILL_MS && this.stillFor(page, pulses, TARGET_STILL_MS, true, true, from - this.lastInputAt < 2 * STILL_MS)) throw error;
         page = current;
         await this.pageChange(context, page, pulses, Math.min(until, now + Math.min(500, Math.max(50, 2 * (now - looked)))), until);
       } finally {
@@ -1532,9 +1533,9 @@ export class PageExecutor implements EngineExecutor {
     while (performance.now() < Math.min(notBefore, deadline)) await this.waitForCondition(context, context.deadline, Math.max(1, Math.min(notBefore, deadline) - performance.now()));
   }
   /** Whether the page loaded and nothing in it changed, moved on or was being fetched for `ms`. */
-  private stillFor(page: EnginePageStamp, pulses: PagePulses, ms: number, spinners: boolean, repeating = false): boolean {
+  private stillFor(page: EnginePageStamp, pulses: PagePulses, ms: number, spinners: boolean, repeating = false, fetching = true): boolean {
     this.prunePendingFrames();
-    if (this.pendingNavigations.has(page.pageId) || this.pendingFrames.size || this.pendingAttachments.size || this.requests.idleMs(page.pageId) < Math.min(ms, 1_000)) return false;
+    if (this.pendingNavigations.has(page.pageId) || this.pendingFrames.size || this.pendingAttachments.size || fetching && this.requests.idleMs(page.pageId) < Math.min(ms, 1_000)) return false;
     // A request that ended a second ago without the page changing brought nothing to see: analytics go out all the time.
     const frames = this.directory.frames(page.pageId);
     // A tab's first wait may not know of a request already going, so there the page has to be still for longer.
