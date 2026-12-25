@@ -134,7 +134,8 @@ export async function runShortCommand(args: readonly string[], options: { direct
     if (started.siteNote) write(`siteNote ${typeof started.siteNote === "string" ? started.siteNote : JSON.stringify(started.siteNote)}`);
     return true;
   }
-  const open = await running(), sessionId = [named(), name].find(id => open.some(item => item.sessionId === id));
+  // Nothing serves the sessions: none is open.
+  const open = await bridgeAnswers(directory) ? await running() : [], sessionId = [named(), name].find(id => open.some(item => item.sessionId === id));
   if (verb === "sessions") { for (const item of open) write(`${String(item.sessionId)} ${String(item.state)}`); if (!open.length) write("none open"); return true; }
   if (verb === "close" && flags.all) throw failure("unsupported_capability", "close stops one session, as others may belong to other workers: close -s NAME");
   if (!sessionId) throw failure("session_not_open", `no session named ${name}; start one: newton-browser open <address>${given ? ` -s ${name}` : ""}`);

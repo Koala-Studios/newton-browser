@@ -77,7 +77,9 @@ test('a pause takes keepWaiting, and never ends as timed out for its own length'
   assert.equal(read({kind:'wait_for',ms:120000},{timeoutMs:120000}).action.waitFor.ms,115000);
   assert.equal(read({kind:'wait_for',ms:20000},{timeoutMs:20000}).timeoutMs,30000);
   assert.equal(read({kind:'wait_for',ms:20000},{timeoutMs:25000}).timeoutMs,25000);
-  assert.throws(()=>read({kind:'wait_for',text:'Saved',ms:500}),error=>/ms alone waits that long/u.test(error.detail));
+  // Beside a condition, ms is how long to wait for it at the most.
+  assert.deepEqual(read({kind:'wait_for',text:'Saved',ms:500}).action.waitFor,{text:'Saved',timeoutMs:500});
+  assert.deepEqual(read({kind:'click',target:ref,waitFor:{state:'settled',ms:2000}}).action.waitFor,{state:'settled',timeoutMs:2000});
 });
 
 test('Playwright MCP calls run as what they say',()=>runs([
@@ -210,12 +212,19 @@ test('the command line takes a tool by its shown name, arguments as flags, and a
   const directory=await mkdtemp(path.join(os.tmpdir(),'nb-cli-')),entry=path.resolve(import.meta.dirname,'../apps/mcp-server/src/index.ts');
   const run=(...args)=>new Promise(resolve=>{const child=execFile(process.execPath,[entry,...args],{env:{...process.env,NEWTON_BROWSER_CONFIG_DIR:directory},timeout:15_000},(error,stdout,stderr)=>resolve({code:error?error.code??'killed':0,stdout,stderr}));child.stdin.end();});
   try{
-    const [unknown,refused,help,version,tools,tool,flags,direct]=await Promise.all([run('open','https://example.com'),run('source','list'),run('call','--help'),run('version'),run('tools'),run('tools','browser_act'),run('call','browser_observe','--session-id','s1','--query','{"text":"Save"}'),run('screenshot','{"sessionId":"s1"}')]);
-    assert.equal(unknown.code,1);assert.match(unknown.stderr,/^unknown_command: open[\s\S]*newton-browser call <tool>/u);
+    const [unknown,refused,help,version,tools,tool,flags,direct]=await Promise.all([run('frobnicate','https://example.com'),run('source','list'),run('call','--help'),run('version'),run('tools'),run('tools','browser_act'),run('call','browser_observe','--session-id','s1','--query','{"text":"Save"}'),run('screenshot','{"sessionId":"s1"}')]);
+    assert.equal(unknown.code,1);assert.match(unknown.stderr,/^unknown_command: frobnicate[\s\S]*newton-browser call <tool>/u);
     assert.equal(refused.code,1);assert.match(refused.stderr,/^source_invalid_arguments[\s\S]*newton-browser source status --id/u);
     assert.equal(help.code,0);assert.match(help.stdout,/newton-browser call <tool>/u);
     assert.match(version.stdout,/^\d+\.\d+\.\d+/u);assert.match(tools.stdout,/^browser\.act {2}/mu);assert.equal(JSON.parse(tool.stdout).name,'browser.act');
     // Both are understood as calls: only the bridge is missing.
     for(const result of [flags,direct]){assert.equal(result.code,1);assert.match(result.stderr,/^bridge_not_running/u);}
   }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+test('a Playwright locator names its target, and one that says more is left to be refused',()=>{
+  const sem=(role,name,exact=false)=>({kind:'semantic',role,name,exact});
+  for(const [written,meant] of [["getByRole('button', { name: 'Save' })",sem('button','Save')],['page.getByRole("link", { name: /log in/i })',sem('link','log in')],["getByText('Total', { exact: true })",sem('control','Total',true)],["getByLabel('Email')",sem('control','Email')],["getByTestId('row-1')",{kind:'selector',selector:'[data-testid="row-1"]'}],["locator('#a > b')",{kind:'selector',selector:'#a > b'}]])
+    assert.deepEqual(parseEngineCommand(act({kind:'click',target:written}).args.command).action.target,meant,written);
+  for(const written of ["getByRole('button').first()","getByRole('button', { name: /^a.*b/ })"])assert.throws(()=>parseEngineCommand(act({kind:'click',target:written}).args.command),undefined,written);
 });

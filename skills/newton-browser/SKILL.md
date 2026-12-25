@@ -11,7 +11,7 @@ Each session is a browser of its own that nobody sees, or a tab in the user's ow
 
 1. When the user asks for Newton Browser, use it, not another browser tool or a script. When no visible page is needed, prefer an API or command line.
 2. For pictures of pages or HTML files (several pages or widths, whole pages, one contact sheet), start no session. In a shell: `newton-browser shots index.html https://example.com /pricing --width 390,1440 --full-page --out DIR --sheet`. It is signed in nowhere, and prints each file and what failed on its page. `--pdf`, `--mobile`, `--transparent`; `shots --help` lists the rest. Where the shell does not know `newton-browser`, the server's instructions give the command that runs there.
-3. No `browser.*` tools? Read [setup and troubleshooting](references/setup-and-troubleshooting.md).
+3. No `browser.*` tools, or a shell suits you better? Use the same browser [from a shell](references/shell.md). When the command is not there either, read [setup and troubleshooting](references/setup-and-troubleshooting.md).
 
 ## Loop
 

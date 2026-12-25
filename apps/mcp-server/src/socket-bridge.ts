@@ -136,6 +136,16 @@ export async function callBridge(input: { directory: string; tool: string; args:
   return { output: images.length ? { ...output, images } : output, isError: result.isError === true };
 }
 
+/** Calls `done` once `open` has said 0 sessions for `ms`; the function it returns stops watching. */
+export function whenUnused(open: () => number, ms: number, done: () => void): () => void {
+  let used = performance.now();
+  const timer = setInterval(() => {
+    if (open()) used = performance.now();
+    else if (performance.now() - used >= ms) { clearInterval(timer); done(); }
+  }, Math.min(30_000, ms / 4));
+  return () => clearInterval(timer);
+}
+
 /** Whether a bridge serves this directory now. */
 export function bridgeAnswers(directory: string): Promise<boolean> {
   return new Promise(resolve => {

@@ -159,6 +159,17 @@ export const CSS_TEXT = new RegExp(`^(?:[#.[]|(?:${HTML_TAG})(?:[#.[:]|\\s*[>+~]
 const TAG_ROLES: Readonly<Record<string, string>> = { a: "link", button: "button", option: "option", summary: "button", h1: "heading", h2: "heading", h3: "heading", h4: "heading", h5: "heading", h6: "heading" };
 /** A Playwright selector that says just what a semantic or CSS target says; one that says more stays as it is. */
 export function playwrightTarget(selector: string): Value | undefined {
+  const locator = /^(?:page\.)?(getBy(?:Role|Text|Label|Placeholder|Title|AltText|TestId)|locator)\((["'`])([^"'`]*)\2(?:,\s*\{([^{}]*)\})?\)$/u.exec(selector.trim());
+  if (locator) {
+    const [, by, , given = "", options = ""] = locator, exact = /\bexact:\s*true\b/u.test(options);
+    if (by === "locator") return playwrightTarget(given) ?? { kind: "selector", selector: given };
+    if (by === "getByTestId") return { kind: "selector", selector: `[data-testid=${JSON.stringify(given)}]` };
+    if (by !== "getByRole") return { kind: "semantic", role: "control", name: given, exact };
+    // A pattern with nothing to work out is the text itself.
+    const [, , quoted, plain] = /\bname:\s*(?:(["'`])(.*?)\1|\/([^/\\^$.*+?()[\]{}|]+)\/i?)/u.exec(options) ?? [];
+    if (/\bname:/u.test(options) && quoted === undefined && plain === undefined) return undefined;
+    return { kind: "semantic", role: given, name: quoted ?? plain ?? "", exact };
+  }
   const text = /^text=(["']?)([^"']+)\1$/u.exec(selector);
   if (text) return { kind: "semantic", role: "control", name: text[2], exact: text[1] !== "" };
   const role = /^role=([a-z]+)(?:\[name=(["'])([^"']+)\2\])?$/u.exec(selector);

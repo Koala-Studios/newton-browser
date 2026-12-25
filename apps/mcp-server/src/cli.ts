@@ -26,7 +26,7 @@ import { NEWTON_BROWSER_VERSION, PACKAGE_METADATA } from "./package-metadata.ts"
 import { MAX_MCP_IN_FLIGHT_REQUESTS, MAX_MCP_LINE_BYTES, MODERN_MCP_PROTOCOL_VERSION } from "./modern-mcp-stdio.ts";
 import { EngineHost } from "./browser-runtime/engine-host.ts";
 import { createDefaultEngineHost } from "./browser-runtime/default-engine-host.ts";
-import { callBridge, startSocketBridge } from "./socket-bridge.ts";
+import { callBridge, startSocketBridge, whenUnused } from "./socket-bridge.ts";
 import { ENGINE_TOOL_CATALOG, toolNamed } from "./engine-mcp.ts";
 import { parsePictures, takePictures } from "./page-pictures.ts";
 import { isShortCommand, runShortCommand, SHORT_USAGE } from "./short-commands.ts";
@@ -126,12 +126,12 @@ async function runUtilityCommand(args: string[]): Promise<boolean> {
     host.watchDirectory = path.join(directory, "watches");
     const bridge = await startSocketBridge({ host, directory });
     process.stdout.write(`${JSON.stringify({ state: "listening", socket: bridge.socket, tokenFile: bridge.tokenFile, version: NEWTON_BROWSER_VERSION })}\n`);
-    let idle: ReturnType<typeof setInterval> | undefined, used = Date.now();
+    let idle: (() => void) | undefined;
     await new Promise<void>(resolve => {
       for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => resolve());
-      if (args[1] === "--idle-exit") idle = setInterval(() => { if (host.list().length) used = Date.now(); else if (Date.now() - used >= BRIDGE_IDLE_MS) resolve(); }, 30_000);
+      if (args[1] === "--idle-exit") idle = whenUnused(() => host.list().length, BRIDGE_IDLE_MS, resolve);
     });
-    clearInterval(idle);
+    idle?.();
     await bridge.close();
     process.stdout.write(`${JSON.stringify({ state: "stopped" })}\n`);
     return true;
