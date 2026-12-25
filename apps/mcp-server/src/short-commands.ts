@@ -74,6 +74,8 @@ export function shortTarget(text: string, exact = false): unknown {
   if (typeof written !== "string") return written;
   const role = new RegExp(`^(${ROLES})(?:\\s*[:=]\\s*|\\s+)(["']?)(.+)\\2$`, "iu").exec(written);
   if (role) return { kind: "semantic", role: role[1]!.toLowerCase(), name: role[3], exact };
+  // Sites draw theirs as often as they use the element.
+  if (/^dialog$/iu.test(written)) return { kind: "selector", selector: "dialog[open], [role=dialog], [role=alertdialog]" };
   if (HTML.test(written) || /^[a-z][\w-]*(?:[#.[:][\w-]|\s*>)/u.test(written)) return { kind: "selector", selector: written };
   return { kind: "semantic", role: "control", name: written.replace(/^(["'])(.*)\1$/u, "$2"), exact };
 }

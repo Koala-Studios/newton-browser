@@ -9,6 +9,7 @@ const PLATFORM_SKIPS = new Set([
   "Windows-specific path behavior",
   "SEA launcher on Windows",
   "script launcher on this platform",
+  "macOS shortcut",
   "POSIX hard links",
   "symlink creation is unavailable in this environment",
   "file links unavailable",

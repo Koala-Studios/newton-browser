@@ -19,6 +19,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   words on it, clicked and checked; so is what only a script makes a button, by name, also in embedded apps. Test:
   unlisted-controls.
 - A target written as a Playwright locator works: `getByRole('button', { name: 'Save' })`, `getByText`, `locator`.
+- An option goes by a part of its words when only one has them (`hit` says which), a list by the option it shows, and a
+  refusal names the options there are. "Covered by" names the control really on top, not a menu waiting off screen. Enter
+  that sends the page on is done; it was reported as a lost element. Test: named-refusals.
 - The call log says how long steps waited and how many fixed pauses a worker added (`waitedMs`, `pauses`, `pauseMs`).
 - A click made from a picture can say beforehand what it will press: `browser.observe` with `point` names the control
   under a screenshot pixel, as the click would find it, also after the page moved or scrolled, and sends nothing.

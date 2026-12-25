@@ -57,7 +57,7 @@ test("commands the way agents write them run", { timeout: 60_000 }, async t => {
     assert.equal(await evaluate("window.saved"), 1);
     const twice = await send({ kind: "click", target: { text: "Twice" } });
     assert.equal(twice.errorCode, "ambiguous", JSON.stringify(twice));
-    const none = await send({ kind: "click", target: { text: "Cell" } });
+    const none = await send({ kind: "click", target: { text: "Nowhere" } });
     assert.equal(none.errorCode, "not_found", JSON.stringify(none));
     // The only element with a role, named or not.
     await done({ kind: "select", target: { role: "combobox", name: "", exact: true }, values: ["Large"] });

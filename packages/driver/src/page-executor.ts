@@ -156,14 +156,15 @@ type CaptureRecord = Readonly<{
   clipped: boolean;
 }>;
 
-// Names what sits over a target: the nearest dialog or form around the hit element, else an open modal
-// dialog of its document (a backdrop beside the dialog covers the page), else the element itself, as tag,
-// id, role and a short label. Bounded, untrusted page content.
+// Names what sits over a target: the nearest dialog or form around the hit element, else the control it is, else an open
+// modal dialog in view (a backdrop beside the dialog covers the page), else the element itself, as tag, id, role and a
+// short label. Bounded, untrusted page content.
 const DESCRIBE_COVER = `function(node){
   const modal='dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]';
-  const box=node.closest&&node.closest(modal+',form')||node.ownerDocument&&[...node.ownerDocument.querySelectorAll(modal)].find(item=>item.getClientRects().length)||node;
+  const view=node.ownerDocument&&node.ownerDocument.defaultView,shows=item=>{const r=item.getBoundingClientRect();return r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<view.innerWidth&&r.top<view.innerHeight&&item.checkVisibility({visibilityProperty:true,opacityProperty:true});};
+  const box=node.closest&&(node.closest(modal)||node.closest('a[href],button,select,input,textarea')||node.closest('form'))||view&&[...node.ownerDocument.querySelectorAll(modal)].find(shows)||node;
   const tag=String(box.localName||'element'),id=box.id?'#'+String(box.id).slice(0,40):'',role=box.getAttribute&&box.getAttribute('role');
-  const label=(box.getAttribute&&(box.getAttribute('aria-label')||box.getAttribute('title'))||String(box.innerText||box.textContent||'')).replace(/\\s+/g,' ').trim().slice(0,80);
+  const label=(box.getAttribute&&(box.getAttribute('aria-label')||box.getAttribute('title'))||box.localName==='select'&&box.selectedOptions[0]&&box.selectedOptions[0].text||String(box.innerText||box.textContent||'')).replace(/\\s+/g,' ').trim().slice(0,80);
   return (tag+id+(role?'[role='+role+']':'')+(label?' "'+label+'"':'')).slice(0,160);
 }`;
 /** With `this` the target: whether the point (viewport x, y of the target's frame) hits it, through every shadow root it
@@ -386,6 +387,8 @@ export class PageExecutor implements EngineExecutor {
   private readonly barless = new Set<string>();
   /** Document loads started in any frame, and the last one, so a click can say it started one. */
   private navigationStarts = 0;
+  /** Input messages sent. */
+  private inputs = 0;
   /** Inputs that change nothing on the page by themselves: the pointer moved, a field focused, an element scrolled into view. */
   private gentle = 0;
   private lastInputAt = performance.now();
@@ -830,6 +833,8 @@ export class PageExecutor implements EngineExecutor {
     if (action.kind === 'set_files') return this.setFiles(context,binding,action.files);
     const points = action.kind === "click" || action.kind === "hover" || action.kind === "check" || action.kind === "uncheck";
     if (points) await this.preparePointerDocument(context, binding);
+    // Named by the option it shows, a list is meant.
+    if (action.kind === "select") binding = await this.ownList(context, binding);
     const requiresEditable = action.kind === "fill" || action.kind === "type" || action.kind === "clear" || action.kind === "select" || action.kind === 'edit';
     if (requiresEditable) this.localField = this.lastField = binding;
     const initial = await this.resolver.inspect(context, binding, { editable: requiresEditable, pointer: points }).catch(async (error: unknown) => {
@@ -1098,15 +1103,27 @@ export class PageExecutor implements EngineExecutor {
     await context.input(() => this.send(binding, "DOM.focus", { backendNodeId: binding.backendNodeId }));
     await this.focusedFacts(context, binding, text !== undefined);
     if (text !== undefined) await context.input(() => this.send(binding, "Input.insertText", { text }));
+    const starts = this.navigationStarts, inputs = this.inputs;
     if (keys) await this.input!.chord(binding, keys, async () => {
       try { await this.focusedFacts(context, binding, false); }
       catch (error) {
+        // The key has done its work once the page it was pressed on is on its way out (Enter in a search box).
+        if (!context.cancellation && this.inputs > inputs && await this.pageLeft(context, binding, starts)) return "left";
         // As from a keyboard, a keystroke that has begun ends on the element that took the focus from one just replaced.
         if (!anyFocus || !this.entered || context.cancellation || (error instanceof EngineError && error.code !== "stale_target")) throw error;
         await this.focusHandedOver(context, binding);
       }
     });
     return { state: "not_requested" };
+  }
+  /** Whether the document of this element was replaced, or its page began to load another, since `starts`. */
+  private async pageLeft(context: CommandContext, binding: NodeBinding, starts: number): Promise<boolean> {
+    for (const until = performance.now() + 500;;) {
+      const frame = this.directory.frames(binding.pageId).find(item => item.frameId === binding.frameId);
+      if (!frame || frame.documentGeneration !== binding.documentGeneration || this.navigationStarts !== starts) return true;
+      if (performance.now() >= until) return false;
+      await this.waitForCondition(context, context.deadline, 25);
+    }
   }
   private async focusHandedOver(context: CommandContext, page: EnginePageStamp): Promise<void> {
     for (const until = performance.now() + 500; performance.now() < until;) {
@@ -1137,22 +1154,34 @@ export class PageExecutor implements EngineExecutor {
     return this.press(context, binding, keys, text, true);
   }
 
+  private async ownList(context: CommandContext, binding: NodeBinding): Promise<NodeBinding> {
+    return this.onElement(context, binding, async (objectId, kept) => {
+      const list = string(object((await context.read(() => this.send(binding, "Runtime.callFunctionOn", { objectId, functionDeclaration: "function(){return this.localName==='option'?this.closest('select'):null;}", silent: true }))).result).objectId);
+      if (!list) return binding;
+      kept.push(list);
+      const node = object((await context.read(() => this.send(binding, "DOM.describeNode", { objectId: list }))).node);
+      return Number.isSafeInteger(node.backendNodeId) ? { ...binding, backendNodeId: Number(node.backendNodeId) } : binding;
+    });
+  }
   private async select(context: CommandContext, binding: NodeBinding, facts: Awaited<ReturnType<TargetResolver["inspect"]>>, value: string): Promise<EnginePostcondition> {
     if (facts.tag === "select") {
       if (facts.multiple) throw new EngineError("unsupported_capability");
       return this.onElement(context, binding, async objectId => {
         const option = await context.read(() => this.send(binding, "Runtime.callFunctionOn", {
           objectId,
-          functionDeclaration: "function(value){if(!this.options||this.options.length>4096)return {limited:true};const options=[];for(let index=0;index<this.options.length;index++){const option=this.options[index],label=String(option.textContent||'').trim(),candidate=String(option.value);if(label.length>65536||candidate.length>65536)return {limited:true};options.push({index,value:candidate,label,disabled:!!option.disabled||(option.parentElement?.localName==='optgroup'&&option.parentElement.disabled)});}return {matches:options.filter(option=>option.value===value||option.label===value),enabled:options.filter(option=>!option.disabled).map(option=>({index:option.index,label:option.label}))};}",
+          functionDeclaration: "function(value){if(!this.options||this.options.length>4096)return {limited:true};const options=[];for(let index=0;index<this.options.length;index++){const option=this.options[index],label=String(option.textContent||'').trim(),candidate=String(option.value);if(label.length>65536||candidate.length>65536)return {limited:true};options.push({index,value:candidate,label,disabled:!!option.disabled||(option.parentElement?.localName==='optgroup'&&option.parentElement.disabled)});}const text=label=>label.replace(/\\s+/g,' ').toLowerCase(),part=text(value).trim();let matches=options.filter(option=>option.value===value||option.label===value);if(!matches.length&&part)matches=options.filter(option=>text(option.label)===part);if(!matches.length&&part)matches=options.filter(option=>text(option.label).startsWith(part)&&!/[\\p{L}\\p{N}]/u.test(text(option.label).charAt(part.length)));if(!matches.length&&part)matches=options.filter(option=>text(option.label).includes(part));return {matches:matches.slice(0,20),count:matches.length,all:options.length,some:options.slice(0,20).map(option=>option.label.slice(0,80)),enabled:options.filter(option=>!option.disabled).map(option=>({index:option.index,label:option.label}))};}",
           arguments: [{ value }], returnByValue: true, silent: true, throwOnSideEffect: true,
         }));
         const details = object(object(option.result).value);
         if(option.exceptionDetails)throw new EngineError('evidence_unavailable');
         if(details.limited===true)throw new EngineError('search_incomplete');
         const matches = array(details.matches);
-        if (matches.length > 1) throw new EngineError("ambiguous");
+        const quoted = (text: string) => JSON.stringify(text), told = (labels: readonly unknown[], count: number) => `${labels.slice(0, 20).map(label => quoted(String(label).slice(0, 80))).join(", ")}${count > 20 ? `, and ${count - 20} more` : ""}`;
+        if (matches.length > 1) throw new EngineError("ambiguous", undefined, `${Number(details.count)} options have ${quoted(value.slice(0, 80))}: ${told(matches.map(match => match.label), Number(details.count))}. Give one whole.`);
         const selected = matches[0];
-        if (!selected) throw new EngineError("not_found");
+        if (!selected) throw new EngineError("not_found", undefined, `No option has ${quoted(value.slice(0, 80))}. It has ${Number(details.all)}: ${told(Array.isArray(details.some) ? details.some : [], Number(details.all))}.`);
+        // Chosen by a part of its words: say which it was.
+        if (selected.label !== value && selected.value !== value) this.stepFacts = { ...this.stepFacts, hit: { role: "option", name: String(selected.label).slice(0, 160) } };
         if (selected.disabled === true) throw new EngineError("target_not_editable");
         const enabled = array(details.enabled);
         const enabledIndex = enabled.findIndex(candidate => Number(candidate.index) === Number(selected.index));
@@ -2878,7 +2907,7 @@ export class PageExecutor implements EngineExecutor {
       return this.connection.wire.send(method,{...params,executionContextId},this.directory.route(binding));
     });
     const operation = this.connection.wire.send(method, params, this.directory.route(binding));
-    if (method.startsWith("Input.")) this.entered = true;
+    if (method.startsWith("Input.")) { this.entered = true; this.inputs++; }
     if (params.type === "mouseMoved" || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded") this.gentle++;
     if (method.startsWith("Input.") || method.startsWith("Page.navigate") || method === "Page.reload") this.lastInputAt = performance.now();
     return method.startsWith("Input.") || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === 'DOM.setFileInputFiles' || ["Page.navigate", "Page.reload", "Page.navigateToHistoryEntry"].includes(method)

@@ -280,7 +280,7 @@ export class SessionEngine {
           failure = context.cancellation ?? engineErrorCode(error);
           // Every failed step says why: the failure site's own detail, or what the code means.
           const own = error instanceof EngineError && error.detail && failure === error.code ? error.detail : undefined;
-          failureDetail = failure === "target_covered" && own ? `Covered by ${own}; dismiss or close it first.` : own ?? engineErrorDetail(failure);
+          failureDetail = failure === "target_covered" && own ? own.startsWith("select") ? `Covered by ${own}: choose in that list with a select action.` : `Covered by ${own}; dismiss or close it first.` : own ?? engineErrorDetail(failure);
           const { seen, waitedMs } = this.executor.takeStepFacts?.() ?? {};
           steps.push({ index, dispatch: context.since(mark), postcondition: { state: "unknown", kind: postconditionKind(actions[index]!) }, errorCode: failure, ...(seen ? { seen } : {}), ...(waitedMs ? { waitedMs } : {}),
             ...(failure === "target_covered" && own ? { coveredBy: own } : {}), detail: failureDetail });

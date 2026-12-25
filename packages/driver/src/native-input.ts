@@ -55,13 +55,15 @@ export class NativeInput {
     const { descriptions, mask } = describeChord(keys);
     this.context.ensureInputCapacity(additionalInputs + descriptions.length * 2 + (descriptions.at(-1)?.text && !(mask & 7) ? 1 : 0));
   }
-  async chord(binding: NodeBinding, keys: readonly string[], beforeInput?: () => Promise<void>, platform: NodeJS.Platform = process.platform): Promise<void> {
+  /** `beforeInput` runs before each part; "left" says the page is gone, so nothing but the release follows. */
+  async chord(binding: NodeBinding, keys: readonly string[], beforeInput?: () => Promise<void | "left">, platform: NodeJS.Platform = process.platform): Promise<void> {
     const { descriptions, mask } = describeChord(keys);
     const command = macEditingCommand(keys, platform);
     this.context.ensureInputCapacity(descriptions.length * 2 + (descriptions.at(-1)?.text && !(mask & 7) ? 1 : 0));
     const route = this.transport.route(binding);
+    let left = false;
     for (const descriptor of descriptions) {
-      await beforeInput?.();
+      if (await beforeInput?.() === "left") { left = true; break; }
       const { text: _text, unmodifiedText: _unmodified, ...key } = platformKey(descriptor, platform);
       this.context.checkpoint();
       this.held.set(`key:${descriptor.key}`, { route, method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', ...key, modifiers: descriptor.modifiers & ~(modifiers[descriptor.key] ?? 0) } });
@@ -69,9 +71,10 @@ export class NativeInput {
       await this.context.input(() => this.transport.send(binding, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key, ...commands }));
     }
     const last = descriptions.at(-1)!;
-    if (last.text && !(mask & 7)) { await beforeInput?.(); await this.context.input(() => this.transport.send(binding, 'Input.dispatchKeyEvent', { type: 'char', ...platformKey(last, platform) })); }
+    if (!left && last.text && !(mask & 7) && await beforeInput?.() !== "left") { await this.context.input(() => this.transport.send(binding, 'Input.dispatchKeyEvent', { type: 'char', ...platformKey(last, platform) })); }
     for (const descriptor of [...descriptions].reverse()) {
-      const held = this.held.get(`key:${descriptor.key}`)!;
+      const held = this.held.get(`key:${descriptor.key}`);
+      if (!held) continue;
       // Key release remains on its original CDP route even if Enter committed a document.
       await this.context.input(() => this.transport.release(held.route, held.method, held.params), true);
       this.held.delete(`key:${descriptor.key}`);
