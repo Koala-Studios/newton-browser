@@ -36,6 +36,9 @@ export type ProcessSupervisorOptions = Readonly<{
 }>;
 
 const BEFORE_KILL_MS = 1_000;
+/** A process that was ended still finishes the disk access it is in, for seconds while something else keeps the disk busy.
+ * It does end: 5 seconds once reported a stop as failed a tenth of a second too early. */
+const ENDED_MS = 12_000;
 
 export class ProcessSupervisor {
   private readonly child: SupervisedChild;
@@ -55,7 +58,7 @@ export class ProcessSupervisor {
     this.beforeKill = options.beforeKill ?? null;
     this.killTree = options.killTree ?? defaultKillTree;
     this.gracefulDeadlineMs = boundedDeadline(options.gracefulDeadlineMs, 5_000);
-    this.killDeadlineMs = boundedDeadline(options.killDeadlineMs, 5_000);
+    this.killDeadlineMs = boundedDeadline(options.killDeadlineMs, options.beforeKill ? ENDED_MS : 5_000);
     this.currentState = alreadyExited(this.child) ? "terminated" : "running";
   }
 

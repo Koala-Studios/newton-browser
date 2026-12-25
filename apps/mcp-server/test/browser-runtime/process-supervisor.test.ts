@@ -45,6 +45,17 @@ test("failed graceful close falls back to exact tree kill and exit acknowledgeme
   assert.equal(supervisor.state, "terminated");
 });
 
+test("a browser that takes seconds to end after it was told to is waited for", { timeout: 20_000 }, async () => {
+  const child = new FakeChild();
+  const supervisor = new ProcessSupervisor({
+    child,
+    beforeKill: async () => undefined,
+    killTree: async () => { setTimeout(() => child.exit(137), 5_300); },
+  });
+  await supervisor.terminate();
+  assert.equal(supervisor.state, "terminated");
+});
+
 test("tree cleanup failure remains uncertain and supports an exact retry", async () => {
   const child = new FakeChild();
   let attempts = 0;

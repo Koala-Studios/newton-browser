@@ -70,9 +70,12 @@ async function withStore(callback) {
     const act = (action, observe = 'none') => engine.submit({ commandId: ++commandId, action, timeoutMs: 10000, maxBytes: 16384, observe });
     await callback({ engine, executor, act });
   } finally {
-    await executor?.close();
-    await new Promise(resolve => server.close(resolve));
-    temp.remove();
+    try { await executor?.close(); }
+    finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      temp.remove();
+    }
   }
 }
 

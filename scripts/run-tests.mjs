@@ -36,6 +36,8 @@ const result = spawnSync(process.execPath, ["--test", "--test-isolation=none",
 });
 if (result.error?.code === "ETIMEDOUT") process.stderr.write(`stopped after ${LIMIT_MS / 60_000} minutes: a test hangs or left something open; the ✖ lines above say which failed\n`);
 if (tap) {
+  // Cut short, it never came to say why a test failed.
+  if (result.error?.code === "ETIMEDOUT") for (const [block] of fs.readFileSync(tap, "utf8").matchAll(/^\s*not ok [\s\S]*?^\s*\.\.\.$/gmu)) process.stderr.write(`${block.slice(0, 4_000)}\n`);
   const skipped = [...fs.readFileSync(tap, "utf8").matchAll(/^\s*ok \d+ - (.*?) # SKIP ?(.*)$/gmu)]
     .filter(([, , reason]) => !PLATFORM_SKIPS.has(reason.trim()));
   fs.rmSync(path.dirname(tap), { recursive: true, force: true });
