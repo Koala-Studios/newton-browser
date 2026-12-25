@@ -75,7 +75,7 @@ export function shortTarget(text: string, exact = false): unknown {
   const role = new RegExp(`^(${ROLES})(?:\\s*[:=]\\s*|\\s+)(["']?)(.+)\\2$`, "iu").exec(written);
   if (role) return { kind: "semantic", role: role[1]!.toLowerCase(), name: role[3], exact };
   // Sites draw theirs as often as they use the element.
-  if (/^dialog$/iu.test(written)) return { kind: "selector", selector: "dialog[open], [role=dialog], [role=alertdialog]" };
+  if (/^dialog$/iu.test(written)) return { kind: "semantic", role: "dialog", name: "", exact: false };
   if (HTML.test(written) || /^[a-z][\w-]*(?:[#.[:][\w-]|\s*>)/u.test(written)) return { kind: "selector", selector: written };
   return { kind: "semantic", role: "control", name: written.replace(/^(["'])(.*)\1$/u, "$2"), exact };
 }
@@ -165,14 +165,9 @@ export async function runShortCommand(args: readonly string[], options: { direct
   };
   const picture = async () => { pictures(await call("browser.screenshot", { sessionId, ...(flags.fullPage || flags.full ? { fullPage: true } : {}), ...(typeof flags.scale === "string" ? { scale: Number(flags.scale) } : {}) })); };
   const act = async (make: (exact: boolean) => Value, pageId?: string): Promise<boolean> => {
-    let output: Value = {};
-    for (const exact of flags.exact ? [true] : [false, true]) {
-      const commandId = Number((await running()).find(item => item.sessionId === sessionId)?.nextCommandId);
-      const { output: answer } = await callBridge({ directory, tool: "browser.act", out, args: { sessionId, command: { commandId, action: make(exact), observe: flags.screenshot ? "screenshot" : "none", ...(pageId ? { pageId } : {}), ...(typeof flags.timeout === "string" ? { timeoutMs: Number(flags.timeout) } : {}) } } });
-      output = answer;
-      // Part of a name that fits several controls may be the whole name of one.
-      if (output.errorCode !== "ambiguous" || output.dispatch !== "not_started") break;
-    }
+    // A part of a name finds the control that has it whole first.
+    const commandId = Number((await running()).find(item => item.sessionId === sessionId)?.nextCommandId);
+    const { output } = await callBridge({ directory, tool: "browser.act", out, args: { sessionId, command: { commandId, action: make(flags.exact === true), observe: flags.screenshot ? "screenshot" : "none", ...(pageId ? { pageId } : {}), ...(typeof flags.timeout === "string" ? { timeoutMs: Number(flags.timeout) } : {}) } } });
     const steps = list(output.steps), told = steps.at(-1) ?? {}, done = output.reason === "completed";
     write(done ? "done" : `error ${String(output.errorCode ?? output.reason)}: ${String(output.detail ?? "")}${output.dispatch && output.dispatch !== "not_started" ? " The page got the input: look before trying again." : ""}`);
     const hit = object(told.hit), going = object(told.navigation), seen = object(told.seen);
@@ -249,6 +244,12 @@ export async function runShortCommand(args: readonly string[], options: { direct
       heading(read);
       for (const line of lines.slice(0, most)) write(line);
       if (told.length) write("text:"); for (const line of told.slice(0, most)) write(line);
+      // What a closed list offers is not on the page: look there before saying there is nothing.
+      if (!lines.length && !told.length) for (const box of list(read.nodes).filter(node => node.role === "combobox" && node.ref).slice(0, 8)) {
+        const inside = object((await call("browser.observe", { sessionId, scope: { kind: "ref", ref: box.ref }, maxBytes: 65_536 })).observation);
+        const offered = list(inside.nodes).filter(node => node.role === "option" && wanted.test(String(node.name)));
+        if (offered.length) { write(`${controlLine(box)} offers:`); for (const node of offered.slice(0, most)) { write(`  ${JSON.stringify(node.name)}`); lines.push(String(node.name)); } }
+      }
       if (!lines.length && !told.length) write(`nothing on the page has ${wanted}`);
       else if (lines.length > most || told.length > most) write("more: --limit 200, or a narrower text");
       return lines.length + told.length > 0;

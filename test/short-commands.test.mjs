@@ -61,6 +61,8 @@ test("a task runs in a shell with short commands, and sessions of the same name 
   const opened = await run("open", `${base}/`); assert.equal(opened.code, 0, opened.out); assert.match(opened.out, /e\d+ button "Save as draft"/u);
   for (const words of [["fill", "Name", "Blue", "mug"], ["select", "Size", "Large"], ["click", "Save"], ["click", "See Blue mug"]]) { const done = await run(...words); assert.equal(done.code, 0, done.out); }
   assert.match((await run("text")).out, /Order 42/u);
+  await run("goto", `${base}/`); assert.match((await run("find", "/large/i")).out, /option "Large"/u);
+  const unsure = await run("click", "button \"Sav\""); assert.match(unsure.out, /ambiguous/u); await run("goto", `${base}/done`);
   const missing = await run("find", "Order 43"); assert.equal(missing.code, 1); assert.match((await run("find", "/order \\d+/i")).out, /Order 42/u);
   const picture = /picture (.+\.png)/u.exec((await run("screenshot", "--out", path.join(root, "pics"))).out)?.[1]; assert.ok(fs.statSync(picture).size > 500);
   const second = await run("open", `${base}/`), id = /session (s\d+)\./u.exec(second.out)?.[1]; assert.ok(id, second.out);
