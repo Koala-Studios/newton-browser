@@ -1066,7 +1066,7 @@ export class PageExecutor implements EngineExecutor {
       facts = await this.resolver.inspect(context,binding,{editable:false,pointer:true});
       if (!facts.pointerInView) throw new EngineError("target_not_editable", NOT_YET, OUT_OF_VIEW);
     }
-    const box = facts.bbox;
+    const box = facts.line ?? facts.bbox;
     if (!box || box.width <= 0 || box.height <= 0) throw new EngineError("target_not_editable", NOT_YET, "The element has no size to point at.");
     // A drawn box's middle may be off screen; pointerPoint checks the part that shows is what gets hit.
     let aim = () => this.pointerPoint(context, binding);
@@ -2955,8 +2955,11 @@ export class PageExecutor implements EngineExecutor {
   private async pointerPoint(context: CommandContext, binding: NodeBinding): Promise<{ x: number; y: number }> {
     const geometry = await context.read(() => this.send(binding, "DOM.getContentQuads", { backendNodeId: binding.backendNodeId }));
     const quads = geometry.quads;
-    if (!Array.isArray(quads) || quads.length !== 1 || !Array.isArray(quads[0]) || quads[0].length !== 8 || !quads[0].every(finiteNumber)) throw new EngineError("evidence_unavailable");
-    const quad = quads[0] as number[];
+    if (!Array.isArray(quads) || !quads.length || !quads.every(quad => Array.isArray(quad) && quad.length === 8 && quad.every(finiteNumber))) throw new EngineError("evidence_unavailable");
+    // One for each line of its text.
+    const line = quads.length > 1 ? (await this.resolver.inspect(context, binding, { editable: false, pointer: true })).line : undefined;
+    const quad = line ? [line.x, line.y, line.x + line.width, line.y, line.x + line.width, line.y + line.height, line.x, line.y + line.height]
+      : (quads as number[][]).find(item => Math.abs((item[2]! - item[0]!) * (item[5]! - item[1]!) - (item[4]! - item[0]!) * (item[3]! - item[1]!)) >= 1) ?? quads[0] as number[];
     let x = (quad[0]! + quad[2]! + quad[4]! + quad[6]!) / 4;
     let y = (quad[1]! + quad[3]! + quad[5]! + quad[7]!) / 4;
     // A zero-size control is drawn and hit by its children; aim at the middle of the part of them that shows.
@@ -3014,7 +3017,7 @@ export class PageExecutor implements EngineExecutor {
     const points: { x: number; y: number }[] = [];
     for (const binding of [source, destination]) {
       const facts = await this.resolver.inspect(context, binding, { editable: false, pointer: true });
-      const box = facts.bbox;
+      const box = facts.line ?? facts.bbox;
       if (!facts.pointerInView || !box || box.width <= 0 || box.height <= 0) throw new EngineError("target_not_editable");
       await this.verifyHit(context, binding, box.x + box.width / 2, box.y + box.height / 2);
       points.push(await this.pointerPoint(context, binding));

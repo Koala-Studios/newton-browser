@@ -15,6 +15,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   ran before it had come: `back` went one page too far or nowhere, and the link's page opened after all. Found on a live site; every
   version before did the same. Test: history-commits.
 - A sequence that stops at a step whose result did not come says so in words (`detail`), and that later steps did not run.
+- A link whose text runs over several lines is clicked on its widest visible line. Over two lines it was refused as covered
+  by its own paragraph, over three as `evidence_unavailable`. Test: wrapped-links.
 - `account` on `browser.session.start` takes a single object too.
 
 ## [0.9.0] - 2026-12-24

@@ -41,7 +41,7 @@ const fieldInspection = `function(pointer=false) {
   // A password field is editable, but sensitive: only a host sign-in fill (allowSensitive) gets past the sensitivity check.
   const rect = (${DRAWN_BOX})(this);
   const visible = !!(rect.width && rect.height) && getComputedStyle(this).visibility !== 'hidden';
-  let pointerInView;
+  let pointerInView,line;
   if(pointer){
     const view=this.ownerDocument.defaultView;
     let left=0,top=0,right=view.innerWidth,bottom=view.innerHeight,ancestor=this.parentElement,count=0;
@@ -59,9 +59,14 @@ const fieldInspection = `function(pointer=false) {
       }
       ancestor=ancestor.parentElement;
     }
+    // Text over several lines (a link in a paragraph) has a box around them all, whose middle may be other text: it is
+    // pointed at on its widest line, of those that show.
+    const middleIn=box=>box.left+box.width/2>=left&&box.left+box.width/2<right&&box.top+box.height/2>=top&&box.top+box.height/2<bottom;
+    const lines=rect.drawn?[]:[...this.getClientRects()].filter(box=>box.width>=1&&box.height>=1);
+    if(lines.length>1){const shown=lines.filter(middleIn),widest=(shown.length?shown:lines).reduce((best,box)=>box.width>best.width?box:best);line={x:widest.left,y:widest.top,width:widest.width,height:widest.height};}
     // A drawn box counts while any of it shows, as a person would tap the part they see.
-    if(!ancestor)pointerInView=rect.drawn?Math.min(right,rect.left+rect.width)-Math.max(left,rect.left)>=1&&Math.min(bottom,rect.top+rect.height)-Math.max(top,rect.top)>=1
-      :rect.left+rect.width/2>=left&&rect.left+rect.width/2<right&&rect.top+rect.height/2>=top&&rect.top+rect.height/2<bottom;
+    if(!ancestor)pointerInView=line?lines.some(middleIn):rect.drawn?Math.min(right,rect.left+rect.width)-Math.max(left,rect.left)>=1&&Math.min(bottom,rect.top+rect.height)-Math.max(top,rect.top)>=1
+      :middleIn(rect);
   }
   // Sensitivity gates the access itself, including geometry-only masking inspection.
   const currentValue = sensitive || !editable ? undefined :
@@ -75,7 +80,7 @@ const fieldInspection = `function(pointer=false) {
     readonly: !!this.readOnly, visible, focused,
     tag, type, checked: typeof box.checked === 'boolean' ? box.checked : this.getAttribute('aria-checked') === 'true', checkable: box.localName === 'input' ? box.type === 'checkbox' || box.type === 'radio' : ['true', 'false', 'mixed'].includes(this.getAttribute('aria-checked')), selected: !!this.selected, pointerInView, drawn: !!rect.drawn,
     multiple: tag === 'select' || (tag === 'input' && type === 'file') ? !!this.multiple : undefined,
-    bbox: visible ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height } : undefined,
+    line, bbox: visible ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height } : undefined,
     selectionStart: !sensitive && typeof this.selectionStart === 'number' ? this.selectionStart : undefined,
     selectionEnd: !sensitive && typeof this.selectionEnd === 'number' ? this.selectionEnd : undefined,
     value: !sensitive && editable ? currentValue : undefined };
@@ -191,6 +196,8 @@ export type TargetResolverFacts = Readonly<{
   selectionStart?: number;
   selectionEnd?: number;
   bbox?: { x: number; y: number; width: number; height: number };
+  /** For text over several lines, the one to point at. */
+  line?: { x: number; y: number; width: number; height: number };
   value?: string;
 }>;
 
@@ -532,7 +539,7 @@ export class TargetResolver {
       // Internal effect verification needs the exact non-sensitive value. Public
       // observations redact independently; these facts never form an output view.
       const verifiedValue = !facts.sensitive && typeof facts.value === "string" ? facts.value : undefined;
-      const bbox = object(facts.bbox);
+      const bbox = object(facts.bbox), line = object(facts.line);
       return {
         sensitive: Boolean(facts.sensitive), editable: Boolean(facts.editable), connected: Boolean(facts.connected), disabled: Boolean(facts.disabled),
         readonly: Boolean(facts.readonly), visible: Boolean(facts.visible), focused: Boolean(facts.focused),
@@ -549,6 +556,8 @@ export class TargetResolver {
         ...(typeof facts.selectionEnd === "number" ? { selectionEnd: facts.selectionEnd } : {}),
         ...(typeof bbox.x === "number" && typeof bbox.y === "number" && typeof bbox.width === "number" && typeof bbox.height === "number"
           ? { bbox: { x: bbox.x, y: bbox.y, width: bbox.width, height: bbox.height } } : {}),
+        ...(typeof line.x === "number" && typeof line.y === "number" && typeof line.width === "number" && typeof line.height === "number"
+          ? { line: { x: line.x, y: line.y, width: line.width, height: line.height } } : {}),
         ...(verifiedValue !== undefined ? { value: verifiedValue } : {}),
       };
     } finally { void this.sendBinding(binding, "Runtime.releaseObject", { objectId }).catch(() => undefined); }
