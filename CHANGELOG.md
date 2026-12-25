@@ -7,6 +7,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-25
+
+### Fixed
+
+- A read or picture after a wait whose condition came is no longer held up by whatever else the page goes on loading: half
+  a second at the most, and `loading` says so. In 0.9.0 and 0.9.1 it took 5 seconds on pages that never stop fetching.
+  Test: step-waits.
+- The same control pressed again waits for its first press to do its work only while nobody has waited or looked since,
+  and 5 seconds at the most. A request that never ends held it up for 15. Test: step-waits.
+
 ## [0.9.1] - 2026-12-24
 
 ### Fixed

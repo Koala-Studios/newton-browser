@@ -126,6 +126,22 @@ test("text and pictures read after a step show what it set off, and a request th
   assert.equal(first.read.loading, true); assert.ok(first.ms < 7_000, `${first.ms} ms`); assert.ok(second.ms < 1_000, `${second.ms} ms`);
 }));
 
+test("after a wait that was met the page is read at once, whatever else it loads", { timeout: 60_000 }, () => withPages(async ({ act, steps, go, click, engine }) => {
+  const there = { text: "All here" };
+  const timed = async work => { const from = performance.now(), result = await work(); return { result, ms: performance.now() - from }; };
+  for (const waits of [() => steps(go("/stream"), click("Show"), { kind: "wait_for", ...there }), () => act({ ...click("Show"), waitFor: there })]) {
+    completed(await waits());
+    const read = await timed(() => engine.observe({ maxBytes: 8192 }));
+    assert.equal(read.result.state, "available", JSON.stringify(read.result)); assert.equal(read.result.loading, true);
+    assert.ok(read.ms < 2_500, `${read.ms} ms`);
+  }
+  const pictured = await act({ ...click("Show"), waitFor: there }, "screenshot");
+  completed(pictured); assert.ok(pictured.ms < 3_000, `${pictured.ms} ms`);
+  // Pressed again at once, it waits for the first press, but not for a request that never ends.
+  const twice = await steps(click("Show"), click("Show"));
+  completed(twice); assert.ok(twice.ms > 4_000 && twice.ms < 8_000, `${twice.ms} ms`);
+}));
+
 test("a click on a native list says its options show in no picture", { timeout: 60_000 }, () => withPages(async ({ act, go }) => {
   completed(await act(go("/list")));
   const { receipt } = await act({ kind: "click", target: { kind: "semantic", role: "combobox", name: "Shipping" } });

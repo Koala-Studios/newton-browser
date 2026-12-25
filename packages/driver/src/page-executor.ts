@@ -399,6 +399,10 @@ export class PageExecutor implements EngineExecutor {
   private arriving = false;
   /** The command and document whose arrival was waited for. */
   private arrivedCommand: string | undefined;
+  /** The last step waited for what its caller named, and that came. */
+  private awaited = false;
+  /** Since the last step its caller waited so, or was shown the page. */
+  private seenSince = false;
   /** What the last step named, to know the same control named again. */
   private lastTarget: string | undefined;
   private lastNavigation: { pageId: string; frameId: string; top: boolean; url?: string } | undefined;
@@ -647,7 +651,7 @@ export class PageExecutor implements EngineExecutor {
   }
   async act(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
     if (host) this.personal = true;
-    this.stepFacts = undefined;
+    this.stepFacts = undefined; this.seenSince ||= this.awaited; this.awaited = false;
     if(!this.actionPages.has(context)){this.commandFrom=performance.now();this.commandDocument=page;this.watchRequests(page.pageId);}
     if(!this.actionPages.has(context))this.actionPages.set(context,new Set(this.directory.inventory().map(item=>item.pageId)));
     if (this.input) throw new EngineError("queue_full");
@@ -666,7 +670,11 @@ export class PageExecutor implements EngineExecutor {
     const dialog = action.kind === "dialog_accept" ? [...this.dialogs.values()].find(item => item.pageId === page.pageId && (action.dialogId === undefined || item.id === action.dialogId))?.type : undefined;
     const account = this.account?.before(context, () => this.directory.stamp(page.pageId), action, dialog);
     context.beforeInput = account;
-    try { return await this.performReady(context, page, action, host); }
+    try {
+      const done = await this.performReady(context, page, action, host);
+      this.awaited = done.state === "met" && done.kind === "condition";
+      return done;
+    }
     catch (error) {
       if (error instanceof EngineError && error.code === "dialog_opened") return { state: "unknown", kind: action.kind==='set_files'?'files':action.kind==='resize'?'viewport':'visible' };
       throw error;
@@ -721,6 +729,7 @@ export class PageExecutor implements EngineExecutor {
   private async performReady(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
     const target = "target" in action && !host ? action.target : undefined, named = target !== undefined && target.kind !== "ref";
     const key = named ? JSON.stringify(target) : undefined, before = this.lastTarget;
+    const seen = this.seenSince; this.seenSince = false;
     this.lastTarget = key;
     if (!target && action.kind !== "click_at" && action.kind !== "move") {
       // The last step opened a page that has not come yet: this one is for that page. Gone back from before it came, it
@@ -734,7 +743,7 @@ export class PageExecutor implements EngineExecutor {
     // The last step's page is leaving, or its work is still going and this step names the same control: that one is the old one.
     if (named) {
       if (this.pendingNavigations.has(page.pageId)) page = await this.awaitCommittedNavigation(context, page) ?? page;
-      if (key === before) while (this.requests.openSince(page.pageId, this.lastInputAt - 50) && performance.now() < until) await this.waitForCondition(context, context.deadline, 50);
+      if (key === before && !seen) for (const last = Math.min(until, from + STILL_MS); this.requests.openSince(page.pageId, this.lastInputAt - 50) && performance.now() < last;) await this.waitForCondition(context, context.deadline, 50);
       page = this.directory.stamp(page.pageId);
     }
     for (;;) {
@@ -2494,7 +2503,7 @@ export class PageExecutor implements EngineExecutor {
       if (!this.pendingNavigations.has(page.pageId) && this.directory.stamp(page.pageId).documentGeneration === page.documentGeneration) break;
     }
     let observation: EngineObservation;
-    try { observation = await this.screenshot(context, page, ACTION_SCREENSHOT_BYTES, view); } finally { this.arriving = false; }
+    try { observation = await this.screenshot(context, page, ACTION_SCREENSHOT_BYTES, view); } finally { this.arriving = false; this.seenSince = true; }
     const opened = this.actionPages.get(context);
     if (!opened || observation.state !== "available" && observation.state !== "incomplete") return observation;
     const inventory = this.directory.inventory(), current = inventory.find(item => item.pageId === page.pageId);
@@ -2510,7 +2519,7 @@ export class PageExecutor implements EngineExecutor {
       if (current.documentGeneration === page.documentGeneration) break;
       page = current;
     }
-    const coming = this.arriving; this.arriving = false;
+    const coming = this.arriving; this.arriving = false; this.seenSince = true;
     return { page, coming };
   }
   /** Waits for what the command set off: its document, what that or the page then fetches from its own site, and work the
@@ -2520,7 +2529,8 @@ export class PageExecutor implements EngineExecutor {
     const command = `${this.commandFrom} ${page.pageId} ${page.documentGeneration}`;
     if (this.arrivedCommand === command) return;
     this.arrivedCommand = command; this.arriving = true;
-    const from = performance.now(), until = Math.min(from + capMs, context.deadline - 2_000), since = this.commandFrom;
+    // What the caller waited for is there: a page that goes on loading other things holds the answer up no longer.
+    const from = performance.now(), until = Math.min(from + (this.awaited ? AWAITED_MS : capMs), context.deadline - 2_000), since = this.commandFrom;
     const fresh = this.commandDocument?.pageId !== page.pageId || this.commandDocument.documentGeneration !== page.documentGeneration;
     for (let calm = 0; performance.now() < until;) {
       const waited = performance.now() - from, fetching = this.requests.openSince(page.pageId, since);
@@ -3670,7 +3680,7 @@ const TARGET_WAIT_MS = 15_000, TARGET_STILL_MS = 1_000;
 /** Whether what stopped a step before any input can pass by itself: the element is not there yet, or not usable yet. */
 const mayCome = (error: unknown): boolean => error instanceof EngineError && (["not_found", "search_incomplete", "target_covered"].includes(error.code) || error.phase === NOT_YET);
 /** The longest an action's answer waits for the page it led to. */
-const ARRIVE_MS = 10_000;
+const ARRIVE_MS = 10_000, AWAITED_MS = 500;
 const WAIT_PROBE_MS = 2_000;
 /** How long a page stands still, loaded and with nothing in progress, before a wait for something on it ends. */
 const STILL_MS = 5_000;
