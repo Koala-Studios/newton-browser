@@ -212,6 +212,7 @@ export function readFields(tool: string, args: Value, note: Note): void {
     if (args.level === "warning") { args.level = "warn"; note("level \"warning\" → \"warn\""); }
   }
   if (tool === "browser.network") renamed("filter", "urlPattern");
+  if (tool === "browser.session.start") renamed("accounts", "account");
 }
 
 const json = (value: unknown): string => JSON.stringify(value);

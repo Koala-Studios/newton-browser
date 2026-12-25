@@ -7,7 +7,7 @@ export const ENGINE_ERRORS = [
   "output_budget", "work_limit", "unknown_command", "unknown_page", "cursor_expired",
   "dialog_opened", "unsupported_structure", "invalid_file_path", "file_not_found", "symlink_not_allowed",
   "file_too_large", "file_total_too_large", "file_type_not_allowed", "file_changed", "operator_control",
-  "browser_launch_failed", "frame_off_site", "not_password_field", "not_code_field", "stale_ref", "unknown_watch", "previous_failed",
+  "browser_launch_failed", "frame_off_site", "not_password_field", "not_code_field", "stale_ref", "unknown_watch", "previous_failed", "other_account",
 ] as const;
 export type EngineErrorCode = typeof ENGINE_ERRORS[number];
 export class EngineError extends Error {
@@ -75,6 +75,7 @@ const ENGINE_ERROR_DETAILS: Readonly<Record<EngineErrorCode, string>> = Object.f
   not_password_field: "A secret value goes only into a password field.",
   not_code_field: "A sign-in code goes only into a code field, or one box per character of it.",
   previous_failed: "The command before this one did not succeed, so this one did not run. Read that receipt, then send what is still needed.",
+  other_account: "The page is in another store or account than this session belongs to; nothing was sent.",
   unknown_watch: "This session has no watch with that watchId; start a new watch.",
 });
 export function engineErrorDetail(code: EngineErrorCode): string { return ENGINE_ERROR_DETAILS[code]; }

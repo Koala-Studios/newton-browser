@@ -1,8 +1,9 @@
 import { pulseExpression, RequestTracker, type FramePulse } from "./page-pulse.ts";
 import { findExpression, keptExpression, keptShowsExpression, markExpression, type MarkedPoint } from "./capture-marks.ts";
 import { HIT_CONTROL_ROLES, pressedAt, pressedMark, type Pressed, type PressedDeps } from "./pressed-control.ts";
+import { ASKS_SIGN_IN, SHOWN_WORDS, SessionAccountGuard } from "./session-account.ts";
 import { createHash } from "node:crypto";
-import { type EngineView, ENGINE_ERRORS, EngineError, detachedDetail, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineCapturePoint, type EngineClickAt, type EngineDragPath, type EnginePointer, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
+import { type EngineView, ENGINE_ERRORS, EngineError, detachedDetail, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineCapturePoint, type EngineClickAt, type EngineDragPath, type EnginePointer, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor, type SessionAccount, type ShownWords } from "@newton-browser/core";
 import { CommandContext } from "./command-context.ts";
 import type { EngineConnection, EngineWire } from "./connection.ts";
 import { PageDirectory, type NodeBinding } from "./page-directory.ts";
@@ -367,6 +368,7 @@ export class PageExecutor implements EngineExecutor {
   private readonly domRevisions = new Map<string,number>();
   // Each committed frame's origin, for naming the frame a request came from.
   private readonly frameOrigins = new Map<string, string>();
+  private account: SessionAccountGuard | undefined;
   /** How often each embedded frame was looked at for whether it shows. */
   private readonly frameLooks = new Map<string, number>();
   private readonly documents = new Map<string, { page: EnginePageStamp; participants?:EnginePageStamp[]; ownerGeneration: number; text: string; bytes: number; complete: boolean; expiresAt: number; scopeMatches?: number; scopeHidden?: boolean }>();
@@ -658,11 +660,15 @@ export class PageExecutor implements EngineExecutor {
       },
     });
     this.input = input;
+    const dialog = action.kind === "dialog_accept" ? [...this.dialogs.values()].find(item => item.pageId === page.pageId && (action.dialogId === undefined || item.id === action.dialogId))?.type : undefined;
+    const account = this.account?.before(context, () => this.directory.stamp(page.pageId), action, dialog);
+    context.beforeInput = account;
     try { return await this.performReady(context, page, action, host); }
     catch (error) {
       if (error instanceof EngineError && error.code === "dialog_opened") return { state: "unknown", kind: action.kind==='set_files'?'files':action.kind==='resize'?'viewport':'visible' };
       throw error;
     } finally {
+      context.beforeInput = undefined;
       try {
         // A modal can withhold an input acknowledgement until it is answered.
         // Preserve only its held releases; ordinary actions are fenced below.
@@ -2675,6 +2681,28 @@ export class PageExecutor implements EngineExecutor {
     });
     while (this.captures.size > 32) this.captures.delete(this.captures.keys().next().value!);
     return observation;
+  }
+  /** Refuses input on a page of another store or account than these, from now on. */
+  keepTo(accounts: readonly SessionAccount[]): void {
+    const unavailable = (error: unknown): undefined => { if (error instanceof EngineError && !["not_found", "ambiguous", "search_incomplete", "stale_target", "stale_ref"].includes(error.code)) throw error; return undefined; };
+    this.account = new SessionAccountGuard(accounts, {
+      page: pageId => this.directory.inventory().find(item => item.pageId === pageId) ?? {},
+      find: async (context, page, target) => {
+        const found: { count: number; candidates: NodeBinding[] } = { count: 0, candidates: [] };
+        await this.resolver.resolve(context, page, target, found).catch(unavailable);
+        return found.candidates;
+      },
+      words: (context, binding) => this.onElement(context, binding, async objectId => {
+        const reply = await context.read(() => this.send(binding, "Runtime.callFunctionOn", { objectId, functionDeclaration: SHOWN_WORDS, returnByValue: true, silent: true }));
+        return (object(reply.result).value ?? undefined) as (ShownWords & { visible: boolean }) | undefined;
+      }).catch((error: unknown) => { if (context.cancellation) throw error; return undefined; }),
+      pressed: async (context, page, action) => action.kind === "click_at" ? (await this.pressed(context, page, action).catch(unavailable))?.control
+        : "target" in action && action.target ? this.resolver.resolve(context, page, action.target).catch(unavailable) : undefined,
+      asksSignIn: async (context, page) => {
+        const binding = this.directory.binding(page, 1), contextId = await context.read(() => this.readonlyWorlds.context(binding));
+        return object((await context.read(() => this.send(binding, "Runtime.evaluate", { expression: ASKS_SIGN_IN, contextId, returnByValue: true, silent: true }))).result).value === true;
+      },
+    });
   }
   /** The page the session is on, for opening it again. */
   whereabouts(): { pageId: string; url?: string } | undefined {
