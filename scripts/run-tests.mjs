@@ -16,7 +16,11 @@ const PLATFORM_SKIPS = new Set([
 ]);
 
 const roots = ["packages/core/test", "packages/driver/test", "apps/mcp-server/test", "test"];
-const files = roots.flatMap(testFilesBelow).sort((left, right) => left.localeCompare(right));
+// NEWTON_BROWSER_TEST_PART=2/4 runs the second of four parts, which together are every file: start them side by side
+// where there are cores to spare. A release round runs undivided.
+const [part, parts] = (process.env.NEWTON_BROWSER_TEST_PART ?? "1/1").split("/").map(Number);
+if (!(Number.isInteger(part) && Number.isInteger(parts) && part >= 1 && part <= parts)) throw new Error("NEWTON_BROWSER_TEST_PART is written 2/4");
+const files = roots.flatMap(testFilesBelow).sort((left, right) => left.localeCompare(right)).filter((_, index) => index % parts === part - 1);
 const required = process.env.NEWTON_BROWSER_REQUIRE_ACCEPTANCE === "1";
 const tap = required ? path.join(fs.mkdtempSync(path.join(os.tmpdir(), "newton-browser-tests-")), "results.tap") : undefined;
 const result = spawnSync(process.execPath, ["--test", "--test-isolation=none",
