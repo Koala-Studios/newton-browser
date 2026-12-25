@@ -24,12 +24,17 @@ if (!(Number.isInteger(part) && Number.isInteger(parts) && part >= 1 && part <= 
 const files = roots.flatMap(testFilesBelow).sort((left, right) => left.localeCompare(right)).filter((_, index) => index % parts === part - 1);
 const required = process.env.NEWTON_BROWSER_REQUIRE_ACCEPTANCE === "1";
 const tap = required ? path.join(fs.mkdtempSync(path.join(os.tmpdir(), "newton-browser-tests-")), "results.tap") : undefined;
+// The tests share one process, so one that leaves something open after a failure would keep it, and whoever waits, for good.
+const LIMIT_MS = 14 * 60_000;
 const result = spawnSync(process.execPath, ["--test", "--test-isolation=none",
   ...(tap ? ["--test-reporter=spec", "--test-reporter-destination=stdout", "--test-reporter=tap", `--test-reporter-destination=${tap}`] : []),
   ...files], {
   cwd: process.cwd(),
   stdio: "inherit",
+  timeout: LIMIT_MS,
+  killSignal: "SIGKILL",
 });
+if (result.error?.code === "ETIMEDOUT") process.stderr.write(`stopped after ${LIMIT_MS / 60_000} minutes: a test hangs or left something open; the ✖ lines above say which failed\n`);
 if (tap) {
   const skipped = [...fs.readFileSync(tap, "utf8").matchAll(/^\s*ok \d+ - (.*?) # SKIP ?(.*)$/gmu)]
     .filter(([, , reason]) => !PLATFORM_SKIPS.has(reason.trim()));

@@ -26,8 +26,9 @@ async function picture(t, { begin = "again()", during = () => undefined, after =
   const server = http.createServer((_request, response) => { response.setHeader("content-type", "text/html"); response.end(PAGE); });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const store = openProfileStore(`${root.root}/identities`);
-  const executor = new PageExecutor(await ownedEngineConnection({ executablePath: browser.path, browserFamily: "chrome", profileStore: store, identityId: createNewtonIdentity(store, { browserFamily: "chrome" }).id, ephemeralIdentity: true }));
+  let executor;
   try {
+    executor = new PageExecutor(await ownedEngineConnection({ executablePath: browser.path, browserFamily: "chrome", profileStore: store, identityId: createNewtonIdentity(store, { browserFamily: "chrome" }).id, ephemeralIdentity: true }));
     await executor.start(`http://127.0.0.1:${server.address().port}/`, { timeoutMs: 15_000 });
     const engine = new SessionEngine("changing-frames", executor), page = executor.directory.binding(executor.bindPage(), 1), send = executor.send.bind(executor);
     const evaluate = async expression => (await send(page, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result.value;
@@ -48,7 +49,7 @@ async function picture(t, { begin = "again()", during = () => undefined, after =
     }
     const before = await evaluate("turns"), view = await engine.screenshot({ timeoutMs: 12_000 });
     return { view, shots, waited: firstAt - before, turns: await evaluate("turns") - before };
-  } finally { await executor.close(); server.closeAllConnections(); server.close(); root.remove(); }
+  } finally { await executor?.close(); server.closeAllConnections(); server.close(); root.remove(); }
 }
 
 test("a picture is asked for at once, not after a quiet moment the page may never have", { timeout: 60_000 }, async t => {
