@@ -388,6 +388,8 @@ export class PageExecutor implements EngineExecutor {
   private commandDocument: EnginePageStamp | undefined;
   /** What the last command set off had not all come when its answer was due. */
   private arriving = false;
+  /** The command and document whose arrival was waited for. */
+  private arrivedCommand: string | undefined;
   /** What the last step named, to know the same control named again. */
   private lastTarget: string | undefined;
   private lastNavigation: { pageId: string; frameId: string; top: boolean; url?: string } | undefined;
@@ -1016,6 +1018,7 @@ export class PageExecutor implements EngineExecutor {
     const starts = this.navigationStarts; this.lastNavigation = undefined;
     if (press) {
       await this.input!.click(binding, point.x, point.y, press, point.verify);
+      if (facts.tag === "select" && (press.button ?? "left") === "left") this.stepFacts = { ...this.stepFacts, list: "Its options open outside the page, where no picture shows them. Choose one with {\"kind\":\"select\",\"target\",\"value\"}, by its label." };
       if (!waitFor) await this.noteNavigation(context, binding, starts);
     }
     if (waitFor) return this.waitFor(context, { pageId: binding.pageId, frameId: binding.frameId, documentGeneration: binding.documentGeneration }, waitFor);
@@ -2440,11 +2443,26 @@ export class PageExecutor implements EngineExecutor {
     const newPages = inventory.filter(item => !opened.has(item.pageId)).slice(0, 8).map(item => ({ ...item, ...(item.title ? { title: item.title.slice(0, 128) } : {}), ...(item.url ? { url: item.url.slice(0, 256) } : {}) }));
     return { ...observation, page, ...(current?.title ? { title: current.title.slice(0, 256) } : {}), ...(current?.url ? { url: current.url.slice(0, 1024) } : {}), ...(newPages.length ? { newPages } : {}) };
   }
+  async arrive(context: CommandContext, page: EnginePageStamp, capMs?: number): Promise<{ page: EnginePageStamp; coming: boolean }> {
+    for (let round = 0; this.commandFrom && performance.now() - this.lastInputAt < ARRIVE_MS && round < 3; round++) {
+      page = await this.awaitCommittedNavigation(context, page) ?? page;
+      if (this.dialogOpen(page.pageId) || this.leaving(page.pageId)) break;
+      await this.arrived(context, page, capMs);
+      const current = this.directory.stamp(page.pageId);
+      if (current.documentGeneration === page.documentGeneration) break;
+      page = current;
+    }
+    const coming = this.arriving; this.arriving = false;
+    return { page, coming };
+  }
   /** Waits for what the command set off: its document, what that or the page then fetches from its own site, and work the
    * page shows as going on. Frames, other companies' servers and moving pictures are given a moment, not the whole time. */
-  private async arrived(context: CommandContext, page: EnginePageStamp): Promise<void> {
-    this.arriving = true;
-    const from = performance.now(), until = Math.min(from + ARRIVE_MS, context.deadline - 2_000), since = this.commandFrom;
+  private async arrived(context: CommandContext, page: EnginePageStamp, capMs = ARRIVE_MS): Promise<void> {
+    // Once for each command and document: a page that never ends its requests holds one answer up, not every one after it.
+    const command = `${this.commandFrom} ${page.pageId} ${page.documentGeneration}`;
+    if (this.arrivedCommand === command) return;
+    this.arrivedCommand = command; this.arriving = true;
+    const from = performance.now(), until = Math.min(from + capMs, context.deadline - 2_000), since = this.commandFrom;
     const fresh = this.commandDocument?.pageId !== page.pageId || this.commandDocument.documentGeneration !== page.documentGeneration;
     for (let calm = 0; performance.now() < until;) {
       const waited = performance.now() - from, fetching = this.requests.openSince(page.pageId, since);

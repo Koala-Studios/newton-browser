@@ -109,6 +109,7 @@ function normalizeAct(args: Value, note: (text: string) => void, picture?: strin
   }
   for (const key of ["commandId", "timeoutMs", "maxBytes"]) numeric(command, key, `command.${key}`, note);
   // What comes back, by another tool's name for it.
+  if (isObject(command.observe) && typeof command.observe.kind === "string" && !["screenshot", "document"].includes(command.observe.kind) && Object.keys(command.observe).length === 1) { command.observe = command.observe.kind; note(`command.observe.kind → command.observe`); }
   const back = typeof command.observe === "string" ? { interactive: "local", controls: "local", image: "screenshot", picture: "screenshot", off: "none" }[command.observe] : command.observe === false ? "none" : command.observe === true ? "local" : undefined;
   if (back) { note(`command.observe ${JSON.stringify(command.observe)} → "${back}"`); command.observe = back; }
   if (!isObject(command.action)) return;

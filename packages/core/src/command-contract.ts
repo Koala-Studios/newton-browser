@@ -173,6 +173,8 @@ export type EngineStepFacts = Readonly<{
   followed?: true;
   /** A point on a clipped screenshot: the clip, in page CSS pixels. The point was in pixels of that clip's image. */
   clip?: Readonly<{ x: number; y: number; width: number; height: number }>;
+  /** click: the element opens a list the browser draws outside the page, so no picture or read shows it. */
+  list?: string;
   /** A wait of a set length that ended before it, and how to wait it all. */
   endedEarly?: string;
   /** A wait that was not met: what the page shows instead. `nearest` are its lines closest to what was waited for

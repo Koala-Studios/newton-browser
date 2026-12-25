@@ -31,6 +31,10 @@ const PAGES = {
 PAGES["/publish"] = `<button onclick="fetch('/wait?900').then(()=>{const b=document.createElement('b');b.textContent='Publishing';document.body.append(b);setTimeout(()=>b.textContent='Published',900)})">Publish</button>`;
 PAGES["/sort"] = `<style>input{position:absolute;opacity:0;left:9px;top:9px;width:300px;height:90px}label{display:block;margin:12px}</style><form>${["Newest", "Price low", "Price high"].map(name => `<input type=radio name=s id="${name}"><label for="${name}">${name}</label>`).join("")}</form>`;
 
+PAGES["/report"] = `<button onclick="fetch('/wait?1500').then(()=>document.body.append('Total 42'))">Show</button>`;
+PAGES["/stream"] = `<button onclick="fetch('/never')">Show</button><p>All here</p>`;
+PAGES["/list"] = `<select aria-label="Shipping"><option>Standard</option><option>Heavy</option></select>`;
+
 /** Each case in a tab and session of its own, a few at a time in one browser. */
 async function withPages(...cases) {
   const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });
@@ -38,6 +42,7 @@ async function withPages(...cases) {
   const root = temporaryRoot("step-waits"), store = openProfileStore(`${root.root}/identities`), identity = createNewtonIdentity(store, { browserFamily: "chrome" });
   const fixture = http.createServer((request, response) => {
     const wait = /^\/wait\?(\d+)/u.exec(request.url);
+    if (request.url === "/never") return;
     if (wait) { setTimeout(() => response.end("ok"), Number(wait[1])); return; }
     response.setHeader("content-type", "text/html; charset=utf-8");
     response.end(`<!doctype html><style>html{scrollbar-width:none}</style><body>${(PAGES[request.url] ?? "").replace("APP", `http://localhost:${fixture.address().port}`)}`);
@@ -55,7 +60,7 @@ async function withPages(...cases) {
     const steps = (...list) => act({ kind: "sequence", steps: list });
     const go = path => ({ kind: "navigate", url: origin + path }), click = name => ({ kind: "click", target: { kind: "semantic", role: "button", name } });
     const value = async expression => (await executor.send(executor.directory.binding(executor.bindPage(), 1), "Runtime.evaluate", { expression, returnByValue: true })).result.value;
-    for (const run of cases) await run({ act, steps, go, click, value });
+    for (const run of cases) await run({ act, steps, go, click, value, engine });
   } finally { await executor.close(); await connection.close(); fixture.closeAllConnections(); await new Promise(resolve => fixture.close(resolve)); await root.remove(); }
 }
 const completed = ({ receipt }) => assert.equal(receipt.reason, "completed", JSON.stringify(receipt));
@@ -108,4 +113,21 @@ test("a radio stacked out of sight under others is chosen by its label", { timeo
   assert.equal(await value("document.querySelector(':checked').id"), "Price low");
   completed(await act({ kind: "check", target: { kind: "semantic", role: "radio", name: "Newest" } }));
   assert.equal(await value("document.querySelector(':checked').id"), "Newest");
+}));
+
+test("text and pictures read after a step show what it set off, and a request that never ends holds up one of them", { timeout: 60_000 }, () => withPages(async ({ act, go, click, engine }) => {
+  completed(await act(go("/report")));
+  assert.match((await act(click("Show"), "document")).receipt.observation.text, /Total 42/u);
+  completed(await act(go("/report"))); completed(await act(click("Show")));
+  assert.match((await engine.observe({ mode: "document" })).text, /Total 42/u);
+  completed(await act(go("/stream"))); completed(await act(click("Show")));
+  const timed = async () => { const from = performance.now(), read = await engine.observe({ mode: "document" }); return { read, ms: performance.now() - from }; };
+  const first = await timed(), second = await timed();
+  assert.equal(first.read.loading, true); assert.ok(first.ms < 7_000, `${first.ms} ms`); assert.ok(second.ms < 1_000, `${second.ms} ms`);
+}));
+
+test("a click on a native list says its options show in no picture", { timeout: 60_000 }, () => withPages(async ({ act, go }) => {
+  completed(await act(go("/list")));
+  const { receipt } = await act({ kind: "click", target: { kind: "semantic", role: "combobox", name: "Shipping" } });
+  completed({ receipt }); assert.match(receipt.steps[0].list, /select/u);
 }));

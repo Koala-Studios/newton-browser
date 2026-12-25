@@ -32,6 +32,8 @@ export interface EngineExecutor {
   observe(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, recordMode?: boolean, scope?: EngineTarget, query?: EngineControlQuery): Promise<EngineObservation>;
   observeAfterAction?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<EngineObservation>;
   readyPage?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<{ page: EnginePageStamp } | { observation: EngineObservation }>;
+  /** Waits, once for each command and at most `capMs`, for what the last command set off. `coming`: not all of it came. */
+  arrive?(context: CommandContext, page: EnginePageStamp, capMs?: number): Promise<{ page: EnginePageStamp; coming: boolean }>;
   readRecords?(context:CommandContext,page:EnginePageStamp,budget:EngineObservationBudget,shape:EngineRecordShape,scope?:EngineTarget,query?:EngineControlQuery):Promise<EngineObservation>;
   readDocument?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, cursor?: string, scope?: EngineTarget): Promise<EngineObservation>;
   screenshot?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, options: unknown): Promise<EngineObservation>;
@@ -52,6 +54,10 @@ export interface EngineExecutor {
 interface QueueItem { kind: "command"; command: EngineCommand; page: EnginePageStamp; record: CommandRecord; bytes: number; context: CommandContext; host?: EngineHostFill; picture?: boolean; }
 interface ReadItem { kind: "read"; page: EnginePageStamp; maxBytes: number; bytes: number; context: CommandContext; mode?: "controls" | "document" | "screenshot" | "records" | "focus" | "geometry" | "text" | undefined; recordShape?:EngineRecordShape | undefined; cursor?: string | undefined; previousSnapshotId?: string | undefined; scope?: EngineTarget | undefined; query?: EngineControlQuery | undefined; options?: unknown; beforeRead?: (() => void) | undefined; complete(value: EngineObservation): void; }
 
+/** The longest a read of its own waits for what the last command set off. */
+const READ_ARRIVE_MS = 5_000;
+const unfinished = (observation: EngineObservation, coming: boolean | undefined): EngineObservation =>
+  coming && (observation.state === "available" || observation.state === "incomplete") ? { ...observation, loading: true } : observation;
 export class SessionEngine {
   readonly sessionId: string;
   private readonly executor: EngineExecutor;
@@ -325,7 +331,9 @@ export class SessionEngine {
   private async documentAfterAction(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, scope?: EngineTarget): Promise<EngineObservation> {
     if (!this.executor.readDocument) throw new EngineError("unsupported_capability");
     const ready = this.executor.readyPage ? await this.executor.readyPage(context, page, budget) : { page };
-    return "observation" in ready ? ready.observation : this.executor.readDocument(context, ready.page, budget, undefined, scope);
+    if ("observation" in ready) return ready.observation;
+    const arrived = await this.executor.arrive?.(context, ready.page);
+    return unfinished(await this.executor.readDocument(context, arrived?.page ?? ready.page, budget, undefined, scope), arrived?.coming);
   }
   private async runRead(item: ReadItem): Promise<void> {
     let observation: EngineObservation = { state: "unavailable", errorCode: "read_failed" };
@@ -343,16 +351,18 @@ export class SessionEngine {
       // navigation itself, as a new document generation.
       const ready = item.mode !== "screenshot" && item.mode !== "text" && this.executor.readyPage ? await this.executor.readyPage(item.context, item.page, budget) : { page: item.page };
       if ("observation" in ready) return ready.observation;
-      const page = ready.page;
-      if (item.mode === "text") return this.executor.readText!(item.context, page, item.scope);
-      return item.mode === "document" && this.executor.readDocument
+      if (item.mode === "text") return this.executor.readText!(item.context, ready.page, item.scope);
+      // A read that follows an action sees what the action set off, as one asked with the action does.
+      const arrived = item.cursor === undefined && item.mode !== "focus" ? await this.executor.arrive?.(item.context, ready.page, READ_ARRIVE_MS) : undefined;
+      const page = arrived?.page ?? ready.page;
+      return unfinished(await (item.mode === "document" && this.executor.readDocument
       ? this.executor.readDocument(item.context, page, budget, item.cursor, item.scope)
       : item.mode === "screenshot" && this.executor.screenshot
         ? this.executor.screenshot(item.context, page, budget, item.options)
       : item.mode === "focus" ? (this.executor.readFocus ? this.executor.readFocus(item.context, page, budget) : Promise.reject(new EngineError("unsupported_capability")))
       : item.mode === "geometry" ? (this.executor.readGeometry ? this.executor.readGeometry(item.context, page, budget, item.scope) : Promise.reject(new EngineError("unsupported_capability")))
       : item.mode === 'records' && this.executor.readRecords ? this.executor.readRecords(item.context,page,budget,item.recordShape??'controls',item.scope,item.query)
-      : this.executor.observe(item.context, page, budget, item.mode === "records", item.scope, item.query);
+      : this.executor.observe(item.context, page, budget, item.mode === "records", item.scope, item.query)), arrived?.coming);
     }).then(value => { observation = item.mode === "records" ? this.records(value, item.page, item.maxBytes, item.previousSnapshotId, item.scope,item.recordShape) : value; }).catch(error => {
       observation = unread(error);
     });
