@@ -7,6 +7,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-25
+
+### Fixed
+
+- A click refused, after up to six seconds, because a link's card or a shop's hover menu covered the control: the pointer
+  still lay where an earlier click had left it. It is taken off the page and the control looked for again, before anything
+  is pressed. What a `hover` or `move` holds open stays. Test: step-waits.
+
 ## [0.9.5] - 2026-12-25
 
 ### Fixed

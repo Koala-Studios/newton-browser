@@ -391,6 +391,9 @@ export class PageExecutor implements EngineExecutor {
   private inputs = 0;
   /** Inputs that change nothing on the page by themselves: the pointer moved, a field focused, an element scrolled into view. */
   private gentle = 0;
+  /** Where the last step that used the pointer left it, and whether it was put there to stay (a menu held open). */
+  private pointer: { pageId: string; meant: boolean } | undefined;
+  private pointing: EngineInputAction["kind"] | undefined;
   private lastInputAt = performance.now();
   /** When the running command's first step began, and the document it began on. */
   private commandFrom = 0;
@@ -655,7 +658,7 @@ export class PageExecutor implements EngineExecutor {
     if (host) this.personal = true;
     this.stepFacts = undefined; this.seenSince ||= this.awaited; this.awaited = false;
     if(!this.actionPages.has(context)){this.pressing=false;this.commandFrom=performance.now();this.commandDocument=page;this.watchRequests(page.pageId);}
-    this.pressing ||= !LOOKS.has(action.kind);
+    this.pressing ||= !LOOKS.has(action.kind); this.pointing = action.kind;
     if(!this.actionPages.has(context))this.actionPages.set(context,new Set(this.directory.inventory().map(item=>item.pageId)));
     if (this.input) throw new EngineError("queue_full");
     this.localField = undefined;
@@ -750,6 +753,8 @@ export class PageExecutor implements EngineExecutor {
       if (key === before && !seen) for (const last = Math.min(until, from + STILL_MS); this.requests.openSince(page.pageId, this.lastInputAt - 50) && performance.now() < last;) await this.waitForCondition(context, context.deadline, 50);
       page = this.directory.stamp(page.pageId);
     }
+    // A pointer left on a link by an earlier click holds that link's card or menu open, over what comes next.
+    let parked = this.pointer?.pageId === page.pageId && !this.pointer.meant, left = -Infinity;
     for (;;) {
       const [inputs] = context.mark(), gentle = this.gentle, looked = performance.now();
       try { return await this.performSettled(context, page, action, host); }
@@ -757,8 +762,12 @@ export class PageExecutor implements EngineExecutor {
         const current = this.directory.stamp(page.pageId), moved = current.documentGeneration !== page.documentGeneration;
         const pressed = context.mark()[0] - inputs > this.gentle - gentle;
         if (pressed || context.cancellation || this.dialogOpen(page.pageId) || (moved ? !named : !mayCome(error))) throw error;
+        if (parked && !moved && error instanceof EngineError && error.code === "target_covered") {
+          parked = false; left = performance.now();
+          await this.pointerAway(context, page);
+        }
         const now = performance.now();
-        if (now >= until || !moved && now - this.lastInputAt >= STILL_MS && this.stillFor(page, pulses, TARGET_STILL_MS, true, true, from - this.lastInputAt < 2 * STILL_MS)) throw error;
+        if (now >= until || !moved && now - left >= CARD_CLOSES_MS && now - this.lastInputAt >= STILL_MS && this.stillFor(page, pulses, TARGET_STILL_MS, true, true, from - this.lastInputAt < 2 * STILL_MS)) throw error;
         page = current;
         await this.pageChange(context, page, pulses, Math.min(until, now + Math.min(500, Math.max(50, 2 * (now - looked)))), until);
       } finally {
@@ -766,6 +775,12 @@ export class PageExecutor implements EngineExecutor {
         if (waited >= 1_000 && performance.now() - looked < waited - 500) this.stepFacts = { ...this.stepFacts, waitedMs: waited };
       }
     }
+  }
+  /** Takes the pointer off the page, as a person's would leave it. It presses nothing and is no input a wait counts from. */
+  private async pointerAway(context: CommandContext, page: EnginePageStamp): Promise<void> {
+    const from = this.lastInputAt;
+    await context.scroll(() => this.send(this.directory.binding(this.directory.stamp(page.pageId), 1), "Input.dispatchMouseEvent", { type: "mouseMoved", x: -1, y: -1, button: "none", clickCount: 0 }));
+    this.lastInputAt = from; this.pointer = undefined;
   }
   /** Has the browser report what the page's frames fetch, from now on. */
   private watchRequests(pageId: string): void {
@@ -2965,6 +2980,7 @@ export class PageExecutor implements EngineExecutor {
     const operation = this.connection.wire.send(method, params, this.directory.route(binding));
     if (method.startsWith("Input.")) { this.entered = true; this.inputs++; }
     if (params.type === "mouseMoved" || method === "DOM.focus") this.gentle++;
+    if (params.type === "mouseMoved") this.pointer = { pageId: binding.pageId, meant: this.pointing === "hover" || this.pointing === "move" };
     if (method.startsWith("Input.") || method.startsWith("Page.navigate") || method === "Page.reload") this.lastInputAt = performance.now();
     return method.startsWith("Input.") || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === 'DOM.setFileInputFiles' || ["Page.navigate", "Page.reload", "Page.navigateToHistoryEntry"].includes(method)
       ? this.dialogAware(operation, binding.pageId) : operation;
@@ -3720,6 +3736,8 @@ function literalPieces(url: string, pattern: string): boolean {
 /** Steps for the page as a whole, not for a control on it. */
 const PAGE_STEPS = new Set<EngineInputAction["kind"]>(["back", "forward", "reload", "press", "scroll"]);
 const TARGET_WAIT_MS = 15_000, TARGET_STILL_MS = 1_000;
+/** How long a card or menu may take to close once the pointer left it. */
+const CARD_CLOSES_MS = 700;
 /** Whether what stopped a step before any input can pass by itself: the element is not there yet, or not usable yet. */
 const mayCome = (error: unknown): boolean => error instanceof EngineError && (["not_found", "search_incomplete", "target_covered"].includes(error.code) || error.phase === NOT_YET);
 /** The longest an action's answer waits for the page it led to. */

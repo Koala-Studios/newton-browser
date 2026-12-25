@@ -35,6 +35,8 @@ PAGES["/report"] = `<button onclick="fetch('/wait?1500').then(()=>document.body.
 // A click whose page is left while its answer is awaited, for one where a dot pulses for good (Wikipedia's menu).
 PAGES["/opens"] = `<button onclick="fetch('/wait?600').then(()=>location.href='/dot')">Read</button>`;
 PAGES["/dot"] = `<title>Dot</title><style>@keyframes p{to{opacity:.2}}i{display:block;width:12px;height:12px;background:#36c;animation:p 1s infinite}</style><i></i><h1>Article</h1>`;
+// A card that opens over what is below a link while the pointer is on it, and closes a moment after it left (Wikipedia, shop menus).
+PAGES["/cards"] = `<title>Cards</title><style>#card{position:absolute;left:0;top:30px;width:300px;height:120px;background:#eee}button{position:absolute;left:20px;top:60px}</style><a href="#one" id=a>Queensland</a><button onclick="window.pressed=(window.pressed||0)+1">Below</button><script>let t;a.onmouseenter=()=>{clearTimeout(t);if(!window.card)document.body.insertAdjacentHTML('beforeend','<div id=card>About Queensland</div>')};a.onmouseleave=()=>{t=setTimeout(()=>window.card?.remove(),300)}</script>`;
 PAGES["/stream"] = `<button onclick="fetch('/never')">Show</button><p>All here</p>`;
 // A shop that calls its own site over and over, and a page with a part marked busy for good.
 PAGES["/shop"] = `<h1>All here</h1><button>Show</button><script>let n=0;const more=()=>fetch('/wait?300&'+n++).then(more);more()</script><div style="height:3000px"></div>`;
@@ -116,6 +118,23 @@ test("a page that comes while the one before it is waited for is waited for as a
     completed(read); assert.equal(await value("document.title"), "Dot", seen);
     assert.ok(read.ms < 5_000, `${seen}: ${read.ms} ms`);
   }
+}));
+
+test("a card that only the pointer left behind holds open gives way to the next click, one hovered for or open for good does not", { timeout: 60_000 }, () => withPages(async ({ act, go, click, value }) => {
+  const link = { kind: "semantic", role: "link", name: "Queensland" };
+  completed(await act(go("/cards"))); completed(await act({ kind: "click", target: link }));
+  assert.equal(await value("Boolean(window.card)"), true);
+  const next = await act(click("Below"));
+  completed(next); assert.equal(await value("window.pressed"), 1); assert.ok(next.ms < 3_000, `${next.ms} ms`);
+  // Hovered on purpose: what that holds open stays.
+  completed(await act(go("/cards"))); completed(await act({ kind: "hover", target: link }));
+  const held = await act(click("Below"));
+  assert.deepEqual([held.receipt.errorCode, held.receipt.dispatch, await value("Boolean(window.card)"), await value("window.pressed")], ["target_covered", "not_started", true, undefined], JSON.stringify(held.receipt));
+  // A dialog stays whatever the pointer does: refused, with nothing pressed.
+  completed(await act(go("/cards"))); completed(await act({ kind: "click", target: link }));
+  await value("a.onmouseleave=null,1");
+  const covered = await act(click("Below"));
+  assert.deepEqual([covered.receipt.errorCode, covered.receipt.dispatch, await value("window.pressed")], ["target_covered", "not_started", undefined], JSON.stringify(covered.receipt));
 }));
 
 test("a wait for something to go does not pass before it came", { timeout: 60_000 }, () => withPages(async ({ steps, go, click, value }) => {
