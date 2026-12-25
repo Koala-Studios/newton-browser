@@ -76,6 +76,7 @@ try {
   evidence.pass = true;
 } finally {
   await host.close(); await new Promise(resolve => server.close(resolve)); temp.remove();
-  fs.writeFileSync(new URL(`../test/evidence/foundation-engine-${family}.json`, import.meta.url), JSON.stringify(evidence, null, 2) + '\n');
+  fs.mkdirSync(new URL('../test/evidence/runs/', import.meta.url), { recursive: true });
+  fs.writeFileSync(new URL(`../test/evidence/runs/foundation-engine-${family}.json`, import.meta.url), JSON.stringify(evidence, null, 2) + '\n');
 }
 console.log(JSON.stringify(evidence));

@@ -1,18 +1,17 @@
-# Newton Browser Driver
+# Driver
 
-The session engine behind every Newton Browser session: one command queue, page and ref authority, typed actions, observations and cleanup over a private CDP connection.
+The session engine. It is given a browser connection and does not start browsers, speak MCP, store sign-ins or call a model.
 
-## Modules
-
-- `session-engine`: per-session command queue (`CommandContext`, `CommandStore`), receipts, reconcile and independent `stop()`.
-- `page-executor`: page, frame and ref resolution, typed actions (including uploads, dialogs, hover and resize), observations, screenshots and renderer-hang recovery.
-- `page-directory` and `target-resolver`: page and ref ownership.
-- `session-live`: frames, operator input and pause/resume for a person watching or taking control.
-- `session-diagnostics`: console and network records, collected only when asked for.
-- `raster-mask`: bounded trusted post-capture PNG redaction for sensitive zones.
+- `session-engine`: the session's queue, commands and receipts, cancel and stop.
+- `page-executor`: actions, reads and pictures on a page, uploads, dialogs, recovery from a hung page.
+- `page-directory`, `target-resolver`: which pages and frames exist, and which element a target means now.
+- `native-input`, `key-description`, `native-edit-selection`, `text-edit-range`: mouse, keyboard and text editing.
+- `control-reader`, `structured-reader`, `table-reader`, `document-reader`, `geometry-reader`, `ax-snapshot`: the kinds of read.
+- `readonly-world`: the separate script world that reads run in.
+- `page-pulse`: tells a wait when the page changed.
+- `capture-marks`: what a picture showed, so a click on it finds the same control.
+- `raster-mask`, `native-sensitive-regions`, `frame-mask-geometry`: covering sensitive fields in pictures.
+- `session-watch`, `session-downloads`, `session-diagnostics`: watching for a change, downloads, console and network records.
+- `session-live`: frames and input for a person who watches or takes over.
 
 Package exports: `session-engine`, `page-executor`, `connection`, `session-live`.
-
-## Boundary
-
-The driver must not own MCP framing, browser process creation, identity storage, network proxying, application routes, model calls, or provider credentials. It receives an explicit private-CDP connection. Production TypeScript must compile strictly and emitted artifacts must remain deterministic and source-free.

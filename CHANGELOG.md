@@ -42,6 +42,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- The documents answer each question in one place: `README.md`, `docs/SETUP.md`, `docs/ARCHITECTURE.md` and, for building from
+  source, `CONTRIBUTING.md`. The agent guide covers settled waits, `keepWaiting`, `afterPrevious`, site notes, downloads and
+  reopened pages.
 - The stdio server and the bridge answer shorter: no page stamps beyond the page's ID, nothing the picture already shows,
   and only the steps of a completed command that have something to say. A command that failed, stopped or is uncertain
   keeps every step. 1,567 real receipts are 52% shorter. An embedding host gets them whole, as before. Test:

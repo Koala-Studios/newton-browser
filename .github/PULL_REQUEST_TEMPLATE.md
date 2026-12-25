@@ -17,11 +17,11 @@ List the exact checks and environments used.
 
 ## Defect evidence
 
-For a fix, include the deterministic reproduction, root cause, regression test, and evidence entry. Write `Not applicable` for non-defect changes.
+For a fix, include the deterministic reproduction, root cause and regression test. Write `Not applicable` for non-defect changes.
 
 ## Checklist
 
-- [ ] The change preserves private-CDP/local-only transport and exact origin scoping.
+- [ ] The browser stays reachable only locally, and a session touches only its own tabs.
 - [ ] No credentials, profile contents, sensitive page content, or private paths are included.
 - [ ] Public behavior and configuration changes are documented.
 - [ ] Generated artifacts are excluded unless explicitly requested.

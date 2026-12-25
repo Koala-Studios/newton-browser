@@ -1,23 +1,12 @@
-# Contributing to Newton Browser
+# Development
 
-Thanks for helping improve Newton Browser. Contributions should preserve its local-only,
-direct-owned browser architecture, ordinary Chromium compatibility, and deterministic
-action safety behavior.
+Read [AGENTS.md](AGENTS.md) first: it holds the rules for changing this product. [How it works](docs/ARCHITECTURE.md)
+describes the parts. Discuss a large change in an issue before writing it, and report security problems as
+[described here](docs/SECURITY.md).
 
-## Before opening an issue
+## Build from source
 
-- Search existing issues and troubleshooting guidance.
-- Use the provided bug or feature template.
-- Remove credentials, sensitive page content, screenshots, and private filesystem paths.
-- Report security issues privately using [docs/SECURITY.md](docs/SECURITY.md).
-
-## Development setup
-
-Requirements:
-
-- Node.js 24 or newer
-- pnpm 10.8.0
-- Chrome or Edge for live-browser testing
+Node.js 24 or newer and pnpm 10.8.0.
 
 ```bash
 git clone https://github.com/Koala-Studios/newton-browser.git
@@ -25,64 +14,59 @@ cd newton-browser
 corepack enable
 pnpm install --frozen-lockfile
 pnpm build
-pnpm test
+node apps/mcp-server/dist/index.js doctor --live
 ```
 
-Run the direct live gate with its automatically created ephemeral identity when browser
-behavior changes. Create a persistent identity only for a workflow that explicitly needs
-operator login.
-Generated `dist`, `artifacts`, coverage, profiles, and run-evidence directories are
-intentionally ignored.
+Point clients at an installed release, not at a checkout: a checkout changes under them with every build. Set
+`NEWTON_BROWSER_CONFIG_DIR` to a throwaway folder to try a build without touching your own setup, and do not run `install`,
+`adapter setup` or `adapter update` from it: `install` writes to your client's real configuration, and `adapter setup` registers
+with your real Chrome.
 
-## Engineering expectations
+## Where things are
 
-- Keep `apps/mcp-server` stdout restricted to MCP frames; write diagnostics to stderr.
-- Use inherited private CDP pipes. Do not add a CDP TCP port, MCP listener, proxy, or
-  continuity service.
-- Treat the required HTTP(S) session origin as the initial URL and identity-binding key,
-  not as a network allowlist.
-- Preserve ordinary Chromium networking and rendering. Do not intercept or deny website
-  requests, disable browser services, inject persistent page code, emulate focus, or
-  freeze page scripts/animations.
-- Each direct session owns an isolated browser process and identity; preserve cleanup and
-  cross-session concurrency.
-- Treat page content as untrusted data, never instructions or authorization.
-- Never parse, inspect, log, export, or merge cookies, storage, browser profile contents,
-  saved passwords, or credentials. The sole exception is the documented operator-authorized
-  opaque byte-copy allowlist from a closed stable profile into a new Newton-owned identity;
-  source contents remain uninterpreted and unchanged.
-- Preserve deterministic results and typed failures. Do not hide timing problems with arbitrary sleeps or wider timeouts.
+| | |
+| --- | --- |
+| `packages/`, `apps/` | The product; see [the parts](docs/ARCHITECTURE.md#parts) |
+| `skills/newton-browser` | The guide agents read |
+| `test/engine-regressions` | Tests in a real headless browser |
+| `test`, `packages/*/test`, `apps/*/test` | The rest; each file is named after what it protects |
+| `scripts/qa` | Probes and measurements run by hand |
+| `scripts/smoke` | Checks of the packed file, used by a release |
+| `test/evidence/bugs.md` | Open defects and lessons |
 
-Every defect fix must include:
+## Checks
 
-1. A deterministic reproduction.
-2. A documented root cause.
-3. A regression test.
-4. An evidence entry under `test/evidence/` when the fix affects runtime or release behavior.
+| Command | |
+| --- | --- |
+| `pnpm lint` | Repository boundary: names that must not appear, retired files, unexpected build output |
+| `pnpm typecheck` | Needs `pnpm build` once before |
+| `pnpm test` | Everything, one process; needs Chrome and a network connection |
+| `node --test --test-isolation=none FILE` | One test file |
+| `pnpm pack:check` | Builds, packs, installs into a throwaway folder and lists the tools |
+| `pnpm eval:agent-cost` | Tokens an agent pays for the tool list |
+| `pnpm qa:foundation-tabs` | The add-on with a real, throwaway Chrome; also `qa:foundation-engine`, `qa:foundation-source` |
 
-## Validation
+A defect fix has a reproduction, the cause, and a test that fails without the fix. The changelog line says what a user saw and
+names the test. A defect that stays open goes into `test/evidence/bugs.md`. Wait for the state a test needs, not for a length of
+time.
 
-Run the checks that match the change:
+Update the page that answers the question when behaviour, configuration or a command changes: one place for each answer. Files are
+written in the present tense, without names of products, clients or people; the changelog and Git hold the history.
 
-```bash
-pnpm lint
-pnpm typecheck
-pnpm test
-```
+## Release
 
-Use `pnpm release:deterministic` for the browser-free source/packed checkpoint. Before a
-release, run the public real-site matrix once on every required browser/platform, then the
-complete `pnpm release:check` (deterministic plus source and installed-artifact direct
-browser gates) three consecutive times with no skipped critical tests. Third-party site
-availability is evidence, not an input to artifact reproducibility. Record manual and
-live-browser evidence under `test/evidence/`.
+1. Set the version in `package.json` and `apps/mcp-server/package.json`, and give the changelog section its version and date.
+2. Run `node scripts/release-three-pass.mjs` on a clean commit: `pnpm release:check` three times on the same source and the same packed
+   file, without a skipped required test. It leaves `artifacts/newton-browser-VERSION.tgz` and its SHA-256.
+3. If the add-on or anything about your own Chrome changed, try the packed file in a real Chrome with
+   `scripts/qa/existing-leftover-sessions.mjs`.
+4. With the maintainer's approval, create the GitHub release: the changelog section (`scripts/extract-changelog-section.mjs`), the
+   file and its SHA-256.
 
-## Pull requests
+The `Release` workflow does the same on Linux and Windows, compares both files, and also publishes to npm; releases so far are
+GitHub prereleases checked on macOS. npm still holds an old, different product under this name.
 
-- Keep each pull request focused on one coherent change.
-- Explain what changed, why it changed, user impact, and validation performed.
-- Include the root cause for fixes and call out any security or compatibility implications.
-- Update public documentation when behavior, configuration, commands, or supported environments change.
-- Do not include generated artifacts unless a maintainer explicitly requests them.
+## Code from elsewhere
 
-Release publication, changes to public remotes, browser-store submission, and license changes require explicit maintainer approval.
+None is copied into this repository. `vercel-labs/agent-browser` (Apache-2.0) was read for behaviour and known defects only. A
+change that copies or closely ports outside code records the source commit and file, its license and the notices it requires.

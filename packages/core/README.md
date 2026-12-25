@@ -1,20 +1,11 @@
-# Newton Browser Core
+# Core
 
-Shared contracts, action schema, redaction helpers, host policy, and safety floor for Newton Browser.
+What the engine, the server and the add-on share. No browser, process, file or network code belongs here.
 
-This package is intentionally platform-neutral. Browser process ownership and private-CDP
-transport details live above it in the direct runtime.
-
-## Exports
-
-- `protocol.ts`: typed browser actions and results.
-- `action-schema.ts`: single source of truth for accepted browser action fields.
-- `risk.ts`: deterministic safety floor.
-- `redaction.ts` and `text-redaction.ts`: browser-control redaction helpers.
-- `transport.ts`: low-level host/session transport contracts.
-
-## Boundary
-
-The core package must stay free of app imports, database code, secrets, browser globals,
-process ownership, and server assumptions. Platform-specific behavior belongs in adapters
-above this package.
+- `command-contract`: actions, targets, receipts, limits, error codes and what each code means.
+- `command-json-schema`: the published schema of a command.
+- `argument-diagnostics`: names the first wrong field of a call and what it expected.
+- `accessible-name`: names as a person reads them, for showing and for matching.
+- `receipt-encoding`: results as MCP content, within the size limit.
+- `text-redaction`: removes keys, tokens and similar from page text.
+- `native-packets`: long messages between Chrome and its helper program, in pieces.
