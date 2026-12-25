@@ -205,13 +205,12 @@ export async function handleEngineMcp(host: EngineHost, message: ModernMcpReques
 
 async function answerEngineMcp(host: EngineHost, message: ModernMcpRequest, context: ModernMcpRequestContext, options: EngineMcpOptions): Promise<ModernMcpResponse | null> {
   let normalized: string[] = [];
-  const response = (result: unknown): ModernMcpResponse => ({ jsonrpc: "2.0", id: message.id, result: withFields(result, { ...siteNote(result), ...(normalized.length ? { normalized } : {}) }) });
-  const siteNote = (result: unknown): Record<string, unknown> => {
+  const response = async (result: unknown): Promise<ModernMcpResponse> => ({ jsonrpc: "2.0", id: message.id, result: withFields(result, { ...await siteNote(result), ...(normalized.length ? { normalized } : {}) }) });
+  const siteNote = async (result: unknown): Promise<Record<string, unknown>> => {
     if (!host.siteNotes || !toolArguments || toolName === "browser.session.stop") return {};
     let sessionId = (toolArguments as Record<string, unknown>).sessionId;
     if (toolName === "browser.session.start") try { sessionId = JSON.parse(String((result as { content: { text?: string }[] }).content.at(-1)?.text)).sessionId; } catch { return {}; }
-    const note = typeof sessionId === "string" ? host.siteNote(sessionId) : undefined;
-    return note ? { siteNote: note } : {};
+    return typeof sessionId === "string" ? host.siteNote(sessionId).catch(() => ({})) : {};
   };
   const wrap = (value: unknown, maxBytes?: number) => encodeEngineResult(options.compact ? compactResult(value) : value, maxBytes);
   let toolName: unknown, toolArguments: unknown;

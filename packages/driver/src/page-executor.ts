@@ -283,6 +283,8 @@ const NEAR_TEXT = `function(){
       }
   return '';
 }`;
+/** How long an answer waits at most to learn whether an embedded frame shows. */
+const FRAME_LOOK_MS = 300;
 const FILE_CHOOSER_MS = 2000;
 // The private pipe and the tab add-on's messages carry at most 4 MiB, and a lossless capture of a photo-heavy
 // viewport is larger. Its click_at tiles are then read in bands that fit, and the image goes out as a JPEG.
@@ -350,6 +352,8 @@ export class PageExecutor implements EngineExecutor {
   private readonly domRevisions = new Map<string,number>();
   // Each committed frame's origin, for naming the frame a request came from.
   private readonly frameOrigins = new Map<string, string>();
+  /** How often each embedded frame was looked at for whether it shows. */
+  private readonly frameLooks = new Map<string, number>();
   private readonly documents = new Map<string, { page: EnginePageStamp; participants?:EnginePageStamp[]; ownerGeneration: number; text: string; bytes: number; complete: boolean; expiresAt: number; scopeMatches?: number; scopeHidden?: boolean }>();
   private readonly captures = new Map<string, CaptureRecord>();
   private readonly pointerDocuments = new Map<string, number>();
@@ -2532,6 +2536,47 @@ export class PageExecutor implements EngineExecutor {
   whereabouts(): { pageId: string; url?: string } | undefined {
     try { const { pageId } = this.directory.stamp(), url = this.directory.inventory().find(item => item.pageId === pageId)?.url; return { pageId, ...(url ? { url } : {}) }; }
     catch { return undefined; }
+  }
+  /** The hosts the page's embedded frames come from, with those frames. */
+  embeddedHosts(): Map<string, EnginePageStamp[]> {
+    const hosts = new Map<string, EnginePageStamp[]>();
+    try {
+      const page = this.directory.stamp();
+      for (const frame of this.directory.frames(page.pageId)) {
+        const origin = frame.frameId === page.frameId ? undefined : this.frameOrigins.get(frame.frameId);
+        if (!origin) continue;
+        const { hostname } = new URL(origin), known = hosts.get(hostname);
+        if (known) known.push(frame); else hosts.set(hostname, [frame]);
+      }
+    } catch { /* no page to ask */ }
+    return hosts;
+  }
+  /** Whether one of these frames, and each frame around it, is there to be seen and used: not a hidden or tiny helper. A
+   * frame that was not is looked at again ever more rarely. */
+  async framesShown(frames: readonly EnginePageStamp[]): Promise<boolean> {
+    const context = new CommandContext(FRAME_LOOK_MS);
+    try {
+      for (const frame of frames.slice(0, 8)) {
+        const key = `${frame.frameId}:${frame.documentGeneration}`, looks = (this.frameLooks.get(key) ?? 0) + 1;
+        this.frameLooks.set(key, looks);
+        if (this.frameLooks.size > 256) this.frameLooks.delete(this.frameLooks.keys().next().value!);
+        if ((looks & (looks - 1)) === 0 && await this.frameShown(context, frame)) return true;
+      }
+    } catch { /* the page is changing: the next call looks again */ } finally { context.dispose(); }
+    return false;
+  }
+  private async frameShown(context: CommandContext, frame: EnginePageStamp): Promise<boolean> {
+    for (let inner = frame, depth = 0; depth < 8; depth++) {
+      const outer = this.directory.owner(inner);
+      if (!outer) return outer === undefined;
+      const { frameId } = inner, base = this.directory.binding(outer, 1);
+      const owner = await context.read(() => this.send(base, "DOM.getFrameOwner", { frameId }));
+      const shown = await this.onElement(context, this.directory.binding(outer, Number(owner.backendNodeId)), async objectId => object((await context.read(() => this.send(base, "Runtime.callFunctionOn", { objectId, returnByValue: true, silent: true,
+        functionDeclaration: "function(){const r=this.getBoundingClientRect();return r.width>=100&&r.height>=100&&r.right+scrollX>0&&r.bottom+scrollY>0&&this.checkVisibility({visibilityProperty:true,opacityProperty:true});}" }))).result).value);
+      if (shown !== true) return false;
+      inner = outer;
+    }
+    return false;
   }
   /** Whether a field on the page holds something typed that closing it would lose. False when the page cannot say. */
   async unsaved(): Promise<boolean> {
