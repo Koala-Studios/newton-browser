@@ -23,6 +23,8 @@ export class CommandContext {
   private attempts = 0;
   private acknowledgements = 0;
   private cause: Cancellation | undefined;
+  /** Asked before each input of an action; it refuses by throwing, and nothing is sent. */
+  beforeInput: (() => Promise<void>) | undefined;
 
   constructor(timeoutMs: number, clock: EngineClock = engineClock) {
     this.clock = clock;
@@ -64,9 +66,11 @@ export class CommandContext {
       return result;
     } finally {this.signal.removeEventListener('abort',abort);}
   }
-  async input<T>(operation: () => Promise<T>): Promise<T> {
+  /** `release`: lets go of a key or button that is down, which is always done. */
+  async input<T>(operation: () => Promise<T>, release = false): Promise<T> {
     this.checkpoint();
     if (this.attempts >= ENGINE_LIMITS.maxInputPrimitives) throw new EngineError("work_limit");
+    if (this.beforeInput && !release) { await this.beforeInput(); this.checkpoint(); }
     this.attempts++;
     const result = await operation();
     this.acknowledgements++;

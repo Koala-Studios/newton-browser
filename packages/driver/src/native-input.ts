@@ -73,7 +73,7 @@ export class NativeInput {
     for (const descriptor of [...descriptions].reverse()) {
       const held = this.held.get(`key:${descriptor.key}`)!;
       // Key release remains on its original CDP route even if Enter committed a document.
-      await this.context.input(() => this.transport.release(held.route, held.method, held.params));
+      await this.context.input(() => this.transport.release(held.route, held.method, held.params), true);
       this.held.delete(`key:${descriptor.key}`);
     }
   }
@@ -87,7 +87,7 @@ export class NativeInput {
       this.held.set(id, { route, method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: count, modifiers: mask } });
       await this.context.input(() => this.transport.send(binding, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: button === 'left' ? 1 : button === 'right' ? 2 : 4, clickCount: count, modifiers: mask }));
       const held = this.held.get(id)!;
-      await this.context.input(() => this.transport.release(held.route, held.method, held.params));
+      await this.context.input(() => this.transport.release(held.route, held.method, held.params), true);
       this.held.delete(id);
     }
   }
@@ -108,7 +108,7 @@ export class NativeInput {
     const data = await intercepted();
     if (data) for (const type of ['dragEnter', 'dragOver', 'drop']) await this.context.input(() => this.transport.send(binding, 'Input.dispatchDragEvent', { type, x: to.x, y: to.y, data, modifiers: 0 }));
     const held = this.held.get('mouse:left')!;
-    await this.context.input(() => this.transport.release(held.route, held.method, held.params));
+    await this.context.input(() => this.transport.release(held.route, held.method, held.params), true);
     this.held.delete('mouse:left');
     return data !== undefined;
   }
@@ -119,7 +119,7 @@ export class NativeInput {
     const route=this.transport.route(binding),params={type:'keyUp',key:'Unidentified'};
     this.held.set('key:Unidentified',{route,method:'Input.dispatchKeyEvent',params});
     await this.context.input(()=>this.transport.send(binding,'Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Unidentified',commands}));
-    await this.context.input(()=>this.transport.release(route,'Input.dispatchKeyEvent',params));
+    await this.context.input(()=>this.transport.release(route,'Input.dispatchKeyEvent',params),true);
     this.held.delete('key:Unidentified');
   }
   async finish(): Promise<void> {

@@ -15,6 +15,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   pointer. Test: named-points.
 - A site note also reaches a worker for an app shown inside another site's page: the note for the app's own host comes
   as `appNote`, once a session, when the app first shows. Hidden and tiny frames get none. Test: embedded-app-notes.
+- `browser.session.start` takes `account`, the store or account the session is kept to, for sign-ins that reach several.
+  An action on a page of another is refused before any input (`other_account`), saying where the page is and how to go on.
+  An address says which (`.../store/acme`), or the control on the page that shows the name. Reading, scrolling and
+  navigating work anywhere, as do sign-in pages, pop-ups on other sites and choosing the account. Off unless given. Test:
+  session-account.
 - An action's answer brings the page's text (`observe: "document"`) and takes the options of the call it replaces:
   `{ kind: "screenshot", scale, fullPage, clip }`, `{ kind: "document", scope }`. Of 1,576 real actions 217 were followed
   by such a call. Test: look-after-action.

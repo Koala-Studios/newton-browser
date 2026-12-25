@@ -1,5 +1,5 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { EngineError, boundedInteger, boundedString, exactObject, normalizeEngineUrl, signInSiteName } from "@newton-browser/core";
+import { EngineError, boundedInteger, boundedString, exactObject, normalizeEngineUrl, parseSessionAccount, signInSiteName, type SessionAccount } from "@newton-browser/core";
 import { SessionEngine } from "@newton-browser/driver/session-engine";
 import { PageExecutor, forgetSiteOnWire, type SignInAdoption, type SignInState } from "@newton-browser/driver/page-executor";
 import type { EngineConnection } from "@newton-browser/driver/connection";
@@ -41,6 +41,8 @@ const OWNED_ONLY: Readonly<Record<string, string>> = Object.freeze({
 type TabSearch = "own" | "any" | "any_now";
 type OpenedSession = { connection: EngineConnection; mode: unknown; connect: () => Promise<EngineConnection>; usedAt: number; timeoutMs: number;
   viewport?: { width: number; height: number }; timezone?: string; onEvent?: (event: EngineSessionEvent) => void; timer?: ReturnType<typeof setTimeout>;
+  /** Where the session's actions are kept to. */
+  account?: readonly SessionAccount[];
   /** Its browser or tab was closed while idle, at this page. */
   closed?: { pageId: string; url?: string };
   /** An owned browser's sign-in, kept in this process only while the browser is closed. */
@@ -81,7 +83,7 @@ export class EngineHost {
   }
   /** `host` options come only from the embedding process, never from model arguments. */
   async start(raw: unknown, host: { authenticator?: readonly EngineWebAuthnCredential[]; onEvent?: (event: EngineSessionEvent) => void; maintenanceOf?: string } = {}) {
-    const args = exactObject(raw, ["mode", "url", "sourceId", "target", "connectionId", "viewport", "locale", "timezone", "collect", "timeoutMs"]);
+    const args = exactObject(raw, ["mode", "url", "sourceId", "target", "connectionId", "viewport", "locale", "timezone", "collect", "account", "timeoutMs"]);
     const mode = args.mode === undefined ? "owned" : args.mode;
     let url: string | undefined;
     let connect: () => Promise<EngineConnection>;
@@ -89,10 +91,11 @@ export class EngineHost {
     let finish: ((publish: boolean) => Promise<{ generation: string } | undefined>) | undefined;
     let timezone: string | undefined;
     const collect = parseCollect(args.collect);
+    const account = args.account === undefined ? undefined : parseSessionAccount(args.account);
     const timeoutMs = args.timeoutMs === undefined ? 30_000 : boundedInteger(args.timeoutMs, 1_000, 120_000);
     if (mode === "owned") {
       for (const key of ["connectionId", "target"]) if (args[key] !== undefined) throw new EngineError("invalid_arguments", undefined, `${key} is for mode existing (the operator's own browser); mode owned opens url in its own browser.`);
-      exactObject(args, ["mode", "url", "sourceId", "viewport", "locale", "timezone", "collect", "timeoutMs"]);
+      exactObject(args, ["mode", "url", "sourceId", "viewport", "locale", "timezone", "collect", "account", "timeoutMs"]);
       url = normalizeEngineUrl(args.url);
       const sourceId = args.sourceId === undefined ? undefined : boundedString(args.sourceId, 120);
       // A connectionId or instanceId from browser.existing.discover is not a login source; as one it would open a new,
@@ -117,7 +120,7 @@ export class EngineHost {
       const short = args.target === undefined && args.url !== undefined;
       const ownedOnly = Object.keys(args).find(key => key in OWNED_ONLY && !(short && key === "url"));
       if (ownedOnly) throw new EngineError("invalid_arguments", undefined, `${ownedOnly} is for mode owned; in mode existing ${OWNED_ONLY[ownedOnly]}`);
-      exactObject(args, ["mode", short ? "url" : "target", "connectionId", "timeoutMs"]);
+      exactObject(args, ["mode", short ? "url" : "target", "connectionId", "account", "timeoutMs"]);
       const target = exactObject(short ? { kind: "new_tab", url: args.url } : args.target, ["kind", "tabId", "instanceId", "url"]);
       if (target.kind !== "tab"&&target.kind!=='new_tab') throw new EngineError("unsupported_capability");
       exactObject(target,target.kind==='tab'?['kind','tabId','instanceId']:['kind','url','instanceId']);
@@ -131,6 +134,7 @@ export class EngineHost {
     const start = (async () => {
       const connection = await connect().catch(launchFailure);
       const executor = new PageExecutor(connection);
+      if (account) executor.keepTo(account);
       const unsubscribe = host.onEvent ? executor.subscribeEvents(host.onEvent) : undefined;
       try {
         if (this.closing) throw new EngineError("session_closed");
@@ -142,7 +146,7 @@ export class EngineHost {
         this.executors.set(sessionId, executor);
         // A sign-in session ends with its sign-in; it is never opened again.
         if (!finish) {
-          this.opened.set(sessionId, { connection, mode, connect, usedAt: performance.now(), timeoutMs, ...(display ? { viewport: { width: display.width, height: display.height } } : {}), ...(timezone ? { timezone } : {}), ...(host.onEvent ? { onEvent: host.onEvent } : {}) });
+          this.opened.set(sessionId, { connection, mode, connect, usedAt: performance.now(), timeoutMs, ...(account ? { account } : {}), ...(display ? { viewport: { width: display.width, height: display.height } } : {}), ...(timezone ? { timezone } : {}), ...(host.onEvent ? { onEvent: host.onEvent } : {}) });
           this.watchIdle(sessionId);
         }
         if (finish) this.maintenanceFinish.set(sessionId, finish);
@@ -215,6 +219,7 @@ export class EngineHost {
     const tab = opened.mode === "existing" ? await this.existingTab(at, look) : undefined;
     const connection = await (tab?.connect ?? opened.connect)().catch(launchFailure);
     const executor = new PageExecutor(connection);
+    if (opened.account) executor.keepTo(opened.account);
     if (opened.onEvent) executor.subscribeEvents(opened.onEvent);
     try {
       await executor.start(tab?.kept ? undefined : at.url, { timeoutMs: opened.timeoutMs, ...(opened.viewport ? { viewport: opened.viewport } : {}), ...(opened.timezone ? { timezone: opened.timezone } : {}) });

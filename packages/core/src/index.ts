@@ -5,3 +5,4 @@ export * from "./receipt-encoding.ts";
 export * from "./native-packets.ts";
 export * from "./text-redaction.ts";
 export * from "./argument-diagnostics.ts";
+export * from "./session-account.ts";
