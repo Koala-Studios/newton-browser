@@ -26,8 +26,10 @@ const PAGES = {
   "/app": `<p>Loading</p><script>fetch('/wait?1500').then(()=>{document.body.innerHTML='';${button("Create", "document.body.append('Made')")}})</script>`,
   "/leaves": `<button onclick="location.href='/after'">Open</button><button>Continue</button>`,
   "/after": `<title>After</title><script>${later(900, button("Continue"))}</script>`,
-  "/gone": `<script>fetch('/wait?700').then(()=>{document.body.append(Object.assign(document.createElement('b'),{textContent:'Publishing'}));setTimeout(()=>document.querySelector('b').remove(),900)})</script>`,
 };
+
+PAGES["/publish"] = `<button onclick="fetch('/wait?900').then(()=>{const b=document.createElement('b');b.textContent='Publishing';document.body.append(b);setTimeout(()=>b.textContent='Published',900)})">Publish</button>`;
+PAGES["/sort"] = `<style>input{position:absolute;opacity:0;left:9px;top:9px;width:300px;height:90px}label{display:block;margin:12px}</style><form>${["Newest", "Price low", "Price high"].map(name => `<input type=radio name=s id="${name}"><label for="${name}">${name}</label>`).join("")}</form>`;
 
 /** Each case in a tab and session of its own, a few at a time in one browser. */
 async function withPages(...cases) {
@@ -94,4 +96,16 @@ test("the picture after a step shows what the step set off, and is not held up b
   completed(await act(go("/analytics")));
   const free = await act(click("Show"), "screenshot");
   completed(free); assert.ok(free.ms < 3_000, `${free.ms} ms`);
+}));
+
+test("a wait for something to go does not pass before it came", { timeout: 60_000 }, () => withPages(async ({ steps, go, click, value }) => {
+  completed(await steps(go("/publish"), click("Publish"), { kind: "wait_for", text: "Publishing", state: "hidden" }));
+  assert.equal(await value("document.querySelector('b').textContent"), "Published");
+}));
+
+test("a radio stacked out of sight under others is chosen by its label", { timeout: 60_000 }, () => withPages(async ({ act, steps, go, value }) => {
+  completed(await steps(go("/sort"), { kind: "click", target: { kind: "semantic", role: "radio", name: "Price low" } }));
+  assert.equal(await value("document.querySelector(':checked').id"), "Price low");
+  completed(await act({ kind: "check", target: { kind: "semantic", role: "radio", name: "Newest" } }));
+  assert.equal(await value("document.querySelector(':checked').id"), "Newest");
 }));

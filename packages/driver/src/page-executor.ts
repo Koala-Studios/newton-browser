@@ -197,6 +197,19 @@ const HIT_TARGET = `function(x,y){
   }
   return false;
 }`;
+/** Where a person clicks a checkbox or radio that is stacked out of sight under others: a point that shows its label. */
+const LABEL_POINT = `function(){
+  if(this.localName!=='input'||!/^(checkbox|radio)$/.test(this.type))return null;
+  const within=(node,box)=>{for(;node;node=node.parentElement)if(node===box)return true;return false;};
+  for(const label of this.labels||[])for(const rect of label.getClientRects()){
+    if(rect.width<1||rect.height<1)continue;
+    const x=Math.round(rect.left+rect.width/2),y=Math.round(rect.top+rect.height/2),hit=label.getRootNode().elementFromPoint(x,y);
+    if(!hit||!within(hit,label))continue;
+    const other=hit.closest('a[href],button,input,select,textarea,summary,[role=button],[role=link]');
+    if(!other||other===this||!within(other,label))return {x,y};
+  }
+  return null;
+}`;
 /** Every IndexedDB database of the frame's origin: stores with their keys and indexes, and records whose keys and values
  * survive JSON (others are skipped and mark it partial), bounded. Runs in an isolated world. */
 const READ_INDEXED_DB = `async function(){
@@ -1033,14 +1046,26 @@ export class PageExecutor implements EngineExecutor {
     const box = facts.bbox;
     if (!box || box.width <= 0 || box.height <= 0) throw new EngineError("target_not_editable", NOT_YET, "The element has no size to point at.");
     // A drawn box's middle may be off screen; pointerPoint checks the part that shows is what gets hit.
-    if (!facts.drawn) await this.verifyHit(context, binding, box.x + box.width / 2, box.y + box.height / 2);
-    const { x, y } = await this.pointerPoint(context, binding);
+    let aim = () => this.pointerPoint(context, binding);
+    if (!facts.drawn) try { await this.verifyHit(context, binding, box.x + box.width / 2, box.y + box.height / 2); }
+    catch (error) {
+      const label = (error as EngineError).code === "target_covered" && (press?.button ?? "left") === "left" ? await this.labelPoint(context, binding) : undefined;
+      if (!label) throw error;
+      aim = async () => { const point = await this.labelPoint(context, binding); if (!point) throw new EngineError("target_moved"); return point; };
+    }
+    const { x, y } = await aim();
     await context.input(() => this.send(binding, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", clickCount: 0 }));
-    const verify = async () => { const current = await this.pointerPoint(context, binding); if (current.x !== x || current.y !== y) throw new EngineError("target_moved", undefined, "The element moved while the pointer went to it; retry once it settles."); };
+    const verify = async () => { const current = await aim(); if (current.x !== x || current.y !== y) throw new EngineError("target_moved", undefined, "The element moved while the pointer went to it; retry once it settles."); };
     if (press) await verify();
     return { x, y, verify };
   }
 
+  private labelPoint(context: CommandContext, binding: NodeBinding): Promise<{ x: number; y: number } | undefined> {
+    return this.onElement(context, binding, async objectId => {
+      const point = object(object((await context.read(() => this.send(binding, "Runtime.callFunctionOn", { objectId, functionDeclaration: LABEL_POINT, returnByValue: true, silent: true }))).result).value);
+      return finiteNumber(point.x) && finiteNumber(point.y) ? { x: point.x, y: point.y } : undefined;
+    });
+  }
   /** Clicks only a control not already in the wanted state, then reads the state back. */
   private async setChecked(context: CommandContext, binding: NodeBinding, facts: Awaited<ReturnType<TargetResolver["inspect"]>>, wanted: boolean): Promise<EnginePostcondition> {
     if (!facts.checkable) throw new EngineError("target_not_editable", undefined, "The element is not a checkbox, radio or switch; click it instead.");
@@ -1356,12 +1381,17 @@ export class PageExecutor implements EngineExecutor {
     const reserve = Math.min(1_000, Math.max(0, context.deadline - from) * 0.15);
     const deadline = Math.min(context.deadline - reserve, waitFor.timeoutMs !== undefined ? from + waitFor.timeoutMs : wholeCommand ? context.deadline : from + 10_000);
     const pulses: PagePulses = { frames: new Map(), pending: new Map() };
-    let probeMs = WAIT_PROBE_MS, incomplete: unknown;
+    // Something waited to go, and never seen, may not have come yet: what the last step asked for is still on its way.
+    const goes = waitFor.state === "hidden" || waitFor.state === "detached", since = this.lastInputAt - 50;
+    let probeMs = WAIT_PROBE_MS, incomplete: unknown, seen = !goes;
+    const early = () => !seen && (this.pendingNavigations.has(page.pageId) || this.requests.openSince(page.pageId, since) === "own");
     for (;;) {
       context.checkpoint();
       const current = this.directory.stamp(page.pageId), checked = performance.now();
       try {
-        if (await this.probe(() => this.waitFact(context, current, waitFor), deadline, probeMs)) return { state: "met", kind: "condition", condition: waitFor.state ?? (waitFor.target ? "attached" : waitFor.url ? "url" : waitFor.title ? "title" : "text") };
+        const coming = early(), met = await this.probe(() => this.waitFact(context, current, waitFor), deadline, probeMs);
+        if (!met) seen = true;
+        else if (!coming && !early()) return { state: "met", kind: "condition", condition: waitFor.state ?? (waitFor.target ? "attached" : waitFor.url ? "url" : waitFor.title ? "title" : "text") };
         incomplete = undefined;
       } catch (error) {
         // Navigation can replace the document between two read-only probes, and Chromium can invalidate frontend DOM IDs

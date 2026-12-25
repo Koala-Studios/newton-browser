@@ -326,6 +326,12 @@ function pause(wait: Value, path: string, note: (text: string) => void): void {
     if (unit === undefined) continue;
     wait[to] = Math.round(given * unit); delete wait[key]; note(`${path}.${key} ${given} → ${path}.${to} ${wait[to] as number}`);
   }
+  // A length beside a condition is how long to wait for it at the most.
+  if (condition && typeof wait.ms === "number") {
+    if (wait.timeoutMs === undefined) { wait.timeoutMs = wait.ms; note(`${path}.ms beside a condition → ${path}.timeoutMs`); }
+    else note(`${path}.ms dropped: timeoutMs is the limit`);
+    delete wait.ms;
+  }
   // A pause needs no limit of its own.
   if (typeof wait.ms === "number" && !condition) {
     if (typeof wait.timeoutMs === "number" && wait.timeoutMs >= wait.ms) { delete wait.timeoutMs; note(`${path}.timeoutMs dropped: ms alone is the whole wait`); }
