@@ -65,6 +65,10 @@ test("a task runs in a shell with short commands, and sessions of the same name 
   const picture = /picture (.+\.png)/u.exec((await run("screenshot", "--out", path.join(root, "pics"))).out)?.[1]; assert.ok(fs.statSync(picture).size > 500);
   const second = await run("open", `${base}/`), id = /session (s\d+)\./u.exec(second.out)?.[1]; assert.ok(id, second.out);
   assert.match((await run("text", "-s", id)).out, /Save as draft/u); assert.match((await run("text")).out, /Order 42/u);
+  // A name its worker gave is that worker's: opening again goes on in the same session.
+  await run("open", `${base}/`, "-s", "mine"); const again = await run("open", `${base}/done`, "-s", "mine");
+  assert.match(again.out, /session mine, already open/u); assert.match(again.out, /Order 42/u);
+  assert.equal((await run("sessions")).out.trim().split("\n").length, 3); assert.equal((await run("close", "-s", "mine")).code, 0);
   assert.equal((await run("close", "-s", id)).code, 0); assert.equal((await run("close")).code, 0);
   assert.match((await run("sessions")).out, /none open/u);
   assert.match(execFileSync(process.execPath, [entry, "click", "--help"], { env, encoding: "utf8" }), /snapshot \[target\]/u);

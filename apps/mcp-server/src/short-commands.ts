@@ -122,8 +122,12 @@ export async function runShortCommand(args: readonly string[], options: { direct
 
   if (verb === "open") {
     await startBridge(directory, options.entry);
-    // Another worker's session of the same name is left as it is.
     const held = named(), taken = held !== undefined && (await running()).some(item => item.sessionId === held);
+    // A name its worker gave is that worker's: opening again goes on in its session. An unnamed one may be another's.
+    if (taken && name !== "default") {
+      const address = need(0, "an address"); write(`session ${name}, already open`);
+      return runShortCommand(["goto", address, "-s", name, "--snapshot"], options);
+    }
     const { out: _out, browser: _browser, headed: _headed, headless: _headless, ...extra } = flags;
     const started = await call("browser.session.start", { url: need(0, "an address"), ...extra });
     const id = String(started.sessionId);

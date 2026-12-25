@@ -24,7 +24,7 @@ Each command is short so that several go in one line: `;` goes on after a failur
 - **Target:** a ref (`e12`), the words on a control (`"Save"`, a part will do), `button "Save"`, a CSS selector, or `getByRole('button', { name: 'Save' })`. Embedded frames are searched too.
 - **No pauses.** A step waits until its target is there and usable. What you read next waits for what the step set off.
 - **Read in the same call:** `--snapshot`, `--text` or `--screenshot` on a step. Pictures are files, in `--out DIRECTORY` if you give one; open the path printed.
-- **Several workers on one computer:** give yours a name, `-s NAME` on every command, or set `NEWTON_BROWSER_SESSION`. `open` never takes over a session of the same name; it says which one is yours.
+- **Several workers on one computer:** give yours a name, `-s NAME` on every command, or set `NEWTON_BROWSER_SESSION`. `open` under your name goes on in your session; without a name it never takes over another one.
 - **Anything else:** `newton-browser call <tool> '<json>'` takes every tool, and `newton-browser tools <tool>` shows its arguments.
 
 `error … The page got the input` means the step may have taken effect: look before you repeat it.
