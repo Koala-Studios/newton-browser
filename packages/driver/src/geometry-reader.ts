@@ -95,10 +95,11 @@ export const GEOMETRY_FUNCTION = String.raw`function(maxNodes,listLimit,overlapL
     complete},nodes};
 }`;
 
+type ReadObservation = Extract<EngineObservation, { trust: unknown }>;
 type GeometryDeps = Readonly<{ directory: PageDirectory; send: (binding: NodeBinding, method: string, params: RecordValue) => Promise<RecordValue> }>;
 
 /** Bounded geometry of the scope (or the page) in its own frame, every reported element with a ref. */
-export async function readGeometry(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, root: NodeBinding, scoped: boolean, deps: GeometryDeps): Promise<EngineObservation> {
+export async function readGeometry(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, root: NodeBinding, scoped: boolean, deps: GeometryDeps, about: Pick<ReadObservation, "hit" | "provenance"> = {}): Promise<EngineObservation> {
   const budget = asObservationBudget(budgetValue);
   const { directory, send } = deps;
   const resolved = await context.read(() => send(root, 'DOM.resolveNode', { backendNodeId: root.backendNodeId }));
@@ -149,7 +150,7 @@ export async function readGeometry(context: CommandContext, page: EnginePageStam
       overlaps: { count: Number(overlaps.count), items: (Array.isArray(overlaps.items) ? overlaps.items : []).map(item => { const raw = object(item); return { a: element(raw.a), b: element(raw.b), width: Number(raw.width), height: Number(raw.height) }; }), ...(overlaps.truncated === true ? { truncated: true as const } : {}) },
       complete: facts.complete === true,
     };
-    const view = (geometry: EngineGeometry, trimmed: boolean): EngineObservation => ({ state: geometry.complete && !trimmed ? 'available' : 'incomplete', trust: 'untrusted_page_content', scope: scoped ? 'target' : 'page', page,
+    const view = (geometry: EngineGeometry, trimmed: boolean): EngineObservation => ({ state: geometry.complete && !trimmed ? 'available' : 'incomplete', trust: 'untrusted_page_content', scope: scoped ? 'target' : 'page', page, ...about,
       snapshotId: published.snapshotId, expiredSnapshots: published.expiredSnapshots, nodes: [], geometry,
       ...(!geometry.complete ? { incompleteReason: 'work_limit' as const } : trimmed ? { incompleteReason: 'output_limit' as const } : {}) });
     // Past the byte budget, drop list entries from the end (counts stay exact) until it fits.

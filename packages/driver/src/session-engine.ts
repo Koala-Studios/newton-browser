@@ -1,5 +1,5 @@
 import { type EngineView, type EngineControlQuery, type EngineErrorCode, type EngineStepFacts, ENGINE_LIMITS, EngineError, signInSiteName, boundedInteger, engineErrorCode, engineErrorDetail, parseEngineCommand, readObservationBudget, receiptObservationBudget, type EngineObservationBudget, type EngineCommand, type EngineCommandState,
-  type EngineInputAction, type EngineHostFill, type EngineSignInFieldResult, parseEngineTarget, boundedString, type EngineObservation, type EngineObservationRecord, type EnginePageStamp, type EnginePostcondition, type EngineReceipt, type EngineStepReceipt, type EngineTarget } from "@newton-browser/core";
+  type EngineCapturePoint, type EngineInputAction, type EngineHostFill, type EngineSignInFieldResult, parseEngineTarget, boundedString, type EngineObservation, type EngineObservationRecord, type EnginePageStamp, type EnginePostcondition, type EngineReceipt, type EngineStepReceipt, type EngineTarget } from "@newton-browser/core";
 import { CommandContext, engineClock, type Cancellation, type EngineClock } from "./command-context.ts";
 import { CommandStore, type CommandRecord } from "./command-store.ts";
 import {encodeEngineResult,type EngineRecordShape,type EngineObservationDelta} from '@newton-browser/core';
@@ -38,8 +38,9 @@ export interface EngineExecutor {
   screenshotAfterAction?(context: CommandContext, page: EnginePageStamp, view?: EngineView): Promise<EngineObservation>;
   /** The focused element, across frames and shadow roots, with its focus-visible state and focus indicator styles. */
   readFocus?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<EngineObservation>;
-  /** Bounded layout facts of the scope or page: boxes past the viewport, text past its box, images not loaded, overlaps. */
-  readGeometry?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, scope?: EngineTarget): Promise<EngineObservation>;
+  /** Bounded layout facts of the scope or page: boxes past the viewport, text past its box, images not loaded, overlaps.
+   * With `point`, of the control a click_at there would press, and which that is. */
+  readGeometry?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, scope?: EngineTarget, point?: EngineCapturePoint): Promise<EngineObservation>;
   /** The scope's (or page's) whole redacted text, as a document read takes it, without keeping a snapshot. For watches. */
   readText?(context: CommandContext, page: EnginePageStamp, scope?: EngineTarget): Promise<EngineObservation>;
   /** Called on each page event that can change what it shows; returns the unsubscribe. */
@@ -50,7 +51,7 @@ export interface EngineExecutor {
   close(): Promise<void>;
 }
 interface QueueItem { kind: "command"; command: EngineCommand; page: EnginePageStamp; record: CommandRecord; bytes: number; context: CommandContext; host?: EngineHostFill; picture?: boolean; }
-interface ReadItem { kind: "read"; page: EnginePageStamp; maxBytes: number; bytes: number; context: CommandContext; mode?: "controls" | "document" | "screenshot" | "records" | "focus" | "geometry" | "text" | undefined; recordShape?:EngineRecordShape | undefined; cursor?: string | undefined; previousSnapshotId?: string | undefined; scope?: EngineTarget | undefined; query?: EngineControlQuery | undefined; options?: unknown; beforeRead?: (() => void) | undefined; complete(value: EngineObservation): void; }
+interface ReadItem { kind: "read"; page: EnginePageStamp; maxBytes: number; bytes: number; context: CommandContext; mode?: "controls" | "document" | "screenshot" | "records" | "focus" | "geometry" | "text" | undefined; recordShape?:EngineRecordShape | undefined; cursor?: string | undefined; previousSnapshotId?: string | undefined; scope?: EngineTarget | undefined; point?: EngineCapturePoint | undefined; query?: EngineControlQuery | undefined; options?: unknown; beforeRead?: (() => void) | undefined; complete(value: EngineObservation): void; }
 
 export class SessionEngine {
   readonly sessionId: string;
@@ -169,14 +170,15 @@ export class SessionEngine {
     this.pump();
     return record;
   }
-  observe(options: { pageId?: string; maxBytes?: number; timeoutMs?: number; mode?: "controls" | "document" | "records" | "focus" | "geometry"; recordShape?:EngineRecordShape; cursor?: string; previousSnapshotId?: string; scope?: EngineTarget; query?: EngineControlQuery; /** Runs in the lane, after earlier queued work, for example selecting the page to read. */ beforeRead?: () => void } = {}): Promise<EngineObservation> {
+  observe(options: { pageId?: string; maxBytes?: number; timeoutMs?: number; mode?: "controls" | "document" | "records" | "focus" | "geometry"; recordShape?:EngineRecordShape; cursor?: string; previousSnapshotId?: string; scope?: EngineTarget; point?: EngineCapturePoint; query?: EngineControlQuery; /** Runs in the lane, after earlier queued work, for example selecting the page to read. */ beforeRead?: () => void } = {}): Promise<EngineObservation> {
     if(options.recordShape!==undefined&&(options.mode!=='records'||!['controls','links','table','form'].includes(options.recordShape)))throw new EngineError('invalid_arguments');
+    if (options.point && (options.mode !== "geometry" || options.scope)) throw new EngineError("invalid_arguments");
     if (this.admission !== "open") throw new EngineError("session_closed");
     if (this.queue.length + (this.active ? 1 : 0) >= ENGINE_LIMITS.queueItems) throw new EngineError("queue_full");
     this.looksAtPictures = false; this.actedBlind = false;
     const maxBytes = boundedInteger(options.maxBytes ?? 8192, 2048, 65536);
-    const { mode, recordShape, cursor, previousSnapshotId, scope, query, beforeRead } = options;
-    return this.read(options.pageId, boundedInteger(options.timeoutMs ?? 10000, 1, 120000), { maxBytes, mode, recordShape, cursor, previousSnapshotId, scope, query, beforeRead });
+    const { mode, recordShape, cursor, previousSnapshotId, scope, point, query, beforeRead } = options;
+    return this.read(options.pageId, boundedInteger(options.timeoutMs ?? 10000, 1, 120000), { maxBytes, mode, recordShape, cursor, previousSnapshotId, scope, point, query, beforeRead });
   }
   /** Puts a read in the lane; one whose time ends while it still waits there answers then. */
   private read(pageId: string | undefined, timeoutMs: number, read: Omit<ReadItem, "kind" | "page" | "bytes" | "context" | "complete">): Promise<EngineObservation> {
@@ -350,7 +352,7 @@ export class SessionEngine {
       : item.mode === "screenshot" && this.executor.screenshot
         ? this.executor.screenshot(item.context, page, budget, item.options)
       : item.mode === "focus" ? (this.executor.readFocus ? this.executor.readFocus(item.context, page, budget) : Promise.reject(new EngineError("unsupported_capability")))
-      : item.mode === "geometry" ? (this.executor.readGeometry ? this.executor.readGeometry(item.context, page, budget, item.scope) : Promise.reject(new EngineError("unsupported_capability")))
+      : item.mode === "geometry" ? (this.executor.readGeometry ? this.executor.readGeometry(item.context, page, budget, item.scope, item.point) : Promise.reject(new EngineError("unsupported_capability")))
       : item.mode === 'records' && this.executor.readRecords ? this.executor.readRecords(item.context,page,budget,item.recordShape??'controls',item.scope,item.query)
       : this.executor.observe(item.context, page, budget, item.mode === "records", item.scope, item.query);
     }).then(value => { observation = item.mode === "records" ? this.records(value, item.page, item.maxBytes, item.previousSnapshotId, item.scope,item.recordShape) : value; }).catch(error => {

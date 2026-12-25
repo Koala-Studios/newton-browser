@@ -9,6 +9,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- A click made from a picture can say beforehand what it will press: `browser.observe` with `point` names the control
+  under a screenshot pixel, as the click would find it, also after the page moved or scrolled, and sends nothing.
+  `click_at` with that ref as `expectedRef` presses that control or nothing, also when another comes up under the
+  pointer. Test: named-points.
 - An action's answer brings the page's text (`observe: "document"`) and takes the options of the call it replaces:
   `{ kind: "screenshot", scale, fullPage, clip }`, `{ kind: "document", scope }`. Of 1,576 real actions 217 were followed
   by such a call. Test: look-after-action.
