@@ -1,7 +1,8 @@
 import { pulseExpression, RequestTracker, type FramePulse } from "./page-pulse.ts";
 import { findExpression, keptExpression, keptShowsExpression, markExpression, type MarkedPoint } from "./capture-marks.ts";
+import { HIT_CONTROL_ROLES, pressedAt, pressedMark, type Pressed, type PressedDeps } from "./pressed-control.ts";
 import { createHash } from "node:crypto";
-import { type EngineView, ENGINE_ERRORS, EngineError, detachedDetail, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineClickAt, type EngineDragPath, type EnginePointer, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
+import { type EngineView, ENGINE_ERRORS, EngineError, detachedDetail, readableName, signInSiteName, asObservationBudget, engineErrorCode, nameMatches, rolesFor, type EngineHostFill, type EngineSignInFill, type EngineStepFacts, type EngineControlQuery, type EngineErrorCode, type EngineObservationBudget, type EngineCapturePoint, type EngineClickAt, type EngineDragPath, type EnginePointer, type EngineDrag, type EngineInputAction, type EngineObservation, type EnginePageStamp, type EnginePostcondition, type EngineTarget, type EngineWaitFor } from "@newton-browser/core";
 import { CommandContext } from "./command-context.ts";
 import type { EngineConnection, EngineWire } from "./connection.ts";
 import { PageDirectory, type NodeBinding } from "./page-directory.ts";
@@ -280,9 +281,6 @@ const MARK_MS = 400;
 const REST_MS = 1_200;
 /** How long a click without waitFor waits at most for Chrome to report a navigation it started. */
 const NAVIGATION_GRACE_MS = 60;
-/** Roles a click_at receipt names as what it hit, innermost first, before falling back to the nearest named node. */
-const HIT_CONTROL_ROLES = new Set(["button", "link", "checkbox", "radio", "switch", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option",
-  "combobox", "textbox", "searchbox", "slider", "spinbutton", "treeitem", "row", "gridcell", "columnheader", "rowheader", "listitem"]);
 /** The words that tell a control without a name: its own, else the nearest before it (a field's label), else after it. No
  * field's value is among them. */
 const NEAR_TEXT = `function(){
@@ -298,6 +296,8 @@ const NEAR_TEXT = `function(){
       }
   return '';
 }`;
+/** How long an answer waits at most to learn whether an embedded frame shows. */
+const FRAME_LOOK_MS = 300;
 const FILE_CHOOSER_MS = 2000;
 // The private pipe and the tab add-on's messages carry at most 4 MiB, and a lossless capture of a photo-heavy
 // viewport is larger. Its click_at tiles are then read in bands that fit, and the image goes out as a JPEG.
@@ -365,6 +365,8 @@ export class PageExecutor implements EngineExecutor {
   private readonly domRevisions = new Map<string,number>();
   // Each committed frame's origin, for naming the frame a request came from.
   private readonly frameOrigins = new Map<string, string>();
+  /** How often each embedded frame was looked at for whether it shows. */
+  private readonly frameLooks = new Map<string, number>();
   private readonly documents = new Map<string, { page: EnginePageStamp; participants?:EnginePageStamp[]; ownerGeneration: number; text: string; bytes: number; complete: boolean; expiresAt: number; scopeMatches?: number; scopeHidden?: boolean }>();
   private readonly captures = new Map<string, CaptureRecord>();
   private readonly pointerDocuments = new Map<string, number>();
@@ -2247,10 +2249,16 @@ export class PageExecutor implements EngineExecutor {
     if (!budget.fits(observation)) throw new EngineError("output_budget");
     return observation;
   }
-  async readGeometry(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, scope?: EngineTarget): Promise<EngineObservation> {
+  async readGeometry(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, scope?: EngineTarget, point?: EngineCapturePoint): Promise<EngineObservation> {
     await this.renderHidden(context, page);
+    const deps = { directory: this.directory, send: (binding: NodeBinding, method: string, params: RecordValue) => this.send(binding, method, params) };
+    if (point) {
+      const { control, hit } = await this.pressed(context, page, point), capture = this.captures.get(point.captureId)!;
+      return readGeometry(context, page, budgetValue, control, true, deps, { hit, provenance: { pageId: page.pageId, documentGeneration: page.documentGeneration, ...point,
+        viewport: { width: capture.spatial.width, height: capture.spatial.height }, clip: { ...capture.clip }, maskDisposition: capture.regions.length ? "mask_applied" : "mask_not_applicable" } });
+    }
     const root = scope ? await this.resolver.resolve(context, page, scope) : await this.resolver.document(context, page);
-    return readGeometry(context, page, budgetValue, root, scope !== undefined, { directory: this.directory, send: (binding, method, params) => this.send(binding, method, params) });
+    return readGeometry(context, page, budgetValue, root, scope !== undefined, deps);
   }
   async readRecords(context:CommandContext,page:EnginePageStamp,budget:EngineObservationBudget,shape:EngineRecordShape,scope?:EngineTarget,query?:EngineControlQuery):Promise<EngineObservation>{
     if(shape==='controls')return this.observe(context,page,budget,true,scope,query);
@@ -2663,6 +2671,47 @@ export class PageExecutor implements EngineExecutor {
     try { const { pageId } = this.directory.stamp(), url = this.directory.inventory().find(item => item.pageId === pageId)?.url; return { pageId, ...(url ? { url } : {}) }; }
     catch { return undefined; }
   }
+  /** The hosts the page's embedded frames come from, with those frames. */
+  embeddedHosts(): Map<string, EnginePageStamp[]> {
+    const hosts = new Map<string, EnginePageStamp[]>();
+    try {
+      const page = this.directory.stamp();
+      for (const frame of this.directory.frames(page.pageId)) {
+        const origin = frame.frameId === page.frameId ? undefined : this.frameOrigins.get(frame.frameId);
+        if (!origin) continue;
+        const { hostname } = new URL(origin), known = hosts.get(hostname);
+        if (known) known.push(frame); else hosts.set(hostname, [frame]);
+      }
+    } catch { /* no page to ask */ }
+    return hosts;
+  }
+  /** Whether one of these frames, and each frame around it, is there to be seen and used: not a hidden or tiny helper. A
+   * frame that was not is looked at again ever more rarely. */
+  async framesShown(frames: readonly EnginePageStamp[]): Promise<boolean> {
+    const context = new CommandContext(FRAME_LOOK_MS);
+    try {
+      for (const frame of frames.slice(0, 8)) {
+        const key = `${frame.frameId}:${frame.documentGeneration}`, looks = (this.frameLooks.get(key) ?? 0) + 1;
+        this.frameLooks.set(key, looks);
+        if (this.frameLooks.size > 256) this.frameLooks.delete(this.frameLooks.keys().next().value!);
+        if ((looks & (looks - 1)) === 0 && await this.frameShown(context, frame)) return true;
+      }
+    } catch { /* the page is changing: the next call looks again */ } finally { context.dispose(); }
+    return false;
+  }
+  private async frameShown(context: CommandContext, frame: EnginePageStamp): Promise<boolean> {
+    for (let inner = frame, depth = 0; depth < 8; depth++) {
+      const outer = this.directory.owner(inner);
+      if (!outer) return outer === undefined;
+      const { frameId } = inner, base = this.directory.binding(outer, 1);
+      const owner = await context.read(() => this.send(base, "DOM.getFrameOwner", { frameId }));
+      const shown = await this.onElement(context, this.directory.binding(outer, Number(owner.backendNodeId)), async objectId => object((await context.read(() => this.send(base, "Runtime.callFunctionOn", { objectId, returnByValue: true, silent: true,
+        functionDeclaration: "function(){const r=this.getBoundingClientRect();return r.width>=100&&r.height>=100&&r.right+scrollX>0&&r.bottom+scrollY>0&&this.checkVisibility({visibilityProperty:true,opacityProperty:true});}" }))).result).value);
+      if (shown !== true) return false;
+      inner = outer;
+    }
+    return false;
+  }
   /** Whether a field on the page holds something typed that closing it would lose. False when the page cannot say. */
   async unsaved(): Promise<boolean> {
     const page = this.bindPage();
@@ -2944,7 +2993,29 @@ export class PageExecutor implements EngineExecutor {
     context.checkpoint();
     return { state: gone() ? "met" : "not_met", kind: "visible" };
   }
+  private pressedDeps(context: CommandContext): PressedDeps {
+    return { directory: this.directory, send: (binding, method, params) => this.send(binding, method, params), world: binding => this.readonlyWorlds.context(binding),
+      near: binding => this.nearText(context, binding), origin: frameId => this.frameOrigins.get(frameId) };
+  }
+  /** What a click_at at this point would press now, found as the click finds it and refused as it would be. Sends no
+   * input, so a control that left the view is named where it is. */
+  private async pressed(context: CommandContext, page: EnginePageStamp, point: EngineCapturePoint): Promise<Pressed> {
+    const from = this.markedFrom(page, point);
+    const marked = from && await this.findMarked(context, page, point.captureId, from, false).catch((error: unknown) => { if (context.cancellation) throw error; return undefined; });
+    if (marked && !("lost" in marked) && (!marked.inView || marked.covered)) return pressedMark(context, page, marked.node, point.captureId, this.pressedDeps(context));
+    const at = marked && !("lost" in marked) ? marked : await this.capturePoint(context, page, point, marked?.lost);
+    return pressedAt(context, page, at.x, at.y, this.pressedDeps(context));
+  }
+  /** Refuses a click whose point is not on the control it was made for. */
+  private expect(expected: NodeBinding, { control, hit }: Pressed): void {
+    if (control.frameId === expected.frameId && control.documentGeneration === expected.documentGeneration && control.backendNodeId === expected.backendNodeId) return;
+    const what = hit.name || hit.near;
+    throw new EngineError("stale_target", undefined, `The point is on another control now than expectedRef names: ${hit.role}${what ? ` ${JSON.stringify(what)}` : " without a name"}. It was not pressed; look again.`);
+  }
   private async clickAt(context: CommandContext, page: EnginePageStamp, action: EngineClickAt): Promise<EnginePostcondition> {
+    const expected = action.expectedRef === undefined ? undefined : this.directory.resolve(action.expectedRef, page.pageId);
+    const named = expected && await this.pressed(context, page, action);
+    if (named) this.expect(expected, named);
     // A move presses nothing: where the control it was on has changed, been covered or left, it goes to the point itself.
     const presses = action.kind !== "move";
     const marked = await this.markedPoint(context, page, action).catch((error: unknown) => {
@@ -2954,14 +3025,15 @@ export class PageExecutor implements EngineExecutor {
     const at = marked && !("lost" in marked) ? { ...marked.point, clip: marked.clip } : await this.capturePoint(context, page, action, marked?.lost, presses);
     let point = await this.framePoint(context, this.directory.binding(page, 1), at.x, at.y);
     // Name what is under the point before input changes it, so a point in the wrong frame of reference shows.
-    const hit = await this.pointHit(context, page, point);
+    const hit = named ? { ...named.hit, ref: action.expectedRef! } : await this.pointHit(context, page, point);
     this.stepFacts = { ...(hit ? { hit } : {}), ...(at.clip ? { clip: at.clip } : {}), ...(marked && !("lost" in marked) && marked.point.moved ? { followed: true as const } : {}) };
     const starts = this.navigationStarts; this.lastNavigation = undefined;
     const move = () => context.input(() => this.send(point.binding, "Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 }));
     await move();
+    let place: { x: number; y: number } = at;
     if (presses && marked && !("lost" in marked)) {
       // The pointer arriving can move the control (a hover effect, late content); go after it before anything is pressed.
-      for (let place: { x: number; y: number } = at, tries = 0; ; tries++) {
+      for (let tries = 0; ; tries++) {
         const now = await this.findMarked(context, page, action.captureId, marked.from, true);
         if (now && !("lost" in now) && now.inView && !now.covered && Math.abs(now.x - place.x) < 1 && Math.abs(now.y - place.y) < 1) break;
         if (tries >= 3) throw new EngineError("target_moved", undefined, "The control at this point moved each time the pointer reached it.");
@@ -2971,6 +3043,8 @@ export class PageExecutor implements EngineExecutor {
         await move();
       }
     }
+    // The pointer can also bring another control up under it.
+    if (expected) this.expect(expected, await pressedAt(context, page, place.x, place.y, this.pressedDeps(context)));
     if (action.kind === "click_at") await this.input!.click(point.binding, point.x, point.y, action, async () => {
       // A repeat lands only in the document that took the first click.
       if (this.directory.stamp(page.pageId).documentGeneration !== page.documentGeneration) throw new EngineError("target_moved");
@@ -3118,15 +3192,20 @@ export class PageExecutor implements EngineExecutor {
     }
     return undefined;
   }
+  /** A screenshot point as it lay in the viewport then, when the capture's controls can be asked about it. */
+  private markedFrom(page: EnginePageStamp, point: EngineCapturePoint): { x: number; y: number } | undefined {
+    const capture = this.captures.get(point.captureId);
+    if (!capture || capture.pageId !== page.pageId || capture.documentGeneration !== page.documentGeneration) return undefined;
+    if (point.x < 0 || point.y < 0 || point.x > Math.round(capture.clip.width * capture.scale) || point.y > Math.round(capture.clip.height * capture.scale)) return undefined;
+    // Pinch zoom draws controls at another size than the page measures them.
+    if (capture.spatial.scale !== 1) return undefined;
+    return { x: capture.clip.x + point.x / capture.scale - capture.spatial.pageX + capture.spatial.offsetX, y: capture.clip.y + point.y / capture.scale - capture.spatial.pageY + capture.spatial.offsetY };
+  }
   /** The point on the control a screenshot showed there, followed to where the page has it now: scrolled into view when it
    * left it, and still between two looks when it is on the move. */
   private async markedPoint(context: CommandContext, page: EnginePageStamp, action: { captureId: string; x: number; y: number }): Promise<{ point: MarkedControl; from: { x: number; y: number }; clip?: CaptureRecord["clip"]; again: () => Promise<MarkedControl> } | { lost: string } | undefined> {
-    const capture = this.captures.get(action.captureId);
-    if (!capture || capture.pageId !== page.pageId || capture.documentGeneration !== page.documentGeneration) return undefined;
-    if (action.x < 0 || action.y < 0 || action.x > Math.round(capture.clip.width * capture.scale) || action.y > Math.round(capture.clip.height * capture.scale)) return undefined;
-    // Pinch zoom draws controls at another size than the page measures them.
-    if (capture.spatial.scale !== 1) return undefined;
-    const from = { x: capture.clip.x + action.x / capture.scale - capture.spatial.pageX + capture.spatial.offsetX, y: capture.clip.y + action.y / capture.scale - capture.spatial.pageY + capture.spatial.offsetY };
+    const capture = this.captures.get(action.captureId), from = this.markedFrom(page, action);
+    if (!capture || !from) return undefined;
     const find = async (keep: boolean) => {
       try { return await this.findMarked(context, page, action.captureId, from, keep); }
       catch (error) { if (context.cancellation) throw error; return undefined; }

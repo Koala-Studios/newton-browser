@@ -117,13 +117,16 @@ export type EngineHover = Readonly<{ kind: "hover"; target: EngineTarget; waitFo
 export type EngineDrag = Readonly<{ kind: "drag"; target: EngineTarget; to: EngineTarget; waitFor?: EngineWaitFor }>;
 /** Press at the first point of a screenshot, move through the others and release at the last: a slider, a crop, a drawing. */
 export type EngineDragPath = Readonly<{ kind: "drag"; captureId: string; path: readonly Readonly<{ x: number; y: number }>[]; waitFor?: EngineWaitFor }>;
-export type EngineClickAt = EnginePointer & Readonly<{ kind: "click_at" | "move"; captureId: string; x: number; y: number; waitFor?: EngineWaitFor }>;
+/** A place on a screenshot, in pixels of its own image. */
+export type EngineCapturePoint = Readonly<{ captureId: string; x: number; y: number }>;
+/** `expectedRef` (click_at): the control the point must be on when it is pressed, as observe names it for the point. */
+export type EngineClickAt = EnginePointer & EngineCapturePoint & Readonly<{ kind: "click_at" | "move"; expectedRef?: string; waitFor?: EngineWaitFor }>;
 /** Closes the page the command is on, one the session's first page opened. */
 export type EngineClosePage = Readonly<{ kind: "close_page" }>;
 export type EngineSelect = Readonly<{ kind: "select"; target: EngineTarget; value: string }>;
 export type EnginePress = Readonly<{ kind: "press"; target?: EngineTarget; keys?: readonly string[]; text?: string }>;
 /** Wheel by x/y pixels at the page's top-left, at target (a frame element scrolls the document in it), or at a screenshot point (`at`) in whatever frame is under it. */
-export type EngineScroll = Readonly<{ kind: "scroll"; x: number; y: number; target?: EngineTarget; at?: Readonly<{ captureId: string; x: number; y: number }> }>;
+export type EngineScroll = Readonly<{ kind: "scroll"; x: number; y: number; target?: EngineTarget; at?: EngineCapturePoint }>;
 export type EngineNavigate = Readonly<{ kind: "navigate"; url: string }>;
 export type EngineHistory = Readonly<{ kind: "back" | "forward" | "reload" }>;
 export type EngineWait = Readonly<{ kind: "wait_for"; waitFor: EngineWaitFor }>;
@@ -264,9 +267,11 @@ export type EngineObservation =
       /** observe mode focus: whether an element has focus and how it shows it. nodes[0] is that element. Untrusted page content. */
       focus?: Readonly<{ found: boolean; inFrame?: boolean; focusVisible?: boolean; outline?: Readonly<{ style: string; width: string; color: string; offset: string }>; boxShadow?: string }>;
       geometry?: EngineGeometry;
+      /** observe with point: what a click_at there presses, as its receipt names it; geometry.scope has its ref. */
+      hit?: NonNullable<EngineStepFacts["hit"]>;
       dialog?: Readonly<{ dialogId: string; type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string }>;
       nodes: readonly EngineFieldView[]; records?: readonly EngineObservationRecord[]; delta?: EngineObservationDelta; text?: string; cursor?: string; complete?: boolean; imageData?: string; mimeType?: string;
-      provenance?: Readonly<{ pageId: string; documentGeneration: number; captureId: string; viewport: Readonly<{ width: number; height: number }>; clip: Readonly<{ x: number; y: number; width: number; height: number }>;
+      provenance?: Readonly<{ pageId: string; documentGeneration: number; captureId: string; /** The point asked about. */ x?: number; y?: number; viewport: Readonly<{ width: number; height: number }>; clip: Readonly<{ x: number; y: number; width: number; height: number }>;
         /** Image pixels per page CSS pixel, when below 1. */ scale?: number; maskDisposition: "mask_applied" | "mask_not_configured" | "mask_not_applicable" }> }>;
 export type EngineReceipt = Readonly<{
   sessionId: string; commandId: number; state: "finished"; reason: EngineFinish;
@@ -387,12 +392,17 @@ function parsePointer(value: Record<string, unknown>): EnginePointer {
   if (modifiers !== undefined && (!Array.isArray(modifiers) || new Set(modifiers).size !== modifiers.length || modifiers.some(key => !ENGINE_MODIFIERS.includes(key)))) throw new EngineError("invalid_arguments");
   return { ...(button === undefined ? {} : { button }), ...(clickCount === undefined ? {} : { clickCount: boundedInteger(clickCount, 1, 3) }), ...(modifiers === undefined ? {} : { modifiers: Object.freeze([...modifiers as NonNullable<EnginePointer["modifiers"]>]) }) };
 }
+export function parseCapturePoint(raw: unknown): EngineCapturePoint {
+  const { captureId, x, y } = exactObject(raw, ["captureId", "x", "y"]);
+  if (typeof x !== "number" || !Number.isFinite(x) || typeof y !== "number" || !Number.isFinite(y)) throw new EngineError("invalid_arguments");
+  return Object.freeze({ captureId: boundedString(captureId, 120), x, y });
+}
 function parseClickAt(raw: unknown): EngineClickAt {
-  const value = exactObject(raw, ["kind", "captureId", "x", "y", "clickCount", "button", "modifiers", "waitFor"]);
-  if ((value.kind !== "click_at" && value.kind !== "move") || typeof value.x !== "number" || !Number.isFinite(value.x) || typeof value.y !== "number" || !Number.isFinite(value.y)) throw new EngineError("invalid_arguments");
-  if (value.kind === "move" && (value.clickCount !== undefined || value.button !== undefined || value.modifiers !== undefined)) throw new EngineError("invalid_arguments");
-  return Object.freeze({ kind: value.kind, captureId: boundedString(value.captureId, 120), x: value.x, y: value.y,
-    ...parsePointer(value), ...(value.waitFor === undefined ? {} : { waitFor: parseWaitFor(value.waitFor) }) });
+  const value = exactObject(raw, ["kind", "captureId", "x", "y", "expectedRef", "clickCount", "button", "modifiers", "waitFor"]);
+  if (value.kind !== "click_at" && value.kind !== "move") throw new EngineError("invalid_arguments");
+  if (value.kind === "move" && (value.expectedRef !== undefined || value.clickCount !== undefined || value.button !== undefined || value.modifiers !== undefined)) throw new EngineError("invalid_arguments");
+  return Object.freeze({ kind: value.kind, ...parseCapturePoint({ captureId: value.captureId, x: value.x, y: value.y }),
+    ...(value.expectedRef === undefined ? {} : { expectedRef: boundedString(value.expectedRef, 120) }), ...parsePointer(value), ...(value.waitFor === undefined ? {} : { waitFor: parseWaitFor(value.waitFor) }) });
 }
 function parseSelect(raw: unknown): EngineSelect {
   const value = exactObject(raw, ["kind", "target", "value"]);
@@ -416,10 +426,8 @@ function parseScroll(raw: unknown): EngineScroll {
   const value = given.target !== undefined && given.x === undefined && given.y === undefined ? { ...given, x: 0, y: 0 } : given;
   if (value.kind !== "scroll" || typeof value.x !== "number" || !Number.isFinite(value.x) || typeof value.y !== "number" || !Number.isFinite(value.y)) throw new EngineError("invalid_arguments");
   if (value.at !== undefined && value.target !== undefined) throw new EngineError("invalid_arguments");
-  const at = value.at === undefined ? undefined : exactObject(value.at, ["captureId", "x", "y"]);
-  if (at && (typeof at.x !== "number" || !Number.isFinite(at.x) || typeof at.y !== "number" || !Number.isFinite(at.y))) throw new EngineError("invalid_arguments");
   return Object.freeze({ kind: "scroll", x: value.x, y: value.y, ...(value.target === undefined ? {} : { target: parseEngineTarget(value.target) }),
-    ...(at ? { at: Object.freeze({ captureId: boundedString(at.captureId, 120), x: at.x as number, y: at.y as number }) } : {}) });
+    ...(value.at === undefined ? {} : { at: parseCapturePoint(value.at) }) });
 }
 function parseNavigate(raw: unknown): EngineNavigate {
   const value = exactObject(raw, ["kind", "url"]);
@@ -438,7 +446,7 @@ function parseWait(raw: unknown): EngineWait {
   return Object.freeze({ kind: "wait_for", waitFor: parseWaitFor(condition) });
 }
 /** Every field some action takes; each kind then checks its own. */
-const ACTION_FIELDS = ["kind", "target", "value", "waitFor", "state", "title", "timeoutMs", "ms", "keepWaiting", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at", "modifiers", "path"];
+const ACTION_FIELDS = ["kind", "target", "value", "waitFor", "state", "title", "timeoutMs", "ms", "keepWaiting", "keys", "text", "x", "y", "url", "captureId", "wait_for", "to", "dialogId", "promptText", "button", "clickCount", "files", "width", "height", "match", "replacement", "prefix", "suffix", "occurrence", "at", "modifiers", "path", "expectedRef"];
 function parseInputAction(raw: unknown): EngineInputAction {
   const value = exactObject(raw, ACTION_FIELDS);
   if(value.kind==='resize'){

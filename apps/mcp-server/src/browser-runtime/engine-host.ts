@@ -168,9 +168,16 @@ export class EngineHost {
   /** Host-only: the saved file of a completed download. */
   downloadFile(id: unknown, downloadId: unknown) { return this.executor(id).downloadFile(boundedString(downloadId, 64)); }
   pages(id: unknown) { return this.executor(id).pages(); }
-  /** The note for the site a session is on, the first time it is there. */
-  siteNote(sessionId: string): { site: string; note: string } | undefined {
-    return this.siteNotes?.take(sessionId, this.executors.get(sessionId)?.whereabouts()?.url);
+  /** The note for the site a session is on, and for an app that site shows in a frame, each the first time it is there. */
+  async siteNote(sessionId: string): Promise<{ siteNote?: { site: string; note: string }; appNote?: { site: string; note: string } }> {
+    const { siteNotes } = this, executor = this.executors.get(sessionId);
+    if (!siteNotes || !executor) return {};
+    const siteNote = siteNotes.take(sessionId, executor.whereabouts()?.url), embedded = executor.embeddedHosts();
+    let appNote: { site: string; note: string } | undefined;
+    for (const host of siteNotes.due(sessionId, [...embedded.keys()])) {
+      if (await executor.framesShown(embedded.get(host)!)) { appNote = siteNotes.take(sessionId, `https://${host}/`); break; }
+    }
+    return { ...(siteNote ? { siteNote } : {}), ...(appNote ? { appNote } : {}) };
   }
   /** A browser or tab is open for a session, or about to be. One closed while idle counts for nothing here. */
   get busy(): boolean { return this.starts.size > 0 || this.reopening.size > 0 || [...this.sessions.keys()].some(id => !this.opened.get(id)?.closed); }

@@ -59,10 +59,11 @@ const SHARED = String.raw`
   const points=element=>getComputedStyle(element).cursor==='pointer';
   const world=globalThis.newtonMarks||(globalThis.newtonMarks=new Map());`;
 
-const body = (name: string, parameters: string, code: string): string => `(function ${name}(${parameters}){"use strict";const LIMIT=${MARK_NODE_LIMIT};${SHARED}\n${code}\n})`;
+/** A function over a frame's controls, for the reading world. */
+export const readingFunction = (name: string, parameters: string, code: string): string => `(function ${name}(${parameters}){"use strict";const LIMIT=${MARK_NODE_LIMIT};${SHARED}\n${code}\n})`;
 
 /** Records the frame's controls for one capture. */
-export const markExpression = (captureId: string): string => `${body("mark", "id", String.raw`
+export const markExpression = (captureId: string): string => `${readingFunction("mark", "id", String.raw`
   const marks=[],index=new Map(),width=innerWidth,height=innerHeight;
   walk((element,pointer)=>{
     const clickable=points(element),frame=isFrame(element);
@@ -113,7 +114,7 @@ export type MarkedPoint = Readonly<{
 
 /** Finds the control that was at a point of the capture (in the frame's viewport then) and where that point on it is now.
  * With `keep`, reads the control found before again, so a second look is about the same one. */
-export const findExpression = (captureId: string, x: number, y: number, keep = false): string => `${body("find", "id,x,y,keep", String.raw`
+export const findExpression = (captureId: string, x: number, y: number, keep = false): string => `${readingFunction("find", "id,x,y,keep", String.raw`
   const capture=world.get(id);
   if(!capture)return {state:'none'};
   const key=x+','+y;let kept=keep&&capture.kept&&capture.kept.key===key?capture.kept:undefined;
@@ -179,4 +180,4 @@ export const findExpression = (captureId: string, x: number, y: number, keep = f
 export const keptExpression = (captureId: string): string => `(globalThis.newtonMarks?.get(${JSON.stringify(captureId)})?.kept?.element??null)`;
 
 /** Whether what shows at a point is the element the last find settled on (a frame, for a point inside it). */
-export const keptShowsExpression = (captureId: string, x: number, y: number): string => `${body("shows", "id,x,y", "const element=world.get(id)?.kept?.element;return !!element&&inside(top(x,y),element);")}(${JSON.stringify(captureId)},${x},${y})`;
+export const keptShowsExpression = (captureId: string, x: number, y: number): string => `${readingFunction("shows", "id,x,y", "const element=world.get(id)?.kept?.element;return !!element&&inside(top(x,y),element);")}(${JSON.stringify(captureId)},${x},${y})`;

@@ -32,6 +32,8 @@ function createHarness({ facts = defaultFacts(), inspect, send } = {}) {
   const wire = {
     onEvent: () => () => {},
     async send(method, params, route) {
+      // The page's requests are watched from a command's first step on.
+      if (method === "Network.enable") return {};
       calls.push({ method, params, route });
       if (send) return send(method, params, route);
       if (method === "DOM.resolveNode") return { object: { objectId: "upload-object" } };
