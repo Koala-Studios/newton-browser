@@ -26,6 +26,17 @@ export const DRAWN_BOX = `function(element){
   return right>left&&bottom>top?{left,top,width:right-left,height:bottom-top,drawn:true}:{left:own.left,top:own.top,width:own.width,height:own.height};
 }`;
 
+/** Text over several lines (a link in a paragraph) has a box around them all, whose middle may be other text: it is
+ * pointed at on its widest line, of those that show in the given part of the window. Apart from the inspection, which must
+ * not touch the page: Chrome 156 counts this reading among what does, 159 does not. */
+const TEXT_LINE = `function(left,top,right,bottom){
+  const lines=[...this.getClientRects()].filter(box=>box.width>=1&&box.height>=1);
+  if(lines.length<2)return null;
+  const shown=lines.filter(box=>box.left+box.width/2>=left&&box.left+box.width/2<right&&box.top+box.height/2>=top&&box.top+box.height/2<bottom);
+  const widest=(shown.length?shown:lines).reduce((best,box)=>box.width>best.width?box:best);
+  return {x:widest.left,y:widest.top,width:widest.width,height:widest.height,shown:shown.length>0};
+}`;
+
 const fieldInspection = `function(pointer=false) {
   const tag = this.tagName?.toLowerCase();
   const type = (this.getAttribute('type') || 'text').toLowerCase();
@@ -41,7 +52,7 @@ const fieldInspection = `function(pointer=false) {
   // A password field is editable, but sensitive: only a host sign-in fill (allowSensitive) gets past the sensitivity check.
   const rect = (${DRAWN_BOX})(this);
   const visible = !!(rect.width && rect.height) && getComputedStyle(this).visibility !== 'hidden';
-  let pointerInView,line;
+  let pointerInView,lines;
   if(pointer){
     const view=this.ownerDocument.defaultView;
     let left=0,top=0,right=view.innerWidth,bottom=view.innerHeight,ancestor=this.parentElement,count=0;
@@ -59,14 +70,12 @@ const fieldInspection = `function(pointer=false) {
       }
       ancestor=ancestor.parentElement;
     }
-    // Text over several lines (a link in a paragraph) has a box around them all, whose middle may be other text: it is
-    // pointed at on its widest line, of those that show.
-    const middleIn=box=>box.left+box.width/2>=left&&box.left+box.width/2<right&&box.top+box.height/2>=top&&box.top+box.height/2<bottom;
-    const lines=rect.drawn?[]:[...this.getClientRects()].filter(box=>box.width>=1&&box.height>=1);
-    if(lines.length>1){const shown=lines.filter(middleIn),widest=(shown.length?shown:lines).reduce((best,box)=>box.width>best.width?box:best);line={x:widest.left,y:widest.top,width:widest.width,height:widest.height};}
+    // Higher than one line of its text: its lines are looked up in a call of their own.
+    const style=getComputedStyle(this);
+    if(!ancestor&&!rect.drawn&&style.display==='inline'&&rect.height>1.8*parseFloat(style.fontSize))lines={left,top,right,bottom};
     // A drawn box counts while any of it shows, as a person would tap the part they see.
-    if(!ancestor)pointerInView=line?lines.some(middleIn):rect.drawn?Math.min(right,rect.left+rect.width)-Math.max(left,rect.left)>=1&&Math.min(bottom,rect.top+rect.height)-Math.max(top,rect.top)>=1
-      :middleIn(rect);
+    if(!ancestor)pointerInView=rect.drawn?Math.min(right,rect.left+rect.width)-Math.max(left,rect.left)>=1&&Math.min(bottom,rect.top+rect.height)-Math.max(top,rect.top)>=1
+      :rect.left+rect.width/2>=left&&rect.left+rect.width/2<right&&rect.top+rect.height/2>=top&&rect.top+rect.height/2<bottom;
   }
   // Sensitivity gates the access itself, including geometry-only masking inspection.
   const currentValue = sensitive || !editable ? undefined :
@@ -80,7 +89,7 @@ const fieldInspection = `function(pointer=false) {
     readonly: !!this.readOnly, visible, focused,
     tag, type, checked: typeof box.checked === 'boolean' ? box.checked : this.getAttribute('aria-checked') === 'true', checkable: box.localName === 'input' ? box.type === 'checkbox' || box.type === 'radio' : ['true', 'false', 'mixed'].includes(this.getAttribute('aria-checked')), selected: !!this.selected, pointerInView, drawn: !!rect.drawn,
     multiple: tag === 'select' || (tag === 'input' && type === 'file') ? !!this.multiple : undefined,
-    line, bbox: visible ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height } : undefined,
+    lines, bbox: visible ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height } : undefined,
     selectionStart: !sensitive && typeof this.selectionStart === 'number' ? this.selectionStart : undefined,
     selectionEnd: !sensitive && typeof this.selectionEnd === 'number' ? this.selectionEnd : undefined,
     value: !sensitive && editable ? currentValue : undefined };
@@ -539,7 +548,10 @@ export class TargetResolver {
       // Internal effect verification needs the exact non-sensitive value. Public
       // observations redact independently; these facts never form an output view.
       const verifiedValue = !facts.sensitive && typeof facts.value === "string" ? facts.value : undefined;
-      const bbox = object(facts.bbox), line = object(facts.line);
+      const bbox = object(facts.bbox), part = object(facts.lines);
+      const line = options.pointer && typeof part.left === "number" ? object(object((await context.read(() => this.sendBinding(binding, "Runtime.callFunctionOn", { objectId, functionDeclaration: TEXT_LINE,
+        arguments: [part.left, part.top, part.right, part.bottom].map(value => ({ value })), returnByValue: true, silent: true }))).result).value) : {};
+      if (typeof line.shown === "boolean") facts.pointerInView = line.shown;
       return {
         sensitive: Boolean(facts.sensitive), editable: Boolean(facts.editable), connected: Boolean(facts.connected), disabled: Boolean(facts.disabled),
         readonly: Boolean(facts.readonly), visible: Boolean(facts.visible), focused: Boolean(facts.focused),
