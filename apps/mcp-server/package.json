@@ -1,6 +1,6 @@
 {
   "name": "newton-browser",
-  "version": "0.8.3",
+  "version": "0.9.0",
   "license": "MIT",
   "type": "module",
   "description": "Local stdio MCP browser host that owns isolated Chrome or Edge over private CDP pipes.",
