@@ -119,10 +119,11 @@ test('a page as a phone shows it, a PDF at its own page size, and one with nothi
 });
 
 test('a page that keeps taking another document is looked at again until what was waited for is there',{timeout:60_000},async t=>{
-  const root=folder(t),lines=[];
-  const server=http.createServer((request,response)=>{const n=Number(new URL(request.url,'http://x').searchParams.get('n')??0);response.setHeader('content-type','text/html');
-    response.end(n<60?`<!doctype html><title>${n}</title><script>onload=()=>location.replace('/?n=${n+1}')</script>`:'<!doctype html><p id="ready">Here</p>');});
+  const root=folder(t),lines=[],began=performance.now();
+  // Longer than the wait for a page to stop loading, so that the looks fall between its documents.
+  const server=http.createServer((_request,response)=>{response.setHeader('content-type','text/html');
+    response.end(performance.now()-began<8_500?'<!doctype html><title>Again</title><script>onload=()=>location.replace("/?"+Math.random())</script>':'<!doctype html><p id="ready">Here</p>');});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>{server.closeAllConnections();server.close();});
-  const plan=parsePictures([`http://127.0.0.1:${server.address().port}/`,'--wait-for','#ready','--out','out','--wait','50ms'],root);
+  const plan=parsePictures([`http://127.0.0.1:${server.address().port}/`,'--wait-for','#ready','--width','390,500,600,700','--out','out','--wait','50ms'],root);
   assert.equal(await takePictures(plan,line=>lines.push(line)),true,lines.join('\n'));
 });
