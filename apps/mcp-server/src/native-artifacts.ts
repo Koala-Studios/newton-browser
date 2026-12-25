@@ -54,7 +54,8 @@ export async function buildNativeRuntime(
   const identity = await fs.lstat(stage);
   try {
     await fs.writeFile(path.join(stage, "native-host.js"), entry, { flag: "wx", mode: 0o600 });
-    await fs.copyFile(runtime, path.join(stage, runtimeName));
+    // A clone where the disk can make one: over 100 MB a build otherwise.
+    await fs.copyFile(runtime, path.join(stage, runtimeName), fs.constants.COPYFILE_FICLONE);
     if (process.platform !== "win32") {
       await fs.chmod(path.join(stage, runtimeName), 0o700);
     }

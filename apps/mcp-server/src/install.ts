@@ -26,13 +26,18 @@ export type CodexCandidateReceipt = Readonly<{
 
 // The single source of truth for how a client launches the host.
 export function serverInvocation(input: { entryPath?: string; execPath?: string } = {}): ServerInvocation {
-  const rawEntry = input.entryPath ?? process.argv[1];
+  // npm starts the server through a link of its own: the file it leads to is what clients are given.
+  const rawEntry = input.entryPath ?? realFile(process.argv[1]);
   const rawExec = input.execPath ?? process.execPath;
   if (!rawEntry || !path.isAbsolute(rawEntry) || !path.isAbsolute(rawExec)
     || rawEntry.includes("\0") || rawExec.includes("\0")) throw new Error("server_invocation_unavailable");
   const entry = exactInvocationFile(rawEntry, false);
   const command = exactInvocationFile(rawExec, true);
   return { command, args: [entry], version: invocationPackageVersion(entry) };
+}
+
+function realFile(file: string | undefined): string | undefined {
+  try { return file && fs.realpathSync.native(file); } catch { return undefined; }
 }
 
 function invocationPackageVersion(entry: string): string {
