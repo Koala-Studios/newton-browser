@@ -77,5 +77,13 @@ export class CommandContext {
     this.checkpoint();
     return result;
   }
+  /** Brings a control into view on the way to it. It presses nothing, so a step refused after it is still one that did not start. */
+  async scroll<T>(operation: () => Promise<T>): Promise<T> {
+    this.checkpoint();
+    if (this.beforeInput) { await this.beforeInput(); this.checkpoint(); }
+    const result = await operation();
+    this.checkpoint();
+    return result;
+  }
   dispose(): void { this.disposeTimer(); }
 }

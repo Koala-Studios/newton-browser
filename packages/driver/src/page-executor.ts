@@ -1073,9 +1073,9 @@ export class PageExecutor implements EngineExecutor {
     }
   }
   private async pointOnce(context: CommandContext, binding: NodeBinding, facts: TargetResolverFacts, press?: EnginePointer): Promise<{ x: number; y: number; verify: () => Promise<void> }> {
-    context.ensureInputCapacity(1 + (press ? (press.clickCount ?? 1) * 2 : 0) + (facts.pointerInView === false ? 1 : 0));
+    context.ensureInputCapacity(1 + (press ? (press.clickCount ?? 1) * 2 : 0));
     if (facts.pointerInView === false) {
-      await context.input(() => this.send(binding,"DOM.scrollIntoViewIfNeeded",{backendNodeId:binding.backendNodeId}));
+      await context.scroll(() => this.send(binding,"DOM.scrollIntoViewIfNeeded",{backendNodeId:binding.backendNodeId}));
       facts = await this.resolver.inspect(context,binding,{editable:false,pointer:true});
       if (!facts.pointerInView) throw new EngineError("target_not_editable", NOT_YET, OUT_OF_VIEW);
     }
@@ -1291,6 +1291,8 @@ export class PageExecutor implements EngineExecutor {
       await this.preparePointerDocument(context,binding);
       const facts=await this.resolver.inspect(context,binding,{editable:false,pointer:true});
       if(facts.pointerInView===false){
+        // Here the scroll is the step itself, so it counts as sent.
+        this.gentle++;
         await context.input(()=>this.send(binding,'DOM.scrollIntoViewIfNeeded',{backendNodeId:binding.backendNodeId}));
         const current=await this.resolver.inspect(context,binding,{editable:false,pointer:true});
         if(!current.pointerInView)throw new EngineError('target_not_editable',undefined,OUT_OF_VIEW);
@@ -2953,7 +2955,7 @@ export class PageExecutor implements EngineExecutor {
     });
     const operation = this.connection.wire.send(method, params, this.directory.route(binding));
     if (method.startsWith("Input.")) { this.entered = true; this.inputs++; }
-    if (params.type === "mouseMoved" || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded") this.gentle++;
+    if (params.type === "mouseMoved" || method === "DOM.focus") this.gentle++;
     if (method.startsWith("Input.") || method.startsWith("Page.navigate") || method === "Page.reload") this.lastInputAt = performance.now();
     return method.startsWith("Input.") || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === 'DOM.setFileInputFiles' || ["Page.navigate", "Page.reload", "Page.navigateToHistoryEntry"].includes(method)
       ? this.dialogAware(operation, binding.pageId) : operation;
@@ -3052,7 +3054,7 @@ export class PageExecutor implements EngineExecutor {
     context.ensureInputCapacity(2);
     for (const binding of [destination, source]) {
       const facts = await this.resolver.inspect(context, binding, { editable: false, pointer: true });
-      if (facts.pointerInView === false) await context.input(() => this.send(binding, "DOM.scrollIntoViewIfNeeded", { backendNodeId: binding.backendNodeId }));
+      if (facts.pointerInView === false) await context.scroll(() => this.send(binding, "DOM.scrollIntoViewIfNeeded", { backendNodeId: binding.backendNodeId }));
     }
     const points: { x: number; y: number }[] = [];
     for (const binding of [source, destination]) {
@@ -3134,6 +3136,8 @@ export class PageExecutor implements EngineExecutor {
     // A move presses nothing: where the control it was on has changed, been covered or left, it goes to the point itself.
     const presses = action.kind !== "move";
     const marked = await this.markedPoint(context, page, action).catch((error: unknown) => {
+      // The control the click was made for no longer takes it, which is for whoever made it to look at.
+      if (expected && error instanceof EngineError && error.code === "target_covered") throw new EngineError("stale_target", undefined, `The control expectedRef names is covered by ${error.detail} now. It was not pressed; look again.`);
       if (presses || context.cancellation || !(error instanceof EngineError)) throw error;
       return undefined;
     });
@@ -3336,7 +3340,7 @@ export class PageExecutor implements EngineExecutor {
         if (!last.inView) {
           if (look > 3) throw new EngineError("target_not_editable", undefined, OUT_OF_VIEW);
           const { node } = last;
-          await context.input(() => this.send(node, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node.backendNodeId }));
+          await context.scroll(() => this.send(node, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node.backendNodeId }));
         } else if (look > 0) {
           const { covered } = last;
           if (covered && cleared) throw new EngineError("target_covered", undefined, covered);
@@ -3344,7 +3348,7 @@ export class PageExecutor implements EngineExecutor {
           if (covered) {
             const { node } = last;
             cleared = true;
-            await context.input(() => this.send(node, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node.backendNodeId, rect: { x: 0, y: -160, width: 1, height: 400 } }));
+            await context.scroll(() => this.send(node, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node.backendNodeId, rect: { x: 0, y: -160, width: 1, height: 400 } }));
           }
         }
         await this.waitForCondition(context, context.deadline, 16);

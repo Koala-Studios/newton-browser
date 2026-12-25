@@ -117,6 +117,30 @@ test("a point is named before it is pressed, and the press is held to that name"
     receipt = await press(point, seen.geometry.scope.ref);
     assert.deepEqual([receipt.errorCode, await evaluate("done")], ["stale_target", []], JSON.stringify(receipt).slice(0, 700));
 
+    // It stopped taking clicks and another lies under it, or a dialog covers it: the page is not what was approved, and the
+    // look for a way round it pressed nothing.
+    for (const [change, by] of [["const b=$('publish'),under=b.cloneNode();under.id='';under.textContent='Other';under.style.cssText+=';position:absolute;left:0;top:0';b.before(under);b.style.cssText+=';position:relative;pointer-events:none'", /button "Other"/u],
+      ["document.body.insertAdjacentHTML('beforeend','<div role=dialog style=\"position:fixed;inset:0;background:#fff\">Cookies</div>')", /Cookies/u]]) {
+      point = await picture("#publish");
+      seen = await ask(point);
+      await evaluate(change);
+      receipt = await press(point, seen.geometry.scope.ref);
+      assert.deepEqual([receipt.errorCode, receipt.dispatch, receipt.reason, await evaluate("done")], ["stale_target", "not_started", "rejected", []], JSON.stringify(receipt).slice(0, 700));
+      assert.match(receipt.detail, by);
+    }
+
+    // A control scrolled to and found covered was not pressed either.
+    await act({ kind: "navigate", url });
+    await evaluate("document.body.insertAdjacentHTML('beforeend','<button id=low onclick=log(9)>Low</button><div style=\"position:fixed;inset:0;background:#fff\">Cookies</div>')");
+    receipt = await act({ kind: "click", target: { kind: "selector", selector: "#low" } });
+    assert.deepEqual([receipt.errorCode, receipt.dispatch, await evaluate("scrollY>0&&done.length===0")], ["target_covered", "not_started", true], JSON.stringify(receipt).slice(0, 700));
+
+    // Where scrolling to it is the whole step, it was sent.
+    await act({ kind: "navigate", url });
+    await evaluate("document.body.insertAdjacentHTML('beforeend','<button id=low>Low</button>')");
+    receipt = await act({ kind: "scroll", target: { kind: "selector", selector: "#low" } });
+    assert.deepEqual([receipt.reason, receipt.dispatch, await evaluate("scrollY>0")], ["completed", "acknowledged", true], JSON.stringify(receipt).slice(0, 700));
+
     // The control became another: asking says so, as the click would.
     point = await picture("#publish");
     await evaluate("$('publish').textContent='Delete store'");

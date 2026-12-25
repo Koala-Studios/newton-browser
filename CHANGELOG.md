@@ -7,8 +7,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-25
+
 ### Fixed
 
+- On a Mac, every private session left a copy of the Chrome app behind, about 1,000 files each: Chrome removes its copy only
+  when it quits by itself, and since 0.9.3 a throwaway browser is ended at once. It makes no copy now. Test: chromium-process.
+- A click refused because its control is covered says `not_started`, also when the page was scrolled to look for a way round:
+  nothing was pressed. Held to an approved control (`expectedRef`), it is `stale_target` with a new picture. Test: named-points.
 - An address that does not load is refused with the browser's own reason (ERR_NAME_NOT_RESOLVED, ERR_CONNECTION_TIMED_OUT),
   which tells a wrong address from a site that is down. Test: address-not-loaded.
 

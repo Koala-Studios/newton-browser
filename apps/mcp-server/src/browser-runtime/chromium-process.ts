@@ -211,7 +211,7 @@ function launchUserAgent(options: ChromiumLaunchOptions): string | undefined {
   return major === null ? undefined : headedUserAgent(major, platform, options.browserFamily ?? "chrome");
 }
 
-export function chromiumLaunchArgs(options: Pick<ChromiumLaunchOptions, "userDataDir" | "headless" | "browserFamily" | "platform" | "display" | "proxyServer" | "userAgent">): readonly string[] {
+export function chromiumLaunchArgs(options: Pick<ChromiumLaunchOptions, "userDataDir" | "headless" | "browserFamily" | "platform" | "display" | "proxyServer" | "userAgent" | "guardianProfileCleanup">): readonly string[] {
   const display = options.display ?? DEFAULT_BROWSER_DISPLAY;
   if (!Number.isSafeInteger(display.width) || !Number.isSafeInteger(display.height) || display.width < 320 || display.height < 240
     || display.width > 3840 || display.height > 2160 || (display.locale !== undefined && !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u.test(display.locale))) {
@@ -232,6 +232,10 @@ export function chromiumLaunchArgs(options: Pick<ChromiumLaunchOptions, "userDat
     `--window-size=${display.width},${display.height}`,
     ...(display.locale ? [`--lang=${display.locale}`, `--accept-lang=${display.locale}`] : []),
     ...(options.proxyServer === undefined ? [] : egressProxyArgs(options.proxyServer)),
+    // On a Mac, Chrome copies its own app when it starts, so that an update can't disturb it, and removes the copy only when
+    // it quits by itself. A throwaway browser is ended at once, which left a copy behind every time.
+    ...(options.guardianProfileCleanup?.removeIdentity && (options.platform ?? process.platform) === "darwin"
+      ? ["--disable-features=MacAppCodeSignClone"] : []),
   ];
   return Object.freeze(args);
 }

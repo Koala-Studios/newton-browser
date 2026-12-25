@@ -10,6 +10,7 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { chromiumLaunchArgs, ChromiumLaunchError, launchChromium } from "../../src/browser-runtime/chromium-process.ts";
 import { browserMajorVersion, headedUserAgent } from "../../src/browser-runtime/browser-user-agent.ts";
 import type { CdpEventListener, CdpParams, PrivateCdpTransport } from "../../src/browser-runtime/cdp-pipe.ts";
+import type { GuardianProfileCleanupPlan } from "../../src/browser-runtime/profile-store.ts";
 import { acquireNewtonIdentityLease, createNewtonIdentity, openProfileStore, releaseNewtonIdentityLease, validateNewtonIdentityLease } from "../../src/browser-runtime/profile-store.ts";
 
 class FakeChild extends EventEmitter {
@@ -236,6 +237,14 @@ test("missing pipe cleanup failure is explicitly uncertain", async (t) => {
   assert.equal(error.phase, "pipe_acquisition");
   assert.equal(error.cleanupUncertain, true);
   assert.equal(error.message.includes("private"), false);
+});
+
+test("a throwaway browser on a Mac makes no copy of Chrome, which only a browser that quits by itself removes", () => {
+  const userDataDir = path.resolve("C:/runtime/profile");
+  const copies = (platform: NodeJS.Platform, removeIdentity?: boolean) => !chromiumLaunchArgs({ userDataDir, platform,
+    ...(removeIdentity === undefined ? {} : { guardianProfileCleanup: { removeIdentity } as GuardianProfileCleanupPlan }) }).some(arg => arg.startsWith("--disable-features=") && arg.includes("MacAppCodeSignClone"));
+  assert.equal(copies("darwin", true), false);
+  assert.deepEqual([copies("darwin", false), copies("darwin"), copies("linux", true)], [true, true, true]);
 });
 
 test("normal launch does not force basic password storage or a mock keychain", () => {
