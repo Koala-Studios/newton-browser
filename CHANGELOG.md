@@ -7,6 +7,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+
+- An address that does not load is refused with the browser's own reason (ERR_NAME_NOT_RESOLVED, ERR_CONNECTION_TIMED_OUT),
+  which tells a wrong address from a site that is down. Test: address-not-loaded.
+
 ## [0.9.3] - 2026-12-25
 
 ### Fixed
