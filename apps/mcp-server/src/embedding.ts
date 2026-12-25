@@ -1,7 +1,7 @@
 // Supported library entry for a host process that embeds the engine (for example a
 // task runner). The host owns processes, credentials and the operator channel; the
 // model only ever sees `call` results. Nothing here spawns a CLI.
-import { EngineError } from "@newton-browser/core";
+import { EngineError, engineErrorDetail } from "@newton-browser/core";
 import { collectOrphanedSessionCopies, createDefaultEngineHost } from "./browser-runtime/default-engine-host.ts";
 import type { EngineHost } from "./browser-runtime/engine-host.ts";
 import { handleEngineMcp, ENGINE_TOOL_CATALOG } from "./engine-mcp.ts";
@@ -111,7 +111,8 @@ export function createBrowserEngine(options: BrowserEngineOptions): BrowserEngin
     try { return { content: [{ type: "text", text: JSON.stringify(await run()) }] }; }
     catch (error) {
       const phase = error instanceof EngineError ? error.phase : undefined;
-      return { content: [{ type: "text", text: JSON.stringify({ errorCode: error instanceof Error && /^[a-z_]{1,80}$/u.test(error.message) ? error.message : "evidence_unavailable", ...(phase ? { phase } : {}) }) }], isError: true };
+      const detail = error instanceof EngineError ? error.detail ?? engineErrorDetail(error.code) : undefined;
+      return { content: [{ type: "text", text: JSON.stringify({ errorCode: error instanceof Error && /^[a-z_]{1,80}$/u.test(error.message) ? error.message : "evidence_unavailable", ...(phase ? { phase } : {}), ...(detail ? { detail } : {}) }) }], isError: true };
     }
   };
   return Object.freeze({
