@@ -104,7 +104,7 @@ function operatorBrowser() {
     const tabId = request.tabId ?? next++; const link = new AbortController();
     state.tabs.add(tabId); state.attached.push(request.tabId === undefined ? "new" : tabId); state.links.push(link);
     if (request.tabId === undefined) state.url = "about:blank";
-    return { rootTargetId: `tab_${tabId}`, epoch: `epoch${state.links.length}`, claimGeneration: 1, borrowedTab: true, signal: link.signal, close: async () => {}, wire: { onEvent: () => () => {}, async send(method, params) {
+    return { rootTargetId: `tab_${tabId}`, epoch: `epoch${state.links.length}`, claimGeneration: 1, borrowedTab: true, signal: link.signal, drop: () => link.abort(new Error("connection_lost")), close: async () => {}, wire: { onEvent: () => () => {}, async send(method, params) {
       if (link.signal.aborted) throw new Error("connection_lost");
       if (method === "Target.attachToTarget") return { sessionId: `tab_${tabId}` };
       if (method === "Page.navigate") { state.url = params.url; return {}; }
@@ -130,6 +130,20 @@ test("a session whose link broke takes its own tab back by itself", { timeout: 3
   } finally { await host.close(); }
 });
 
+test("a page that hangs past a command's own limit does not end the session", { timeout: 30_000 }, async () => {
+  const { state, host, call } = operatorBrowser();
+  try {
+    const { sessionId } = await call("browser.session.start", { mode: "existing", target: { kind: "new_tab", instanceId: "i", url: "https://example.test/a" } });
+    // Its input was sent and is never acknowledged.
+    host.executors.get(sessionId).act = () => new Promise(() => {});
+    const hung = call("browser.act", { sessionId, command: { commandId: 1, timeoutMs: 500, action: { kind: "scroll", x: 0, y: 10 } } });
+    assert.ok(await until(() => state.links[0].signal.aborted), "its link is dropped");
+    assert.equal((await hung).reason, "timed_out");
+    const seen = await call("browser.observe", { sessionId });
+    assert.equal(seen.observation?.state, "available", JSON.stringify(seen));
+    assert.deepEqual(state.attached, ["new", 7], "its own tab, which stayed open");
+  } finally { await host.close(); }
+});
 test("a session pushed out by another waits for its next call; one whose tab is gone opens its page again and says so", { timeout: 30_000 }, async () => {
   const { state, host, call } = operatorBrowser();
   try {

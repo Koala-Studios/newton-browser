@@ -1701,7 +1701,9 @@ export class PageExecutor implements EngineExecutor {
    * identity and sign-ins) opens its last address, and the hung page is closed. Owned browsers only.
    */
   async recover(page: EnginePageStamp): Promise<{ pageId: string; url?: string } | undefined> {
-    if (this.closed || !this.connection.ownsBrowser) return undefined;
+    if (this.closed) return undefined;
+    // A person's tab is not replaced: without the link its host goes back for the tab, whose page may answer again by then.
+    if (!this.connection.ownsBrowser) { this.connection.drop?.(); return undefined; }
     const url = this.directory.inventory().find(item => item.pageId === page.pageId)?.url;
     const created = await this.connection.wire.send("Target.createTarget", { url: "about:blank" });
     const pageId = string(created.targetId);

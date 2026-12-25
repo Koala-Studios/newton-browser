@@ -98,6 +98,7 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
       },
     },
     leaveShownTabs(){keepShown=true;},
+    drop(){client.close();},
     async close(){
       if(closed)return;closed=true;unsubscribe();listeners.clear();queued.length=0;
       try{

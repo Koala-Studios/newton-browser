@@ -19,6 +19,8 @@ export interface EngineConnection {
   readonly downloadDirectory?: string;
   /** Borrowed tab only: from now on, closing the connection leaves a tab open that a person has in front. */
   leaveShownTabs?(): void;
+  /** Borrowed tab only: ends the link to the tab and leaves the tab as it is, for a page that no longer answers. */
+  drop?(): void;
   readonly wire: EngineWire;
   readonly rootTargetId: string;
   readonly epoch: string;

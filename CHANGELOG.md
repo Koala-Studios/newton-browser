@@ -15,7 +15,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   rather than asked to finish its own start-up work first. What a page saves on leaving now arrives; it was lost before.
   Test: session-stop.
 - In the person's own browser, a click or a visit whose page needed more than 10 seconds to answer ended the whole session.
-  It now has as long as its command. Test: native-client-untrusted-replies.
+  It now has as long as its command, and a page that hangs longer than that no longer ends the session: the next call goes
+  back to its tab. Tests: native-client-untrusted-replies, session-comes-back.
 - A forgotten private session kept its browser open for good when its page asked a question, had frozen, or showed a site
   that was down. It is closed after its idle time like any other, and comes back signed in. Test: session-comes-back.
 - A sign-in copied or put back while its page is frozen is refused after a while instead of holding the call for good, and a
