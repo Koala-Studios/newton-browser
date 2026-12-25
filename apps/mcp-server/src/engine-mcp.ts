@@ -239,7 +239,7 @@ async function answerEngineMcp(host: EngineHost, message: ModernMcpRequest, cont
     const reopened = host.idleMs === undefined || name === "browser.session.stop" ? undefined : await host.ready(args.sessionId);
     // Input meant for the page as it was must not land on one loaded anew: look first. Going somewhere needs no look.
     if (reopened?.fresh && name === "browser.act" && !startsAnew(args.command)) throw new EngineError("page_reopened", undefined,
-      `${reopened.reason === "idle" ? "The page was closed after a long time without a call" : "The connection to the browser broke"} and was opened again at ${reopened.url?.slice(0, 256)}; what was typed there and earlier refs are gone. Nothing was pressed: observe, then act.`);
+      `${reopened.reason === "idle" ? "The page was closed after a long time without a call" : "The connection to the browser broke"} and was opened again ${reopened.url ? `at ${reopened.url.slice(0, 256)}` : "empty, as it had no web address: navigate"}; what was typed there and earlier refs are gone. Nothing was pressed: observe, then act.`);
     const session = host.session(args.sessionId);
     /** A read changes nothing, so one that lost its browser on the way is made again on the page as it came back. */
     const reading = async (read: (session: SessionEngine) => Promise<EngineObservation>): Promise<EngineObservation> => {

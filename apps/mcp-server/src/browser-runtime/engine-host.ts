@@ -213,16 +213,17 @@ export class EngineHost {
     if (this.closing) throw new EngineError("session_closed");
     const reason = opened.closed ? "idle" as const : "connection_lost" as const;
     const at = opened.closed ?? this.executors.get(sessionId)?.whereabouts();
-    if (!at?.url || !/^https?:/u.test(at.url)) throw new EngineError("connection_lost", undefined, "The browser went away and the page's address is not known; start a new session.");
+    const address = at?.url && /^https?:/u.test(at.url) ? at.url : undefined;
+    if (!address && !opened.closed) throw new EngineError("connection_lost", undefined, "The browser went away and the page's address is not known; start a new session.");
     const engine = this.sessions.get(sessionId)!;
     if (!opened.closed) await engine.stop("connection_lost").catch(() => undefined);
-    const tab = opened.mode === "existing" ? await this.existingTab(at, look) : undefined;
+    const tab = opened.mode === "existing" ? await this.existingTab(at!, look) : undefined;
     const connection = await (tab?.connect ?? opened.connect)().catch(launchFailure);
     const executor = new PageExecutor(connection);
     if (opened.account) executor.keepTo(opened.account);
     if (opened.onEvent) executor.subscribeEvents(opened.onEvent);
     try {
-      await executor.start(tab?.kept ? undefined : at.url, { timeoutMs: opened.timeoutMs, ...(opened.viewport ? { viewport: opened.viewport } : {}), ...(opened.timezone ? { timezone: opened.timezone } : {}) });
+      await executor.start(tab?.kept ? undefined : address, { timeoutMs: opened.timeoutMs, ...(opened.viewport ? { viewport: opened.viewport } : {}), ...(opened.timezone ? { timezone: opened.timezone } : {}) });
       if (opened.signIn) await executor.adoptSignIn(opened.signIn);
       if (this.closing || !this.sessions.has(sessionId)) throw new EngineError("session_closed");
     } catch (error) { await executor.close().catch(() => undefined); throw error; }
@@ -230,7 +231,7 @@ export class EngineHost {
     this.sessions.set(sessionId, new SessionEngine(sessionId, executor, { nextCommandId: engine.nextCommandId }));
     this.executors.set(sessionId, executor);
     opened.connection = connection; delete opened.closed; opened.usedAt = performance.now();
-    opened.reopened = { reason, url: at.url, fresh: tab?.kept !== true };
+    opened.reopened = { reason, ...(address ? { url: address } : {}), fresh: tab?.kept !== true };
     this.watchIdle(sessionId);
   }
   /** Where to go on in the operator's browser: the session's own tab while it is still open at the same address, else a
@@ -266,7 +267,7 @@ export class EngineHost {
     if (!opened || idleMs === undefined) return;
     this.watchLink(sessionId, opened);
     clearTimeout(opened.timer);
-    const again = (ms: number) => { opened.timer = setTimeout(() => { void check().catch(() => undefined); }, ms); opened.timer.unref(); };
+    const again = (ms: number) => { opened.timer = setTimeout(() => { void check().catch(() => { if (!opened.closed) again(idleMs); }); }, ms); opened.timer.unref(); };
     const check = async () => {
       const engine = this.sessions.get(sessionId), executor = this.executors.get(sessionId);
       if (!engine || !executor || this.closing || opened.closed) return;
@@ -276,10 +277,11 @@ export class EngineHost {
       // Something typed and not saved is kept much longer.
       if (unused < idleMs * 8 && await executor.unsaved().catch(() => false)) { again(idleMs); return; }
       if (performance.now() - opened.usedAt < unused || !engine.idle) { again(idleMs); return; }
-      const at = executor.whereabouts();
-      if (!at?.url || !/^https?:/u.test(at.url)) return;
-      // A private browser's sign-in goes with it; without it the page would come back signed out.
-      const signIn = opened.mode === "existing" ? undefined : await executor.signInState().catch(() => null);
+      // Without a web address (its site was down, say) there is only an empty page to come back to.
+      const at = executor.whereabouts() ?? { pageId: "" };
+      // A private browser's sign-in goes with it; without it the page would come back signed out. A page that is frozen or
+      // asks something gives up its cookies alone, rather than keep its browser for good.
+      const signIn = opened.mode === "existing" ? undefined : await executor.signInState().catch(() => executor.signInState(false)).catch(() => null);
       if (signIn === null || performance.now() - opened.usedAt < unused || !engine.idle) { again(idleMs); return; }
       if (signIn) opened.signIn = signIn;
       opened.closed = at;

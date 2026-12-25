@@ -161,6 +161,7 @@ async function cleanupProfile(plan: CleanupPlan | null): Promise<void> {
         || !movedLeaseStat.isFile() || movedLeaseStat.isSymbolicLink() || movedLeaseStat.nlink !== 1n
         || movedLeaseStat.dev.toString() !== plan.leaseDev || movedLeaseStat.ino.toString() !== plan.leaseIno
         || movedLease.nonce !== plan.leaseNonce || movedLease.pid !== plan.leasePid || movedLease.createdAt !== plan.leaseCreatedAt) return;
+      removeSocketFolder(quarantine);
       // Windows may release Chromium profile handles just after process-tree exit.
       // Node's bounded filesystem retry applies only to this already quarantined,
       // identity-verified directory and never broadens the deletion target.
@@ -174,6 +175,18 @@ async function cleanupProfile(plan: CleanupPlan | null): Promise<void> {
     // Refuse mutation on any identity/path mismatch. The next doctor can recover
     // the exact stale lease explicitly after proving the recorded owner PID absent.
   }
+}
+
+/** Chrome keeps its single-instance socket in a folder of its own among the temporary files and removes that only when it
+ * quits by itself. Only an otherwise empty folder with Chrome's name goes. */
+function removeSocketFolder(profile: string): void {
+  try {
+    const folder = path.dirname(fs.readlinkSync(path.join(profile, "SingletonSocket")));
+    if (!/^\.?(?:com|org)\.[A-Za-z.]{3,40}\.[A-Za-z0-9]{6}$/u.test(path.basename(folder)) || !fs.lstatSync(folder).isDirectory()) return;
+    if (fs.readdirSync(folder).some(name => name !== "SingletonSocket" && name !== "SingletonCookie")) return;
+    for (const name of ["SingletonSocket", "SingletonCookie"]) try { fs.unlinkSync(path.join(folder, name)); } catch { /* not there */ }
+    fs.rmdirSync(folder);
+  } catch { /* no socket, or already gone */ }
 }
 
 async function renameAfterBrowserExit(source: string, destination: string): Promise<void> {

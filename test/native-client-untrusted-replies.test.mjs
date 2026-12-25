@@ -1,3 +1,4 @@
+import { existingPageConnection } from "../apps/mcp-server/src/existing-page-family.ts";
 import assert from "node:assert/strict";
 import { nativeSocketEndpoint } from "../apps/mcp-server/src/native-endpoint.ts";
 import { randomUUID } from "node:crypto";
@@ -258,4 +259,30 @@ test('untyped messages cannot satisfy a pending request',async t=>{
   const peer=await createFakePeer(t,root,{onRequest:async(request,channel)=>channel.send({id:request.id,result:{accepted:true}})});
   const client=await connect(peer);
   try{await assert.rejects(client.call('claim',{}),/native_protocol_mismatch/);assert.equal(client.signal.aborted,true);}finally{client.close();}
+});
+
+test("a click or a visit in the person's browser waits for its page, not for the ten seconds the add-on has", async () => {
+  const asked = [];
+  const client = { hello: { epoch: "e", capabilities: [] }, signal: new AbortController().signal, onEvent: () => () => {}, close() {},
+    call: async (method, args, readOnly, signal, limitMs) => { asked.push([args.method, limitMs]); return {}; } };
+  const { wire } = existingPageConnection(client, { tabId: 7, epoch: "e", generation: 1 });
+  for (const method of ["Input.dispatchMouseEvent", "Page.navigate", "Page.reload", "Runtime.evaluate", "Emulation.setDeviceMetricsOverride"]) await wire.send(method, {}, "tab_7");
+  for (const [method, limitMs] of asked.slice(0, 3)) assert.ok(limitMs > 120_000, `${method} ${limitMs}`);
+  assert.deepEqual(asked.slice(3).map(([, limitMs]) => limitMs), [undefined, undefined]);
+});
+
+test("a call given longer than the add-on usually has is answered late, and the connection stays", async (t) => {
+  let answer;
+  const peer = await createFakePeer(t, await temporaryRoot(t, "slow-page"), { onRequest: async (raw, channel) => { answer = () => response(channel, raw, { done: true }); } });
+  const client = await connect(peer);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const pressed = client.call("command", {}, false, undefined, 125_000);
+    t.mock.timers.tick(60_000);
+    assert.equal(client.signal.aborted, false);
+    t.mock.timers.reset();
+    for (let tries = 0; !answer && tries < 200; tries++) await new Promise(resolve => setImmediate(resolve));
+    await answer();
+    assert.deepEqual(await pressed, { done: true });
+  } finally { t.mock.timers.reset(); client.close(); }
 });

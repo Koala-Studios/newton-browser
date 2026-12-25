@@ -1780,11 +1780,20 @@ export class PageExecutor implements EngineExecutor {
   /** Host-only, never model-facing: a person's sign-in in this owned browser, to carry into another session. Cookies; for
    * each origin its pages and frames hold, local storage and IndexedDB (schema and JSON-safe records, best effort); the
    * selected page's session storage. */
-  async signInState(): Promise<SignInState> {
+  /** The longest a sign-in is read for, outside any command: a page may never answer. */
+  static SIGN_IN_MS = 20_000;
+  /** Without `storage`, the cookies alone: they come from the browser, whatever its page is doing. */
+  async signInState(storage = true): Promise<SignInState> {
     if (this.closed) throw new EngineError("session_closed");
     if (!this.connection.ownsBrowser) throw new EngineError("unsupported_capability");
-    const cookies = array((await this.connection.wire.send("Storage.getCookies", {})).cookies);
+    const cookies = array((await within(this.connection.wire.send("Storage.getCookies", {}), PageExecutor.SIGN_IN_MS)).cookies);
     const selected = this.bindPage().pageId;
+    const origins = storage ? await within(this.signInOrigins(selected), PageExecutor.SIGN_IN_MS) : [];
+    const url = this.directory.inventory().find(item => item.pageId === selected)?.url;
+    return { cookies, origins, ...(url && /^https?:\/\//u.test(url) ? { url } : {}) };
+  }
+  /** What each origin of the pages keeps. A page that is frozen, or asks something, never answers this. */
+  private async signInOrigins(selected: string): Promise<SignInOrigin[]> {
     const origins: SignInOrigin[] = [];
     const seen = new Set<string>();
     for (const page of [selected, ...this.directory.inventory().map(item => item.pageId).filter(id => id !== selected)]) {
@@ -1797,8 +1806,7 @@ export class PageExecutor implements EngineExecutor {
         origins.push({ origin, local, session, indexedDb: object(indexedDb) });
       }
     }
-    const url = this.directory.inventory().find(item => item.pageId === selected)?.url;
-    return { cookies, origins, ...(url && /^https?:\/\//u.test(url) ? { url } : {}) };
+    return origins;
   }
   /** Host-only: forget one site's sign-in in this owned browser (see forgetSiteOnWire). */
   async forgetSite(site: unknown, origins?: unknown): Promise<{ cookies: number; origins: number }> {
@@ -1809,7 +1817,8 @@ export class PageExecutor implements EngineExecutor {
   /** Host-only: take a person's sign-in from another session into this one and reload the selected page with it. Storage
    * reaches only origins this session's selected page or its frames hold (the browser writes storage through a frame of
    * that origin); the counts say what was written. */
-  async adoptSignIn(state: SignInState): Promise<SignInAdoption> {
+  adoptSignIn(state: SignInState): Promise<SignInAdoption> { return within(this.writeSignIn(state), 3 * PageExecutor.SIGN_IN_MS); }
+  private async writeSignIn(state: SignInState): Promise<SignInAdoption> {
     if (this.closed) throw new EngineError("session_closed");
     if (!this.connection.ownsBrowser) throw new EngineError("unsupported_capability");
     const params = state.cookies.slice(0, 4096).map(cookie => ({
@@ -1896,7 +1905,13 @@ export class PageExecutor implements EngineExecutor {
     // Open where the person ended (an app's sign-in route shows its form even when signed in), else reload.
     // Waited for: a read sent meanwhile would land between the two documents and come back empty.
     if (state.url) await open(state.url);
-    else await this.connection.wire.send("Page.reload", {}, rootRoute());
+    else {
+      const context = new CommandContext(15_000), before = this.directory.stamp(page.pageId).documentGeneration;
+      try {
+        await this.connection.wire.send("Page.reload", {}, rootRoute());
+        await this.waitForGeneration(context, page.pageId, before).catch(() => undefined);
+      } finally { context.dispose(); }
+    }
     const indexedDb: SignInAdoption["indexedDb"] = unsupported === state.origins.length && state.origins.length > 0 ? "unsupported"
       : partial || unsupported || copied < databases ? "partial" : "copied";
     return { cookies: params.length, localStorageItems, sessionStorageItems, indexedDb, ...(state.url ? { opened: state.url } : {}), originsLeftOut };
@@ -2808,6 +2823,8 @@ export class PageExecutor implements EngineExecutor {
   /** Whether a field on the page holds something typed that closing it would lose. False when the page cannot say. */
   async unsaved(): Promise<boolean> {
     const page = this.bindPage();
+    // A page that asks something answers nothing else; what it asks may be about work of its own.
+    if (this.dialogOpen(page.pageId)) return true;
     const answers = await Promise.all(this.directory.frames(page.pageId).slice(0, 16).map(async frame => {
       const binding = this.directory.binding(frame, 1);
       const reply = await this.connection.wire.send("Runtime.evaluate", { contextId: await this.readonlyWorlds.context(binding), returnByValue: true, silent: true,
@@ -3695,6 +3712,12 @@ const ARRIVE_MS = 10_000, AWAITED_MS = 500, MOMENT_MS = 1_500;
 /** Steps that press and change nothing. */
 const LOOKS = new Set<EngineInputAction["kind"]>(["navigate", "back", "forward", "reload", "scroll", "hover", "move", "resize", "wait_for", "close_page"]);
 const WAIT_PROBE_MS = 2_000;
+/** `work`, or a refusal once `ms` passed. What it asked the browser for may still be answered; nobody waits for it. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new EngineError("timed_out")), ms); })]); }
+  finally { clearTimeout(timer); }
+}
 /** How long a page stands still, loaded and with nothing in progress, before a wait for something on it ends. */
 const STILL_MS = 5_000;
 /** How long a wheel that moved nothing is watched, and how long at most for a page that has yet to draw. */

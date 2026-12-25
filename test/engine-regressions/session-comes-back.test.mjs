@@ -6,6 +6,7 @@ import { discoverBrowserExecutable } from "../../apps/mcp-server/src/browser-run
 import { createNewtonIdentity, openProfileStore } from "../../apps/mcp-server/src/browser-runtime/profile-store.ts";
 import { EngineHost, ownedEngineConnection } from "../../apps/mcp-server/src/browser-runtime/engine-host.ts";
 import { handleEngineMcp } from "../../apps/mcp-server/src/engine-mcp.ts";
+import { PageExecutor } from "../../packages/driver/dist/page-executor.js"; // the copy the host runs
 
 // Dec 22: clients keep their server for days, so sessions nobody stopped kept a browser each; and a broken link ended a
 // session for good although its page was still there.
@@ -54,6 +55,45 @@ test("an unused session gives its browser back and returns signed in at its page
     assert.equal((await call("browser.session.stop", { sessionId })).state, "closed", "a session whose browser is closed can be stopped");
     assert.deepEqual([running, launched, host.list().length], [0, 3, 0]);
   } finally { await host.close(); server.closeAllConnections(); server.close(); temp.remove(); }
+});
+
+test("a forgotten session gives its browser back whatever its page is doing", { timeout: 60_000 }, async () => {
+  const temp = temporaryRoot("session-forgotten"), bound = PageExecutor.SIGN_IN_MS;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/in") res.setHeader("set-cookie", "who=me; Path=/; HttpOnly");
+    res.setHeader("content-type", "text/html");
+    res.end(`<!doctype html><title>${/who=me/.test(req.headers.cookie ?? "") ? "signed in" : "signed out"}</title><button onclick="setTimeout(()=>confirm('Sure?'),50)">Ask</button><button onclick="setTimeout(()=>{for(;;);},50)">Freeze</button>`);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://localhost:${server.address().port}`, store = openProfileStore(`${temp.root}/identities`);
+  const press = name => ({ kind: "click", target: { kind: "semantic", role: "button", name } });
+  PageExecutor.SIGN_IN_MS = 1_000;
+  try {
+    // A question nobody answered, a page that hangs, and a site that was down.
+    await Promise.all([press("Ask"), press("Freeze"), { kind: "navigate", url: "http://127.0.0.1:9/" }].map(async last => {
+      let running = 0;
+      const host = new EngineHost(async () => {
+        const connection = await ownedEngineConnection({ executablePath: discoverBrowserExecutable({ family: "chrome" }).path, browserFamily: "chrome", profileStore: store, identityId: createNewtonIdentity(store, { browserFamily: "chrome" }).id, ephemeralIdentity: true });
+        running++;
+        return { ...connection, async close() { await connection.close(); running--; } };
+      });
+      host.idleMs = 700;
+      const call = caller(host), what = JSON.stringify(last);
+      try {
+        const { sessionId } = await call("browser.session.start", { url: `${base}/in` });
+        await call("browser.act", { sessionId, command: { commandId: 1, action: { kind: "navigate", url: `${base}/home` } } });
+        await call("browser.act", { sessionId, command: { commandId: 2, action: last } });
+        assert.ok(await until(() => running === 0, 25_000), `${what}: the browser is closed`);
+        const seen = await call("browser.observe", { sessionId });
+        if (last.kind === "click") assert.equal(seen.observation?.title, "signed in", `${what} ${JSON.stringify(seen)}`);
+        else {
+          assert.equal(seen.observation?.state, "available", JSON.stringify(seen));
+          assert.equal((await call("browser.act", { sessionId, command: { commandId: 3, action: { kind: "navigate", url: `${base}/home` } } })).reason, "completed");
+          assert.equal((await call("browser.observe", { sessionId })).observation?.title, "signed in", "its sign-in came back with it");
+        }
+      } finally { await host.close(); }
+    }));
+  } finally { PageExecutor.SIGN_IN_MS = bound; server.closeAllConnections(); server.close(); temp.remove(); }
 });
 
 /** An operator's browser with one tab, whose link can break. */

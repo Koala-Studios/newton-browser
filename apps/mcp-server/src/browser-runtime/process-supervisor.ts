@@ -28,15 +28,20 @@ export type ProcessSupervisorOptions = Readonly<{
   child: SupervisedChild;
   platform?: NodeJS.Platform;
   gracefulClose?: () => Promise<void>;
+  /** For a browser nobody opens again: what to do first, for a second at most, before its processes are ended without waiting for them to finish. */
+  beforeKill?: () => Promise<void>;
   killTree?: (pid: number, platform: NodeJS.Platform) => Promise<void>;
   gracefulDeadlineMs?: number;
   killDeadlineMs?: number;
 }>;
 
+const BEFORE_KILL_MS = 1_000;
+
 export class ProcessSupervisor {
   private readonly child: SupervisedChild;
   private readonly platform: NodeJS.Platform;
   private readonly gracefulClose: (() => Promise<void>) | null;
+  private readonly beforeKill: (() => Promise<void>) | null;
   private readonly killTree: (pid: number, platform: NodeJS.Platform) => Promise<void>;
   private readonly gracefulDeadlineMs: number;
   private readonly killDeadlineMs: number;
@@ -47,6 +52,7 @@ export class ProcessSupervisor {
     this.child = options.child;
     this.platform = options.platform ?? process.platform;
     this.gracefulClose = options.gracefulClose ?? null;
+    this.beforeKill = options.beforeKill ?? null;
     this.killTree = options.killTree ?? defaultKillTree;
     this.gracefulDeadlineMs = boundedDeadline(options.gracefulDeadlineMs, 5_000);
     this.killDeadlineMs = boundedDeadline(options.killDeadlineMs, 5_000);
@@ -70,7 +76,8 @@ export class ProcessSupervisor {
       return;
     }
 
-    if (this.gracefulClose) {
+    if (this.beforeKill) await withinDeadline(this.beforeKill(), BEFORE_KILL_MS).catch(() => undefined);
+    else if (this.gracefulClose) {
       try {
         await withinDeadline(this.gracefulClose(), this.gracefulDeadlineMs);
         await waitForExitWithin(this.child, this.gracefulDeadlineMs);

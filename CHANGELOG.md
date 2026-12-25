@@ -7,6 +7,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-25
+
+### Fixed
+
+- Stopping a private session takes half a second instead of up to 5: its pages are closed, and then its browser is ended
+  rather than asked to finish its own start-up work first. What a page saves on leaving now arrives; it was lost before.
+  Test: session-stop.
+- In the person's own browser, a click or a visit whose page needed more than 10 seconds to answer ended the whole session.
+  It now has as long as its command. Test: native-client-untrusted-replies.
+- A forgotten private session kept its browser open for good when its page asked a question, had frozen, or showed a site
+  that was down. It is closed after its idle time like any other, and comes back signed in. Test: session-comes-back.
+- A sign-in copied or put back while its page is frozen is refused after a while instead of holding the call for good, and a
+  page put back without an address is waited for before it is read. Test: session-comes-back.
+- An ended browser leaves no socket folder among the temporary files. Test: session-stop.
+
 ## [0.9.2] - 2026-12-25
 
 ### Fixed

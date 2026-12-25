@@ -156,6 +156,9 @@ export async function launchChromium(options: ChromiumLaunchOptions): Promise<Ch
     child: supervisedChild,
     ...(options.platform === undefined ? {} : { platform: options.platform }),
     gracefulClose: () => transport.send("Browser.close").then(() => undefined),
+    // Chrome finishes its own start-up work before it quits, for seconds on a busy computer. A profile that is removed
+    // afterwards has nothing to wait for.
+    ...(options.guardianProfileCleanup?.removeIdentity ? { beforeKill: () => closePages(transport) } : {}),
     ...(options.killTree === undefined ? {} : { killTree: options.killTree }),
   });
   try {
@@ -169,6 +172,16 @@ export async function launchChromium(options: ChromiumLaunchOptions): Promise<Ch
   }
 
 }
+
+/** Closes every page, so that each still sends what it saves on leaving; quitting the browser skips that. */
+async function closePages(transport: PrivateCdpTransport): Promise<void> {
+  const pages = async () => ((await transport.send("Target.getTargets")).targetInfos as { type?: unknown; targetId?: unknown }[] ?? []).filter(target => target.type === "page");
+  await Promise.all((await pages()).map(({ targetId }) => transport.send("Target.closeTarget", { targetId })));
+  while ((await pages()).length) await new Promise(resolve => setTimeout(resolve, 10));
+  // What a page sends on leaving goes out after it is gone, and nothing tells when.
+  await new Promise(resolve => setTimeout(resolve, LEAVING_MS));
+}
+const LEAVING_MS = 150;
 
 function monitorProcessExit(child: ChildProcess): ProcessExitState {
   let resolveExit: () => void = () => {};

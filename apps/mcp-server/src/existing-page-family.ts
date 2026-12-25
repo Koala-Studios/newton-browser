@@ -10,6 +10,9 @@ function token(value:unknown,epoch:string):Token|undefined{
   const candidate=value as Token;
   if(candidate.epoch===epoch&&Number.isSafeInteger(candidate.tabId)&&candidate.tabId>0&&Number.isSafeInteger(candidate.generation)&&candidate.generation>0)return {tabId:candidate.tabId,epoch,generation:candidate.generation};
 }
+/** Chrome answers these once the page took them: a busy page or a slow site has as long as the command they belong to. */
+const PAGE_ANSWER_MS=125_000;
+const waitsForPage=(method:string)=>method.startsWith('Input.')||['Page.navigate','Page.reload','Page.navigateToHistoryEntry','DOM.focus','DOM.scrollIntoViewIfNeeded','DOM.setFileInputFiles'].includes(method);
 const frameLeft=()=>new EngineError('stale_target',undefined,'The frame left before it answered; look again before repeating an action.');
 /** One native owner, multiple explicitly owned debugger claims. Only the trusted
  * adapter's opener-attributed events can add a page; arbitrary target IDs cannot. */
@@ -86,7 +89,7 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
         if(end?.aborted)throw end.reason;
         const owned=resolve(sessionId),rootRoute=`tab_${owned.tabId}`;
         const readOnly=method.startsWith('Accessibility.')||method.startsWith('Runtime.')||method.startsWith('DOM.get')||method.startsWith('DOM.query')||['DOM.describeNode','DOM.resolveNode','DOM.pushNodesByBackendIdsToFrontend'].includes(method)||method.startsWith('Page.get')||method==='Page.captureScreenshot';
-        return client.call('command',{token:owned,method,params,...(sessionId&&sessionId!==rootRoute?{sessionId}:{})},readOnly,end);
+        return client.call('command',{token:owned,method,params,...(sessionId&&sessionId!==rootRoute?{sessionId}:{})},readOnly,end,waitsForPage(method)?PAGE_ANSWER_MS:undefined);
       },
       onEvent(listener){
         if(listeners.size>=16)throw new Error('native_listener_capacity');listeners.add(listener);
