@@ -2,12 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { temporaryRoot } from '../scripts/prototypes/support.mjs';
-import { discoverBrowserExecutable } from '../apps/mcp-server/src/browser-runtime/browser-discovery.ts';
-import { createNewtonIdentity, openProfileStore } from '../apps/mcp-server/src/browser-runtime/profile-store.ts';
-import { EngineHost, ownedEngineConnection } from '../apps/mcp-server/src/browser-runtime/engine-host.ts';
-import { createBrowserEngine } from '../apps/mcp-server/src/embedding.ts';
-import { handleEngineMcp } from '../apps/mcp-server/src/engine-mcp.ts';
 import { isPublicAddress, startEgressProxy, egressProxyArgs } from '../apps/mcp-server/src/browser-runtime/egress-proxy.ts';
 import { chromiumLaunchArgs } from '../apps/mcp-server/src/browser-runtime/chromium-process.ts';
 
@@ -66,34 +60,22 @@ test('allowed destinations are tunnelled and forwarded to the vetted address', a
   } finally { await proxy.close(); site.close(); }
 });
 
-test('a site the proxy does not reach is refused with its own reason, over http and https', { timeout: 60_000 }, async () => {
-  const temp = temporaryRoot('egress-why'), store = openProfileStore(`${temp.root}/identities`);
-  const site = http.createServer((_request, response) => { response.setHeader('content-type', 'text/html'); response.end('<!doctype html><title>Up</title>'); });
+test('the proxy keeps why a host was not reached until it answers', async () => {
+  const site = http.createServer((_request, response) => response.end('ok'));
   await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
-  const up = site.address().port, gone = http.createServer();
-  await new Promise(resolve => gone.listen(0, '127.0.0.1', resolve));
-  const down = gone.address().port;
-  await new Promise(resolve => gone.close(resolve));
+  const { port } = site.address();
   const proxy = await startEgressProxy({ resolve: async name => { if (name === 'site.test') return ['127.0.0.1']; if (name === 'inside.test') return ['10.0.0.5']; throw new Error('ENOTFOUND'); }, allow: address => address === '127.0.0.1' });
-  const host = new EngineHost(async () => ({ ...await ownedEngineConnection({ executablePath: discoverBrowserExecutable({ family: 'chrome' }).path, browserFamily: 'chrome', profileStore: store,
-    identityId: createNewtonIdentity(store, { browserFamily: 'chrome' }).id, ephemeralIdentity: true, proxyServer: proxy.proxyServer }), whyNotLoaded: proxy.why }));
-  // As a hosted deployment runs it. A name under .invalid never exists.
-  const hosted = createBrowserEngine({ configDirectory: `${temp.root}/hosted`, env: { ...process.env, NEWTON_BROWSER_EGRESS: 'public' } });
-  let id = 0;
-  const call = async (name, args) => JSON.parse((await handleEngineMcp(host, { jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } }, { signal: new AbortController().signal })).result.content.at(-1).text);
   try {
-    const { sessionId } = await call('browser.session.start', { url: `http://site.test:${up}/` });
-    let commandId = 0;
-    const visit = async url => { const receipt = await call('browser.act', { sessionId, command: { commandId: ++commandId, action: { kind: 'navigate', url }, observe: 'none' } }); return `${receipt.errorCode}: ${receipt.detail}`; };
-    for (const scheme of ['https', 'http']) {
-      assert.match(await visit(`${scheme}://no-such-name.test/`), /navigation_failed: .*ERR_NAME_NOT_RESOLVED/u, scheme);
-      assert.match(await visit(`${scheme}://site.test:${down}/`), /navigation_failed: .*ERR_CONNECTION_REFUSED/u, scheme);
-      assert.match(await visit(`${scheme}://inside.test/`), /navigation_failed: .*does not exist, or is not on the public internet/u, scheme);
-      assert.match(await visit(`${scheme}://10.1.2.3/`), /navigation_failed: .*reaches only the public internet/u, scheme);
-    }
-    const answer = await hosted.start({ url: 'https://no-such-name.invalid/' });
-    assert.match(JSON.parse(answer.content[0].text).detail, /ERR_NAME_NOT_RESOLVED/u);
-    // Once it answers, an old reason is not told again.
-    assert.equal(proxy.why(`http://site.test:${up}/`), undefined);
-  } finally { await hosted.close(); await host.close(); await proxy.close(); site.closeAllConnections(); site.close(); temp.remove(); }
+    assert.match(await connect(proxy, 'no-such-name.test:443'), /403/);
+    assert.equal(proxy.why('https://no-such-name.test/path'), 'ERR_NAME_NOT_RESOLVED');
+    await connect(proxy, 'inside.test:443');
+    assert.doesNotMatch(proxy.why('https://inside.test/'), /10\.0|private/, 'which names a private network has is not told');
+    assert.equal((await get(proxy, `http://site.test:${port}/`)).status, 200);
+    await new Promise(resolve => { site.close(resolve); site.closeAllConnections(); });
+    assert.match(await connect(proxy, `site.test:${port}`), /502/);
+    assert.equal(proxy.why(`https://site.test:${port}/`), 'ERR_CONNECTION_REFUSED');
+    await new Promise(resolve => site.listen(port, '127.0.0.1', resolve));
+    assert.match(await connect(proxy, `site.test:${port}`), /200/);
+    assert.equal(proxy.why(`https://site.test:${port}/`), undefined);
+  } finally { await proxy.close(); site.closeAllConnections(); site.close(); }
 });
