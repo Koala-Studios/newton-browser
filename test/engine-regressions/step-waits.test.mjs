@@ -33,6 +33,9 @@ PAGES["/sort"] = `<style>input{position:absolute;opacity:0;left:9px;top:9px;widt
 
 PAGES["/report"] = `<button onclick="fetch('/wait?1500').then(()=>document.body.append('Total 42'))">Show</button>`;
 PAGES["/stream"] = `<button onclick="fetch('/never')">Show</button><p>All here</p>`;
+// A shop that calls its own site over and over, and a page with a part marked busy for good.
+PAGES["/shop"] = `<h1>All here</h1><button>Show</button><script>let n=0;const more=()=>fetch('/wait?300&'+n++).then(more);more()</script><div style="height:3000px"></div>`;
+PAGES["/busy"] = `<h1>All here</h1><div aria-busy=true style="height:20px">Feed</div><button>Show</button><div style="height:3000px"></div>`;
 PAGES["/list"] = `<select aria-label="Shipping"><option>Standard</option><option>Heavy</option></select>`;
 
 /** Each case in a tab and session of its own, a few at a time in one browser. */
@@ -141,6 +144,14 @@ test("after a wait that was met the page is read at once, whatever else it loads
   const twice = await steps(click("Show"), click("Show"));
   completed(twice); assert.ok(twice.ms > 4_000 && twice.ms < 8_000, `${twice.ms} ms`);
 }));
+
+test("a look after opening, scrolling or hovering is not held up by a page that never rests", { timeout: 60_000 }, () => withPages(...["/shop", "/busy"].map(path => async ({ act, go, engine }) => {
+  for (const [step, most] of [[go(path), 2_600], [{ kind: "scroll", x: 0, y: 200 }, 2_600], [{ kind: "hover", target: { kind: "selector", selector: "button" } }, 2_600]]) {
+    completed(await act(step));
+    const from = performance.now(), read = await engine.observe({ maxBytes: 8192 }), ms = performance.now() - from;
+    assert.equal(read.state, "available", JSON.stringify(read)); assert.ok(ms < most, `${path} ${step.kind} ${ms} ms`);
+  }
+})));
 
 test("a click on a native list says its options show in no picture", { timeout: 60_000 }, () => withPages(async ({ act, go }) => {
   completed(await act(go("/list")));

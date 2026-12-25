@@ -401,6 +401,8 @@ export class PageExecutor implements EngineExecutor {
   private arrivedCommand: string | undefined;
   /** The last step waited for what its caller named, and that came. */
   private awaited = false;
+  /** The command pressed or filled something, whose work may take a while and show no sign of itself. */
+  private pressing = false;
   /** Since the last step its caller waited so, or was shown the page. */
   private seenSince = false;
   /** What the last step named, to know the same control named again. */
@@ -652,7 +654,8 @@ export class PageExecutor implements EngineExecutor {
   async act(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition> {
     if (host) this.personal = true;
     this.stepFacts = undefined; this.seenSince ||= this.awaited; this.awaited = false;
-    if(!this.actionPages.has(context)){this.commandFrom=performance.now();this.commandDocument=page;this.watchRequests(page.pageId);}
+    if(!this.actionPages.has(context)){this.pressing=false;this.commandFrom=performance.now();this.commandDocument=page;this.watchRequests(page.pageId);}
+    this.pressing ||= !LOOKS.has(action.kind);
     if(!this.actionPages.has(context))this.actionPages.set(context,new Set(this.directory.inventory().map(item=>item.pageId)));
     if (this.input) throw new EngineError("queue_full");
     this.localField = undefined;
@@ -2522,8 +2525,10 @@ export class PageExecutor implements EngineExecutor {
     const coming = this.arriving; this.arriving = false; this.seenSince = true;
     return { page, coming };
   }
-  /** Waits for what the command set off: its document, what that or the page then fetches from its own site, and work the
-   * page shows as going on. Frames, other companies' servers and moving pictures are given a moment, not the whole time. */
+  /** Waits for what the command set off: its document, what the page then fetches from its own site, and work the page
+   * shows as going on. Only what was pressed or filled is worth the whole time: shops never stop calling their own site
+   * after a load, and some pages are marked busy for good, so a new page or a scroll is given a moment, as are frames,
+   * other companies' servers and marks. */
   private async arrived(context: CommandContext, page: EnginePageStamp, capMs = ARRIVE_MS): Promise<void> {
     // Once for each command and document: a page that never ends its requests holds one answer up, not every one after it.
     const command = `${this.commandFrom} ${page.pageId} ${page.documentGeneration}`;
@@ -2532,31 +2537,36 @@ export class PageExecutor implements EngineExecutor {
     // What the caller waited for is there: a page that goes on loading other things holds the answer up no longer.
     const from = performance.now(), until = Math.min(from + (this.awaited ? AWAITED_MS : capMs), context.deadline - 2_000), since = this.commandFrom;
     const fresh = this.commandDocument?.pageId !== page.pageId || this.commandDocument.documentGeneration !== page.documentGeneration;
+    const loader = this.directory.loader(page);
+    let parsed: number | undefined;
     for (let calm = 0; performance.now() < until;) {
+      if (fresh && this.lifecycle.get(loader)?.has("DOMContentLoaded")) parsed ??= performance.now();
+      if (performance.now() - (fresh ? parsed ?? Infinity : this.pressing ? Infinity : from) >= MOMENT_MS) return;
       const waited = performance.now() - from, fetching = this.requests.openSince(page.pageId, since);
       let busy = fetching === "own" || fetching === "other" && waited < 1_000;
       if (!busy) busy = await this.pageLoading(context, page) && (waited < 2_000 || this.pendingNavigations.has(page.pageId) || await this.loadingDocument(context, page));
       if (!busy) {
         // One answer often sets off the next request, or is drawn a moment later.
         if (this.requests.begunSince(page.pageId, since) && ++calm < 3) { await this.waitForCondition(context, context.deadline, 40); continue; }
-        busy = await this.atWork(context, page, fresh ? undefined : performance.now() - since) && waited < (fresh ? 4_000 : ARRIVE_MS);
+        const work = await this.atWork(context, page, fresh ? undefined : performance.now() - since);
+        busy = work === "turning" || work === "marked" && waited < MOMENT_MS && (fresh || this.requests.begunSince(page.pageId, since));
         if (!busy) { this.arriving = false; return; }
       }
       calm = 0;
       await this.waitForCondition(context, context.deadline, 60);
     }
   }
-  /** Whether a frame in sight shows work going on: marked busy, or, on a page that was there before, something that began
-   * to turn within `turning` milliseconds. */
-  private async atWork(context: CommandContext, page: EnginePageStamp, turning: number | undefined): Promise<boolean> {
+  /** Whether a frame in sight shows work going on: something that began to turn within `turning` milliseconds, on a page
+   * that was there before, or a part marked busy. */
+  private async atWork(context: CommandContext, page: EnginePageStamp, turning: number | undefined): Promise<"turning" | "marked" | undefined> {
     const asked = this.directory.frames(page.pageId).slice(0, FRAMES_ASKED).map(async frame => {
       const binding = this.directory.binding(frame, 1), contextId = await this.readonlyWorlds.context(binding);
       const reply = await this.connection.wire.send("Runtime.evaluate", { expression: pulseExpression(-1, 0, turning), contextId, awaitPromise: true, returnByValue: true, silent: true }, this.directory.route(binding));
       const pulse = object(object(reply.result).value) as Partial<FramePulse>;
-      return pulse.small !== true && (pulse.working === true || turning !== undefined && pulse.running === true);
+      return pulse.small === true ? undefined : turning !== undefined && pulse.running === true ? "turning" : pulse.working === true ? "marked" : undefined;
     });
-    const found = asked.map(one => one.catch(() => false));
-    return context.read(() => Promise.race([Promise.all(found).then(all => all.includes(true)), new Promise<boolean>(resolve => { setTimeout(() => resolve(false), 500); })]));
+    const found = asked.map(one => one.catch(() => undefined));
+    return context.read(() => Promise.race([Promise.all(found).then(all => all.includes("turning") ? "turning" as const : all.find(Boolean)), new Promise<undefined>(resolve => { setTimeout(resolve, 500); })]));
   }
   async screenshot(context: CommandContext, page: EnginePageStamp, budgetValue: number | EngineObservationBudget, rawOptions: unknown): Promise<EngineObservation> {
     await this.front(page);
@@ -3680,7 +3690,9 @@ const TARGET_WAIT_MS = 15_000, TARGET_STILL_MS = 1_000;
 /** Whether what stopped a step before any input can pass by itself: the element is not there yet, or not usable yet. */
 const mayCome = (error: unknown): boolean => error instanceof EngineError && (["not_found", "search_incomplete", "target_covered"].includes(error.code) || error.phase === NOT_YET);
 /** The longest an action's answer waits for the page it led to. */
-const ARRIVE_MS = 10_000, AWAITED_MS = 500;
+const ARRIVE_MS = 10_000, AWAITED_MS = 500, MOMENT_MS = 1_500;
+/** Steps that press and change nothing. */
+const LOOKS = new Set<EngineInputAction["kind"]>(["navigate", "back", "forward", "reload", "scroll", "hover", "move", "resize", "wait_for", "close_page"]);
 const WAIT_PROBE_MS = 2_000;
 /** How long a page stands still, loaded and with nothing in progress, before a wait for something on it ends. */
 const STILL_MS = 5_000;
