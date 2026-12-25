@@ -83,6 +83,8 @@ export class PageDirectory {
     }
     this.pruneRefs();
   }
+  /** Whether a frame is the page's own and not one inside it. In a person's Chrome a page goes by its tab (`tab_12`), not by its frame. */
+  isMain(pageId: string, frameId: unknown): boolean { return frameId === pageId || typeof frameId === "string" && this.pages.get(pageId)?.root === frameId; }
   select(pageId: string): EnginePageStamp { const stamp = this.stamp(pageId); this.selected = pageId; return stamp; }
   stamp(pageId = this.selected): EnginePageStamp {
     if (!pageId) throw this.selectedEnded ? new EngineError("connection_lost", undefined, this.selectedEnded) : new EngineError("unknown_page");

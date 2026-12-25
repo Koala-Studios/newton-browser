@@ -537,12 +537,12 @@ export class PageExecutor implements EngineExecutor {
         } else if (event.method === "Page.frameRequestedNavigation" || event.method === "Page.frameStartedNavigating") {
           const pageId = this.routes.get(event.sessionId ?? "");
           const sameDocument = event.method === "Page.frameStartedNavigating" && /^(sameDocument|historySameDocument)$/u.test(string(event.params.navigationType));
-          if (pageId && event.params.frameId === pageId && !sameDocument && (event.params.disposition === undefined || event.params.disposition === "currentTab")) {
+          if (pageId && this.directory.isMain(pageId, event.params.frameId) && !sameDocument && (event.params.disposition === undefined || event.params.disposition === "currentTab")) {
             this.pendingNavigations.set(pageId, string(event.params.url).slice(0, 2048));
           }
           if (pageId && !sameDocument && (event.params.disposition === undefined || event.params.disposition === "currentTab")) {
             this.navigationStarts++; this.wakeConditions();
-            this.lastNavigation = { pageId, frameId: string(event.params.frameId), top: event.params.frameId === pageId, ...(string(event.params.url) ? { url: string(event.params.url).slice(0, 256) } : {}) };
+            this.lastNavigation = { pageId, frameId: string(event.params.frameId), top: this.directory.isMain(pageId, event.params.frameId), ...(string(event.params.url) ? { url: string(event.params.url).slice(0, 256) } : {}) };
           }
         } else if (event.method === "Page.frameStartedLoading") {
           const pageId = this.routes.get(event.sessionId ?? "");
@@ -550,20 +550,20 @@ export class PageExecutor implements EngineExecutor {
           if (pageId) {
             // This event has no address; the request just before it, of the same frame, had.
             const frameId = string(event.params.frameId), before = this.lastNavigation;
-            this.navigationStarts++; this.lastNavigation = before?.pageId === pageId && before.frameId === frameId ? before : { pageId, frameId, top: frameId === pageId };
+            this.navigationStarts++; this.lastNavigation = before?.pageId === pageId && before.frameId === frameId ? before : { pageId, frameId, top: this.directory.isMain(pageId, frameId) };
             this.wakeConditions();
           }
         } else if (event.method === "Page.frameStoppedLoading") {
           const pageId = this.routes.get(event.sessionId ?? ""), frameId = string(event.params.frameId);
           // Stopped without a document (a download, an empty answer): nothing more is coming.
           if (this.loadingFrames.delete(frameId) && this.pendingFrames.has(frameId)) this.pendingFrames.set(frameId, performance.now());
-          if (pageId && event.params.frameId === pageId && this.pendingNavigations.delete(pageId)) this.wakeConditions();
+          if (pageId && this.directory.isMain(pageId, event.params.frameId) && this.pendingNavigations.delete(pageId)) this.wakeConditions();
         } else if (event.method === "Page.frameNavigated") {
           this.lastFrameChange = performance.now();
           const pageId = this.routes.get(event.sessionId ?? "");
-          if (pageId && object(event.params.frame).id === pageId) { this.pendingNavigations.delete(pageId); if (pageId === this.connection.rootTargetId) this.degraded = false; }
           if (pageId && !object(event.params.frame).parentId) this.requests.left(pageId);
           if (pageId) this.frame(pageId, object(event.params.frame), event.sessionId!);
+          if (pageId && this.directory.isMain(pageId, object(event.params.frame).id)) { this.pendingNavigations.delete(pageId); if (pageId === this.connection.rootTargetId) this.degraded = false; }
           this.wakeConditions();
         } else if (event.method === "Page.frameDetached") {
           this.lastFrameChange = performance.now();
@@ -2938,7 +2938,7 @@ export class PageExecutor implements EngineExecutor {
   }
   /** Chrome loads a document into a frame that has none yet: just attached, or out of view until now. */
   private frameLoads(pageId: string | undefined, frameId: string): void {
-    if (!pageId || !frameId || frameId === pageId || !this.pendingFrames.has(frameId) && this.directory.frames(pageId).some(frame => frame.frameId === frameId)) return;
+    if (!pageId || !frameId || this.directory.isMain(pageId, frameId) || !this.pendingFrames.has(frameId) && this.directory.frames(pageId).some(frame => frame.frameId === frameId)) return;
     if (!this.pendingFrames.has(frameId)) this.pendingFrames.set(frameId, performance.now());
     this.loadingFrames.add(frameId);
   }
