@@ -14,7 +14,7 @@ const requiredFiles = [
   "apps/mcp-server/src/browser-runtime/owned-browser-runtime.ts",
   "apps/mcp-server/src/engine-mcp.ts",
   "skills/newton-browser/SKILL.md",
-  "docs/DECISIONS.md",
+  "docs/ARCHITECTURE.md",
   "scripts/release-three-pass.mjs",
 ];
 
@@ -82,9 +82,6 @@ const identitySpecificTerms = [
   ["ads ", "manager"],
   ["meta ", "ads"],
 ].map((parts) => parts.join(""));
-const identitySpecificQaFiles = new Set([
-  "test/evidence/bugs.md",
-]);
 const blockedExact = ["shared" + ".mjs", "newton_browser_host_" + "policies", "browser_" + "bridge_host_policies"];
 const retiredTransport = ["re", "mote"].join("");
 const oldPathFragments = [
@@ -207,9 +204,7 @@ for (const file of inventory.files) {
   if (!isTextFile(file)) continue;
   const text = fs.readFileSync(file, "utf8");
   const lower = text.toLowerCase();
-  const forbiddenTerms = identitySpecificQaFiles.has(relative)
-    ? [...blockedTerms, ...blockedExact]
-    : [...blockedTerms, ...identitySpecificTerms, ...blockedExact];
+  const forbiddenTerms = [...blockedTerms, ...identitySpecificTerms, ...blockedExact];
   for (const term of forbiddenTerms) {
     if (lower.includes(term)) failures.push(`${relative}: forbidden standalone-boundary term`);
   }

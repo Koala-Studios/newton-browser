@@ -58,5 +58,5 @@ try{
   assert.ok(await source.collectRetired());
   evidence.checks.push('actual publisher-process exit at all four boundaries / dead publisher lock recovery / retired generation collection');
   evidence.pass=true;
-}finally{await Promise.all(runtimes.map(runtime=>runtime.close()));await new Promise(resolve=>server.close(resolve));temp.remove();await fs.writeFile(new URL(`../test/evidence/foundation-source-${family}.json`,import.meta.url),JSON.stringify(evidence,null,2)+'\n');}
+}finally{await Promise.all(runtimes.map(runtime=>runtime.close()));await new Promise(resolve=>server.close(resolve));temp.remove();await fs.mkdir(new URL('../test/evidence/runs/',import.meta.url),{recursive:true});await fs.writeFile(new URL(`../test/evidence/runs/foundation-source-${family}.json`,import.meta.url),JSON.stringify(evidence,null,2)+'\n');}
 console.log(JSON.stringify(evidence));

@@ -1,4 +1,4 @@
 interface:
   display_name: "Newton Browser"
-  short_description: "Control a real browser safely through MCP"
-  default_prompt: "Use $newton-browser cautiously to inspect this site in an isolated owned-browser session; verify consequential workflows in the current session, and choose an ephemeral identity when authentication is unnecessary."
+  short_description: "Open, read and work on websites in a real browser"
+  default_prompt: "Use $newton-browser to open this site, do what I ask, and check the result on the page before you say it is done."

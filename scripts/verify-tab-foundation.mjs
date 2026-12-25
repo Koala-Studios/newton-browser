@@ -337,6 +337,7 @@ finally {
   await new Promise(resolve=>server.close(resolve));
   // Browser shutdown closes Native Messaging and the launcher. Cleanup checks ownership before deletion.
   if(!cleanupError)temp.remove();
-  await fs.writeFile(new URL(`../test/evidence/foundation-tab-connection${evidence.headless?'':'-headed'}.json`,import.meta.url),JSON.stringify(evidence,null,2)+'\n');
+  await fs.mkdir(new URL('../test/evidence/runs/',import.meta.url),{recursive:true});
+  await fs.writeFile(new URL(`../test/evidence/runs/foundation-tab-connection${evidence.headless?'':'-headed'}.json`,import.meta.url),JSON.stringify(evidence,null,2)+'\n');
 }
 console.log(JSON.stringify(evidence));
