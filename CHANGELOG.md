@@ -9,6 +9,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- A step waits until its target is there and usable, so no pauses belong between steps: it gives up once the page stands
+  still and loads nothing, after 15 seconds at the most. What is read after a step waits for what the step set off,
+  embedded apps included. `ms` beside a condition is how long to wait for it. Test: step-waits.
+- The browser from a shell in short commands: `newton-browser open`, `click "Save"`, `fill Email a@example.com`,
+  `find "/price/i"`, `snapshot`, `screenshot`, `close`, with other tools' names for them. The first `open` starts what it
+  needs, which ends by itself. `-s NAME` keeps workers apart. Test: short-commands.
+- A checkbox or radio hidden under the label drawn for it, as in shops' filters, is listed with its state, found by the
+  words on it, clicked and checked; so is what only a script makes a button, by name, also in embedded apps. Test:
+  unlisted-controls.
+- A target written as a Playwright locator works: `getByRole('button', { name: 'Save' })`, `getByText`, `locator`.
+- The call log says how long steps waited and how many fixed pauses a worker added (`waitedMs`, `pauses`, `pauseMs`).
 - A click made from a picture can say beforehand what it will press: `browser.observe` with `point` names the control
   under a screenshot pixel, as the click would find it, also after the page moved or scrolled, and sends nothing.
   `click_at` with that ref as `expectedRef` presses that control or nothing, also when another comes up under the
