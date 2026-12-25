@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { temporaryRoot } from "../scripts/prototypes/support.mjs";
-import { callLogDirectory, openCallLog } from "../apps/mcp-server/src/call-log.ts";
+import { callRecord, callLogDirectory, openCallLog } from "../apps/mcp-server/src/call-log.ts";
 import { createMcpConnectionHandler } from "../apps/mcp-server/src/mcp-server.ts";
 import { createDefaultEngineHost } from "../apps/mcp-server/src/browser-runtime/default-engine-host.ts";
 import { EngineHost } from "../apps/mcp-server/src/browser-runtime/engine-host.ts";
@@ -61,4 +61,11 @@ test("lines go to the day's file, readable by the owner only, and old days are d
   if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(fs.readdirSync(temp.root).filter(name => !name.startsWith(".")).sort(), [path.basename(file), "notes.txt"]);
   openCallLog(path.join(temp.root, "missing"))({ at, version: "1", tool: "c", ms: 1, outcome: "ok", bytes: 0 });
+});
+
+test("a line tells pauses asked for apart from time really waited", () => {
+  const steps = [{ kind: "click", target: { kind: "ref", ref: "e1" }, waitFor: { text: "Saved", timeoutMs: 4_000 } }, { kind: "wait_for", ms: 3_000 }, { kind: "wait_for", state: "settled", timeoutMs: 500 }, { kind: "wait_for", ms: 2_000 }];
+  const told = { reason: "completed", steps: [{ index: 0, waitedMs: 1_200 }, { index: 1, endedEarly: "Waited 2 of 3 s" }, { index: 3, waitedMs: 1_100 }] };
+  const record = callRecord({ tool: "browser.act", args: { sessionId: "s1", command: { commandId: 1, action: { kind: "sequence", steps } } }, response: { result: { content: [{ type: "text", text: JSON.stringify(told) }] } }, ms: 9 });
+  assert.deepEqual([record.pauses, record.pauseMs, record.waitedMs, record.endedEarly], [2, 5_000, 2_300, 1]);
 });
