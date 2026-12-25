@@ -59,7 +59,7 @@ test('a site the proxy does not reach is refused with its own reason, over http 
       assert.match(await visit(`${scheme}://no-such-name.test/`), /navigation_failed: .*ERR_NAME_NOT_RESOLVED/u, scheme);
       assert.match(await visit(`${scheme}://site.test:${down}/`), /navigation_failed: .*ERR_CONNECTION_REFUSED/u, scheme);
       assert.match(await visit(`${scheme}://inside.test/`), /navigation_failed: .*does not exist, or is not on the public internet/u, scheme);
-      assert.match(await visit(`${scheme}://10.1.2.3/`), /navigation_failed: .*reaches only the public internet/u, scheme);
+      assert.match(await visit(`${scheme}://10.1.2.3/`), /navigation_failed: Not opened: this browser reaches only the public internet\./u, scheme);
     }
     const answer = await hosted.start({ url: 'https://no-such-name.invalid/' });
     assert.match(JSON.parse(answer.content[0].text).detail, /ERR_NAME_NOT_RESOLVED/u);

@@ -32,6 +32,9 @@ PAGES["/publish"] = `<button onclick="fetch('/wait?900').then(()=>{const b=docum
 PAGES["/sort"] = `<style>input{position:absolute;opacity:0;left:9px;top:9px;width:300px;height:90px}label{display:block;margin:12px}</style><form>${["Newest", "Price low", "Price high"].map(name => `<input type=radio name=s id="${name}"><label for="${name}">${name}</label>`).join("")}</form>`;
 
 PAGES["/report"] = `<button onclick="fetch('/wait?1500').then(()=>document.body.append('Total 42'))">Show</button>`;
+// A click whose page is left while its answer is awaited, for one where a dot pulses for good (Wikipedia's menu).
+PAGES["/opens"] = `<button onclick="fetch('/wait?600').then(()=>location.href='/dot')">Read</button>`;
+PAGES["/dot"] = `<title>Dot</title><style>@keyframes p{to{opacity:.2}}i{display:block;width:12px;height:12px;background:#36c;animation:p 1s infinite}</style><i></i><h1>Article</h1>`;
 PAGES["/stream"] = `<button onclick="fetch('/never')">Show</button><p>All here</p>`;
 // A shop that calls its own site over and over, and a page with a part marked busy for good.
 PAGES["/shop"] = `<h1>All here</h1><button>Show</button><script>let n=0;const more=()=>fetch('/wait?300&'+n++).then(more);more()</script><div style="height:3000px"></div>`;
@@ -104,6 +107,15 @@ test("the picture after a step shows what the step set off, and is not held up b
   completed(await act(go("/analytics")));
   const free = await act(click("Show"), "screenshot");
   completed(free); assert.ok(free.ms < 3_000, `${free.ms} ms`);
+}));
+
+test("a page that comes while the one before it is waited for is waited for as a new one", { timeout: 60_000 }, () => withPages(async ({ act, go, click, value }) => {
+  for (const seen of ["screenshot", "document"]) {
+    completed(await act(go("/opens")));
+    const read = await act(click("Read"), seen);
+    completed(read); assert.equal(await value("document.title"), "Dot", seen);
+    assert.ok(read.ms < 5_000, `${seen}: ${read.ms} ms`);
+  }
 }));
 
 test("a wait for something to go does not pass before it came", { timeout: 60_000 }, () => withPages(async ({ steps, go, click, value }) => {

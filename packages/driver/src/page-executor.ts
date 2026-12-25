@@ -1259,7 +1259,7 @@ export class PageExecutor implements EngineExecutor {
    * that is down. Behind a proxy, only the proxy knows it. */
   private notLoaded(reason: unknown, url?: string): EngineError {
     const code = (url && this.connection.whyNotLoaded?.(url)) || /^net::(ERR_[A-Z0-9_]{1,60})$/u.exec(string(reason))?.[1];
-    return new EngineError("navigation_failed", undefined, code ? `The browser could not load the address: ${code}.` : undefined);
+    return new EngineError("navigation_failed", undefined, !code ? undefined : code.startsWith("ERR_") ? `The browser could not load the address: ${code}.` : `Not opened: ${code}.`);
   }
   private async history(context: CommandContext, page: EnginePageStamp, kind: "back" | "forward" | "reload"): Promise<EnginePostcondition> {
     const root = this.directory.binding(page, 1);
@@ -2566,6 +2566,9 @@ export class PageExecutor implements EngineExecutor {
     const loader = this.directory.loader(page);
     let parsed: number | undefined;
     for (let calm = 0; performance.now() < until;) {
+      // The page took another document meanwhile: whoever waits goes on with that one, as a new page. Measured as the old one, a
+      // dot that pulses on it for good held the answer up for all of ARRIVE_MS.
+      if (this.directory.stamp(page.pageId).documentGeneration !== page.documentGeneration) return;
       if (fresh && this.lifecycle.get(loader)?.has("DOMContentLoaded")) parsed ??= performance.now();
       if (performance.now() - (fresh ? parsed ?? Infinity : this.pressing ? Infinity : from) >= MOMENT_MS) return;
       const waited = performance.now() - from, fetching = this.requests.openSince(page.pageId, since);

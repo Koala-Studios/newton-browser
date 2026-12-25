@@ -7,6 +7,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-25
+
+### Fixed
+
+- A click that opened a page now and then took 10 seconds instead of one: the page came while the one before it was still
+  waited for, and something that moves on it for good (a pulsing dot on Wikipedia) was taken for work going on. Test: step-waits.
+- An address the browser may not reach is refused in clearer words. Test: address-not-loaded.
+
 ## [0.9.4] - 2026-12-25
 
 ### Fixed
