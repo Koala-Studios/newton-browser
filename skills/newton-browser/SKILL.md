@@ -29,18 +29,20 @@ Each session is a browser of its own that nobody sees, or a tab in the user's ow
    - **Several calls in one turn:** number them in order and set `afterPrevious: true` on each; a failure stops the rest.
    - Stop and look before a step that depends on what the page shows, or that sends, publishes, pays or deletes.
 4. **Read the receipt.** `reason`; `dispatch`, whether input reached the page; `postcondition`, whether the expected result was seen; `observation`, the page now. `navigation.state` `started` or `pending`: the page is still loading; the next step waits for it, a read does not. A rejected or failed step says why and what to do in `detail`. `browser.command` gets or cancels a running command.
-5. **Look.** `browser.screenshot`, or `observe` on the action. Points for `click_at`, `move` and `drag` are pixels of that picture, with its `captureId`. If the page moved since, the click follows the control (`followed`) or is refused with a new picture. `hit` names what was clicked: check it. `loading: true`: take another before judging what is missing.
+5. **Look.** `browser.screenshot`, or `observe` on the action. Points for `click_at`, `move` and `drag` are pixels of that picture, with its `captureId`. If the page moved since, the click follows the control (`followed`) or is refused with a new picture. `hit` names what was clicked: check it. Before a click from a picture that sends, pays or deletes, `browser.observe` with `mode: "geometry"` and `point: { captureId, x, y }` names the control there; `expectedRef` on the click then presses that one or nothing. `loading: true`: take another before judging what is missing.
 6. **Popups.** `newPages` in a receipt names them; the selected page stays. Act there with the command's `pageId`, or use `browser.page.select`. `close_page` closes the page in view, except the session's first.
 7. **Download.** Click the link, then `browser.downloads` until it is `completed`. The file belongs to the session and goes with it. In the user's own Chrome it goes to their downloads folder and this tool is not available.
 8. **Site checks.** `browser.console` (`level: "error"`) and `browser.network` (`failedOnly: true`; `requestId` reads one same-site text body) record from their first call.
 9. **Wait for a change.** Never sleep and read again (a chat reply, a job). `browser.watch` `action: "start"` with a `scope`, before the action that causes the change; then `action: "wait"` returns the `added` and `removed` lines, and after `unchanged` call it again: nothing is missed. `until`: `{ text }`, `{ gone }` or `{ added: true }`. To work or end your turn meanwhile, start it with `notify: "file"` and follow `notifyFile`, one JSON line per change: in Claude Code with the Monitor tool on `tail -n +1 -F "<notifyFile>"`, elsewhere `tail -n +1 -F "<notifyFile>" | head -n 1` in the background.
 10. **Stop.** `browser.session.stop`, also after a failure. `browser.sessions.list` shows what runs.
 
-A result may carry `siteNote`, the user's notes about the site you landed on: use them before exploring. When one is wrong or misses something that cost you time, tell the user; the files are `sites/HOST.md` in Newton Browser's folder.
+A result may carry `siteNote`, or `appNote` for an app shown inside it, the user's notes about the site you landed on: use them before exploring. When one is wrong or misses something that cost you time, tell the user; the files are `sites/HOST.md` in Newton Browser's folder.
 
 ## Sign-in
 
 `browser.session.start` lists `loginSites`: sites the saved sign-in has cookies for, signed in or not. Never type passwords, one-time codes, card numbers or other secrets, and never read cookies, storage or profile files. When a site needs a sign-in, ask the user to run `newton-browser source login --id default --browser chrome`, sign in in the window and press Enter in the terminal; then stop your session and start a new one.
+
+**One sign-in, several stores or accounts:** start with `account`, and a change on a page of another is refused before it reaches the page (`other_account`). `{ url: "https://admin.example.com/store/acme" }` when the address says which; `{ url, name, target }` when only a control on the page shows the name.
 
 ## The user's own Chrome
 
