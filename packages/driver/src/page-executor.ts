@@ -1988,6 +1988,7 @@ export class PageExecutor implements EngineExecutor {
   private dialogOpen(pageId: string): boolean { return [...this.dialogs.values()].some(dialog => dialog.pageId === pageId); }
   /** The page is on its way to another document, and not held by a dialog that asks whether to leave: only an answer ends that. */
   private leaving(pageId: string): boolean { return this.pendingNavigations.has(pageId) && !this.dialogOpen(pageId); }
+  leavingView(page: EnginePageStamp): EngineObservation | undefined { return this.leaving(page.pageId) ? this.pendingNavigationView(page) : undefined; }
   // Chromium stalls accessibility reads of a document whose replacement is
   // still loading. Report the pending navigation; the next read gets the new page.
   private pendingNavigationView(page: EnginePageStamp): EngineObservation {

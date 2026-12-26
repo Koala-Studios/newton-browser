@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {EngineError} from '@newton-browser/core';
 import {PageExecutor} from '../src/page-executor.ts';
 import {CommandContext} from '../src/command-context.ts';
+import {SessionEngine} from '../src/session-engine.ts';
 
 function fixture(){
   const executor=new PageExecutor({epoch:'epoch',claimGeneration:1,rootTargetId:'page',signal:new AbortController().signal,wire:{send:async()=>({}),onEvent:()=>()=>{}}});
@@ -43,5 +44,23 @@ test('feedback never retries unchanged documents, unrelated errors or repeated n
       await assert.rejects(executor.observeAfterAction(context,page,8192),{code:scenario==='unrelated'?'evidence_unavailable':'stale_target'});
       assert.equal(reads,scenario==='repeated'||scenario==='replaced field'?2:1);
     }finally{context.dispose();}
+  }
+});
+
+test('a read the page did not answer because it began to leave says which document is coming, after an action too',async()=>{
+  for(const leaves of [true,false]){
+    const {executor,page,context}=fixture();context.dispose();
+    const stalls=context=>{if(leaves)executor.pendingNavigations.set(page.pageId,'https://shop.example/results');return context.read(()=>new Promise(()=>{}));};
+    executor.act=async()=>({state:'not_requested'});executor.arrive=async(_context,current)=>({page:current,coming:false});executor.front=async()=>undefined;
+    executor.observeLocalFeedback=stalls;executor.observe=stalls;
+    const engine=new SessionEngine('leaves',executor);
+    const acted=await engine.submit({commandId:1,action:{kind:'press',keys:['Enter']},timeoutMs:300,maxBytes:8192,observe:'local'});
+    executor.pendingNavigations.clear();
+    const read=await engine.observe({timeoutMs:300});
+    for(const seen of [acted.observation,read]){
+      if(leaves)assert.deepEqual([seen.state,seen.navigation],['incomplete',{state:'pending',url:'https://shop.example/results'}],JSON.stringify(seen));
+      else assert.deepEqual([seen.state,seen.errorCode],['unavailable','timed_out'],JSON.stringify(seen));
+    }
+    assert.equal(acted.reason,'completed',JSON.stringify(acted));
   }
 });

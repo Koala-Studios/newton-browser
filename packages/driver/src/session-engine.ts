@@ -29,6 +29,8 @@ export interface EngineExecutor {
   act(context: CommandContext, page: EnginePageStamp, action: EngineInputAction, host?: EngineHostFill): Promise<EnginePostcondition>;
   /** What the last act met (the element a click_at hit, a navigation it started), once; undefined when nothing. */
   takeStepFacts?(): EngineStepFacts | undefined;
+  /** The page is on its way to another document: what to say of a read it did not answer. */
+  leavingView?(page: EnginePageStamp): EngineObservation | undefined;
   observe(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, recordMode?: boolean, scope?: EngineTarget, query?: EngineControlQuery): Promise<EngineObservation>;
   observeAfterAction?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<EngineObservation>;
   readyPage?(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget): Promise<{ page: EnginePageStamp } | { observation: EngineObservation }>;
@@ -300,7 +302,7 @@ export class SessionEngine {
         try {
           if (!this.executor.screenshotAfterAction) throw new EngineError("unsupported_capability");
           observation = await this.executor.screenshotAfterAction(context, this.executor.bindPage(here), item.command.view);
-        } catch (error) { observation = unread(error); }
+        } catch (error) { observation = this.unanswered(error, item.page); }
       }
       else if (!context.cancellation && (item.command.observe === "local" || item.command.observe === "document") && failure !== "previous_failed") {
         try {
@@ -310,7 +312,7 @@ export class SessionEngine {
           const budget = receiptObservationBudget(item.command.maxBytes,{sessionId:this.sessionId,commandId:item.command.commandId,state:"finished",reason:"timed_out",dispatch:"acknowledged",postcondition:{state:"unknown",kind:"navigation"},nextCommandId:Number.MAX_SAFE_INTEGER,page:item.page,steps,errorCode:"unsupported_capability",detail:failureDetail??LONGEST_LATE_DETAIL,stoppedAt:steps.length});
           observation = item.command.observe === "document" ? await this.documentAfterAction(context, page, budget, item.command.view?.scope) : this.executor.observeAfterAction ? await this.executor.observeAfterAction(context, page, budget) : await this.executor.observe(context, page, budget);
         }
-        catch (error) { observation = unread(error); }
+        catch (error) { observation = this.unanswered(error, item.page); }
       }
     })().catch(error => { failure = engineErrorCode(error); });
     const restarted = await this.reconcile(execution, context, () => { item.record.state = { commandId: item.record.id, state: "reconciling", dispatch: context.dispatch }; }, item.page);
@@ -331,6 +333,10 @@ export class SessionEngine {
     this.bytes -= item.bytes;
     this.active = undefined;
     this.pump();
+  }
+  /** A page that began to leave while it was read answers nothing more: its next document is what to wait for, not this read. */
+  private unanswered(error: unknown, page: EnginePageStamp): EngineObservation {
+    return engineErrorCode(error) === "timed_out" && this.executor.leavingView?.(page) || unread(error);
   }
   /** The text an action asked for, of the page it led to, as browser.document.read gives it. */
   private async documentAfterAction(context: CommandContext, page: EnginePageStamp, budget: EngineObservationBudget, scope?: EngineTarget): Promise<EngineObservation> {
@@ -369,10 +375,10 @@ export class SessionEngine {
       : item.mode === 'records' && this.executor.readRecords ? this.executor.readRecords(item.context,page,budget,item.recordShape??'controls',item.scope,item.query)
       : this.executor.observe(item.context, page, budget, item.mode === "records", item.scope, item.query)), arrived?.coming);
     }).then(value => { observation = item.mode === "records" ? this.records(value, item.page, item.maxBytes, item.previousSnapshotId, item.scope,item.recordShape) : value; }).catch(error => {
-      observation = unread(error);
+      observation = this.unanswered(error, item.page);
     });
     await this.reconcile(execution, item.context, () => undefined, item.page);
-    item.complete(item.context.cancellation ? unavailable(item.context.cancellation) : observation);
+    item.complete(item.context.cancellation ? this.unanswered(new EngineError(item.context.cancellation), item.page) : observation);
     item.context.dispose(); this.active = undefined; this.pump();
   }
   private records(observation: EngineObservation, page: EnginePageStamp, maxBytes: number, previousSnapshotId?: string, scope?: EngineTarget,shape:EngineRecordShape='controls'): EngineObservation {

@@ -17,6 +17,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - In the person's own Chrome a click that opened a page was told as one inside a frame, and nothing waited for that page: a
   step right after it acted on the page being left, and `back` did nothing. There a page goes by its tab and not by its
   main frame, which the engine took for one name. Test: tab-named-pages.
+- A page that began to leave while it was read said that it "did not answer this read in time". The answer is now that the next
+  document is loading, with its address. Test: navigation-feedback.
 
 ## [0.9.5] - 2026-12-25
 
