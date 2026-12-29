@@ -1,6 +1,6 @@
 import { NativeAssembly, nativePackets } from "@newton-browser/core";
 import { chromeReason, TabClaims, type ClaimToken, type DebuggerApi } from "./claims.ts";
-import { framesOut, type PageScripts } from "./other-extensions.ts";
+import { askNothing, framesOut, type PageScripts } from "./other-extensions.ts";
 import { sessionTabs, type BrowserWindows } from "./session-tabs.ts";
 import { UpdateBinding,type UpdateTabs } from './update-binding.ts';
 
@@ -23,8 +23,9 @@ declare const chrome: {
 };
 
 const epoch = crypto.randomUUID();
-const tabs = sessionTabs(chrome.tabs, chrome.windows);
-const authority = new TabClaims(chrome.debugger, epoch, { tabs, ...(chrome.scripting ? { frames: framesOut(chrome.scripting) } : {}) });
+const { scripting } = chrome;
+const tabs = sessionTabs(chrome.tabs, chrome.windows, scripting && (tabId => askNothing(scripting, tabId)));
+const authority = new TabClaims(chrome.debugger, epoch, { tabs, ...(scripting ? { frames: framesOut(scripting) } : {}) });
 const updateBinding=new UpdateBinding({ ...tabs, query: query => chrome.tabs.query(query), onUpdated: chrome.tabs.onUpdated, onRemoved: chrome.tabs.onRemoved },chrome.runtime.getURL('update.html'));
 const owners = new Map<string, object>();
 const ids = new Map<object, string>();
@@ -41,8 +42,8 @@ const ready = (async () => {
 })();
 void ready.catch(() => undefined);
 // Chrome starts the native host when the port opens; a host that exits (killed, crashed, upgraded) is started again here
-// rather than leaving the add-on unreachable until Chrome restarts this worker. Six tries a streak (a host that served a
-// minute starts a new streak), then the next worker start.
+// rather than leaving the add-on unreachable. It never gives up, and tries at least every 20 seconds: Chrome ends a worker
+// that did nothing for 30, and then only the person's next tab started it. A host that served a minute starts a new streak.
 let reconnects = 0, servingSince = 0;
 const connectHost = () => {
   nativeReady = new Promise<void>((resolve, reject) => { nativeConnected = resolve; nativeFailed = reject; });
@@ -58,9 +59,9 @@ const connectHost = () => {
     // Every connection went with the host: release their tabs, but keep taking claims for the next host's callers.
     for (const owner of owners.values()) void authority.disconnect(owner).catch(() => undefined);
     assembly.clear(); owners.clear(); ids.clear(); updaters.clear();
-    if (reconnects < 6) setTimeout(connectHost, 1000 * 2 ** reconnects++);
+    setTimeout(connectHost, Math.min(20_000, 1000 * 2 ** reconnects++));
   });
-  void ready.then(() => { if (port === native) post({ type: "hello", protocolMajor: 1, epoch, digest, capabilities: ["tab_claim", "scoped_cdp", "tab_inventory", "native_chunks", "dev_reload", "update_binding", "owned_popups", "create_tab", "resume_targets"] }); });
+  void ready.then(() => { if (port === native) post({ type: "hello", protocolMajor: 1, epoch, digest, capabilities: ["tab_claim", "scoped_cdp", "tab_inventory", "native_chunks", "dev_reload", "update_binding", "owned_popups", "create_tab", "resume_targets", "open_link"] }); });
 };
 
 const updaters = new Set<unknown>();
@@ -84,6 +85,7 @@ const receiveNative = (raw: unknown) => {
     void (async () => {
       if (request.method === "claim") return authority.claim(owner, Number(args.tabId));
       if (request.method === 'create_tab') return authority.createTab(owner,tabs);
+      if (request.method === "open_link") return openLink(owner, args.token as ClaimToken, String(args.url));
       if (request.method === "release") { await authority.release(owner, args.token as ClaimToken, args.close === true ? tabs : undefined, args.keepShown === true); return {}; }
       if (request.method === "command") return authority.command(owner, args.token as ClaimToken, String(args.method), args.params as Record<string, unknown>, args.sessionId as string | undefined);
       // A connection quiesces only its own tabs; only a connection inside a proven update may quiesce or reload the adapter.
@@ -127,12 +129,22 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   void back.then(held => { if (!held) pageClosed(tabId, reason); });
 });
 chrome.tabs.onRemoved.addListener(tabId=>{pageClosed(tabId);authority.removed(tabId);});
-chrome.webNavigation.onCreatedNavigationTarget.addListener(details=>{
-  void authority.claimPopup(details.tabId,details.sourceTabId).then(claim=>{
+const opened=(tabId:number,openerTabId:number)=>authority.claimPopup(tabId,openerTabId).then(claim=>{
     if(!claim)return;const connectionId=ids.get(claim.owner);if(!connectionId)return;
     post({connectionId,payload:{type:'event',token:claim.opener,event:{method:'Newton.pageCreated',params:{token:claim.token},sessionId:null}}});
-  }).catch(()=>{/* Closed, already owned or unattachable popups never grant a claim. */});
 });
+chrome.webNavigation.onCreatedNavigationTarget.addListener(details=>{
+  void opened(details.tabId,details.sourceTabId).catch(()=>{/* Closed, already owned or unattachable popups never grant a claim. */});
+});
+/** Opens the address of a link a session clicked in a tab of its own, behind the person's work. A tab the page opens itself
+ * brings Chrome's window in front of whatever the person is doing, a background tab too. */
+const openLink = async (owner: object, token: ClaimToken, url: string): Promise<Record<string, never>> => {
+  authority.require(owner, token);
+  if (!/^https?:\/\//u.test(url)) throw new Error("invalid_url");
+  const tab = await tabs.create({ url, active: false, openerTabId: token.tabId });
+  if (tab.id !== undefined) await opened(tab.id, token.tabId);
+  return {};
+};
 // Chrome starts this worker only for an event it listens to. Browser launch and install start it, and so does any tab
 // switch or page load, so a worker Chrome stopped (or one that gave up reconnecting and idled out) comes back with a
 // fresh connection on ordinary browsing instead of waiting for a tab to open or close. The manifest stays unchanged.

@@ -4,6 +4,7 @@ import { EngineError } from "@newton-browser/core";
 
 export const DEFAULT_CDP_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_CDP_MAX_PENDING_REQUESTS = 256;
+const MAX_WAITING_REQUESTS = 4_096;
 // Modern production pages can emit several hundred Network/Target events while
 // one request-stage Fetch acknowledgement is in flight. Keep the queue bounded
 // at the existing audited hard ceiling without making ordinary commerce/media
@@ -95,6 +96,7 @@ export class CdpPipeTransport implements PrivateCdpTransport {
   private readonly maxEventQueue: number;
   private readonly maxListeners: number;
   private readonly pending = new Map<number, PendingRequest>();
+  private readonly waiting: (PendingRequest & { params: CdpParams })[] = [];
   /** Ended sessions, and the requests that ended with them, whose late reply is not an unknown one. The newest are kept. */
   private readonly endedSessions = new Set<string>();
   private readonly endedRequests = new Set<number>();
@@ -149,10 +151,24 @@ export class CdpPipeTransport implements PrivateCdpTransport {
       return Promise.reject(new CdpTransportError("cdp_invalid_frame"));
     }
     if (sessionId !== null && this.endedSessions.has(sessionId)) return Promise.reject(sessionLeft());
-    if (this.pending.size >= this.maxPendingRequests) {
-      return Promise.reject(new CdpTransportError("cdp_pending_limit"));
+    // Over the limit a page's request waits its turn: refusing it failed whatever was asked while many were open. What
+    // is asked of the browser itself never waits, so a page that answers nothing can still be closed.
+    if (sessionId !== null && (this.waiting.length > 0 || this.pending.size >= this.maxPendingRequests)) {
+      if (this.waiting.length >= MAX_WAITING_REQUESTS) return Promise.reject(new CdpTransportError("cdp_pending_limit"));
+      return new Promise<CdpParams>((resolve, reject) => { this.waiting.push({ method, params, sessionId, resolve, reject }); });
     }
+    return this.issue(method, params, sessionId);
+  }
 
+  /** Sends what waited, in order, as far as the limit allows. */
+  private issueWaiting(): void {
+    while (!this.terminalError && this.waiting.length > 0 && this.pending.size < this.maxPendingRequests) {
+      const { method, params, sessionId, resolve, reject } = this.waiting.shift()!;
+      this.issue(method, params, sessionId).then(resolve, reject);
+    }
+  }
+
+  private issue(method: string, params: CdpParams, sessionId: string | null): Promise<CdpParams> {
     const id = this.allocateId();
     const message: CdpParams = { id, method, params };
     if (sessionId) message.sessionId = sessionId;
@@ -216,6 +232,7 @@ export class CdpPipeTransport implements PrivateCdpTransport {
         const pending = Number.isSafeInteger(id) ? this.pending.get(id) : undefined;
         if (pending && oversizedReadMethods.has(pending.method)) {
           this.pending.delete(id); this.buffer = Buffer.alloc(0);
+          this.issueWaiting();
           pending.reject(new CdpTransportError('cdp_message_too_large'));
           this.discardingOversizedRead = delimiter < 0;
           if (delimiter < 0) return;
@@ -257,6 +274,7 @@ export class CdpPipeTransport implements PrivateCdpTransport {
         return;
       }
       this.pending.delete(Number(value.id));
+      this.issueWaiting();
       if (plainRecord(value.error)) {
         const detail = typeof value.error.message === "string" ? value.error.message.slice(0, 240) : undefined;
         pending.reject(new CdpTransportError("cdp_protocol_error", detail));
@@ -294,6 +312,8 @@ export class CdpPipeTransport implements PrivateCdpTransport {
       this.pending.delete(id); remember(this.endedRequests, id);
       request.reject(sessionLeft());
     }
+    for (const request of this.waiting.splice(0)) { if (request.sessionId === sessionId) request.reject(sessionLeft()); else this.waiting.push(request); }
+    this.issueWaiting();
   }
 
   private drainEvents(): void {
@@ -347,6 +367,7 @@ export class CdpPipeTransport implements PrivateCdpTransport {
     this.detachListeners();
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
+    for (const request of this.waiting.splice(0)) request.reject(error);
     this.listeners.clear();
   }
 

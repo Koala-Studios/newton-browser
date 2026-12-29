@@ -7,6 +7,51 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-29
+
+Four days of real calls, and two sessions whose worker said the browser was unavailable.
+
+### Fixed
+
+- On a Mac the person's own Chrome did not open while a hidden browser ran: both were the same app, and macOS gave the click to
+  the one without a window. Hidden browsers run from a copy beside our other files now. It takes no disk space,
+  is made in the background for each Chrome version, and is used once it has drawn a page. Test: private-app.
+- The person's own Chrome no longer comes up in front of their work while a session uses a tab of it. Two things raised its window:
+  Chrome's "Leave site?", which the add-on now has the tab it closes not ask, and which a session that goes elsewhere is told
+  of without Chrome showing it; and a click on a link that opens a tab, which the add-on now opens in the background. What still
+  does: a page's script that opens a window (a sign-in popup), and a click that itself leaves a page with unsaved text.
+  Tests: leave-prompt, tab-links.
+- The tab add-on stayed unreachable after its link had been down for a minute, until the person next used a tab: its last try came
+  later than Chrome lets a worker idle. It tries at least every 20 seconds and never gives up. Test: tab-adapter-response.
+- A page of hundreds of widgets with closed content could not be read (`evidence_unavailable`), and the step after it failed too:
+  each element was let go of by its own message, which filled the queue to the browser. One message does it now. Test: page-waits.
+- Requests beyond what the browser, or the link to the person's own, takes at once wait for their turn. They were refused.
+  Tests: cdp-pipe, native-client-untrusted-replies.
+- `wait_for` with `state: "settled"` ran its whole 8 seconds on every shop with tracking: the browser never says that a worker's
+  own script has arrived. Test: page-waits.
+- A `wait_for` for a control failed (`search_incomplete`), or ran to its end, when some other frame was replaced over and over: the
+  browser never answers a search of a frame that has left. Test: page-waits.
+- On a Mac, a Chrome that had been opened from a shell or by another agent could not be reached at all: it handed that
+  shell's temporary folder to the add-on's helper, which refused it and stopped, every 20 seconds, for as long as that
+  Chrome stayed open. The helper, the servers and the installation lock now ask the system for the folder.
+  Run `newton-browser adapter setup` once to give Chrome the new helper. Test: native-endpoint.
+- A browser that cannot be reached because its helper stops says so, with the reason, instead of "it is closed, or its tab
+  add-on is off". Test: native-endpoint.
+- A session was now and then refused as it started, within milliseconds (`evidence_unavailable`, `browser_launch_failed`), when
+  another server started or stopped one at that moment: 187 of 8,861 starts in eight processes, now none of 9,154.
+  Test: profile-transaction-recovery.
+- After a click that left a page while one of its frames still loaded, as on shops, whose click starts a tracker first, every step
+  on the next page waited 1.5 seconds for that frame. It is forgotten with its page. Test: shop-clicks.
+- Such a click was told as one inside a frame (`inFrame`), or not told at all. The page's own navigation is told. Test: shop-clicks.
+- A name in other capitals than the control's was refused, though the page's text may show it that way. It finds the control when
+  none is named exactly so. Test: shop-clicks.
+
+### Changed
+
+- When the person's browser is not connected, on a Mac the answer says whether Chrome is open, and that the add-on comes back by itself.
+- On a Mac the browser's version is read from its own file; asking the program started it.
+- A `settled` wait of a second or more says how long it took (`waitedMs`), as a wait for a target does.
+
 ## [0.9.6] - 2026-12-25
 
 ### Fixed

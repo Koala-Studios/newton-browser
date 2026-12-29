@@ -14,10 +14,7 @@ test("an address that does not load is refused with the browser's own reason", {
   const temp = temporaryRoot("address-not-loaded"), store = openProfileStore(`${temp.root}/identities`);
   const server = http.createServer((_req, res) => { res.setHeader("content-type", "text/html"); res.end("<!doctype html><title>Up</title>"); });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  const up = `http://127.0.0.1:${server.address().port}/`, gone = http.createServer();
-  await new Promise(resolve => gone.listen(0, "127.0.0.1", resolve));
-  const down = `http://127.0.0.1:${gone.address().port}/`;
-  await new Promise(resolve => gone.close(resolve));
+  const up = `http://127.0.0.1:${server.address().port}/`, down = "http://127.0.0.1:61/"; // a port nobody takes, unlike one just let go
   const host = new EngineHost(async () => ownedEngineConnection({ executablePath: discoverBrowserExecutable({ family: "chrome" }).path, browserFamily: "chrome", profileStore: store, identityId: createNewtonIdentity(store, { browserFamily: "chrome" }).id, ephemeralIdentity: true }));
   const embedded = createBrowserEngine({ configDirectory: `${temp.root}/embedded` });
   let id = 0;

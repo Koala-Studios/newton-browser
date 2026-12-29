@@ -8,6 +8,7 @@ import {developmentUpdateControl} from './adapter-update-control.ts';
 import {updateInstalledAdapter,recoverInstalledAdapter} from './adapter-update-transaction.ts';
 import {openUpdateJournal} from './adapter-update-journal.ts';
 import { discoverBrowserExecutable } from "./browser-runtime/browser-discovery.ts";
+import { privateBrowserExecutable } from "./browser-runtime/private-app.ts";
 import { dispatchIdentityCommand } from "./browser-runtime/identity-cli.ts";
 import { createIdentityLeaseClosureVerifier, createProfileSourceClosureVerifier } from "./browser-runtime/browser-closure.ts";
 import { openProfileStore } from "./browser-runtime/profile-store.ts";
@@ -207,7 +208,7 @@ async function runUtilityCommand(args: string[]): Promise<boolean> {
     if (operation === "login" || operation === "refresh") {
       const executable = discoverBrowserExecutable({ family: browser, ...(process.env.NEWTON_BROWSER_BROWSER_EXECUTABLE ? { explicitPath: process.env.NEWTON_BROWSER_BROWSER_EXECUTABLE } : {}), env: process.env });
       if (!executable) throw utilityError("source_browser_unavailable");
-      const runtime = await source.beginMaintenance(executable.path, false);
+      const runtime = await source.beginMaintenance(privateBrowserExecutable(executable, configDirectory()), false);
       let published = false;
       try {
         process.stdout.write(`${JSON.stringify({ state: "maintenance_ready", sourceId, identityId: runtime.receipt.identityId, browserFamily: browser })}\nPress Enter after completing login, or close the browser to cancel.\n`);

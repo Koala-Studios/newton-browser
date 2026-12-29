@@ -13,6 +13,8 @@ export interface EngineConnection {
   readonly resumesTargets?: boolean;
   /** The adapter emits only pages already claimed by this connection's owner. */
   readonly tracksOwnedPages?: boolean;
+  /** Borrowed tab only: the adapter opens a link's address in a background tab of the session (Newton.openLink). */
+  readonly opensLinks?: boolean;
   /** Sites the cloned login source holds cookies for (domains only), when the session starts from one. */
   readonly loginSites?: readonly string[];
   /** Private owned process only: the session's own folder where downloads are saved, removed with the session. */

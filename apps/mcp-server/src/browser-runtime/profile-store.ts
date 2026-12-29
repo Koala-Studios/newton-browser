@@ -767,6 +767,9 @@ function withStoreLock<T>(store: ProfileStore, operation: () => T): T {
   }
 }
 
+/** The store is one this process opened, and still the same folder. */
+export function assertProfileStore(store: ProfileStore): void { requireStore(store); }
+
 function requireStore(store: ProfileStore): Marker {
   const marker = stores.get(store);
   if (!marker) fail("profile_store_unrecognized");

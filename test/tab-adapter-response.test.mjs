@@ -97,3 +97,24 @@ test('adapter worker starts a new native host when its host exits, releasing the
   await new Promise(resolve=>setTimeout(resolve,1200));
   assert.equal(ports.length,2,'a stale port\'s disconnect starts no extra host');
 });
+
+// An operator's Mac, Dec 28 2026: after an afternoon of sleep the browser was open and the add-on was not reachable. It had
+// given up after six tries, the last of them later than the 30 seconds after which Chrome ends a worker that does nothing.
+test('adapter worker never gives up on its native host, nor waits as long as Chrome lets a worker idle',{timeout:5000},async()=>{
+  const bundled=await build({entryPoints:[fileURLToPath(new URL('../apps/tab-adapter/src/worker.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',logLevel:'silent'});
+  const listener={addListener(){}},timers=[];let gone;
+  const chrome={
+    runtime:{id:'a'.repeat(32),getURL:file=>'chrome-extension://'+'a'.repeat(32)+'/'+file,reload(){},onMessage:listener,onStartup:listener,onInstalled:listener,
+      connectNative:()=>({onMessage:listener,onDisconnect:{addListener(fn){gone=fn;}},postMessage(){}})},
+    debugger:{attach:async()=>{},detach:async()=>{},onEvent:listener,onDetach:listener,sendCommand:async()=>({})},
+    tabs:{query:async()=>[],onCreated:listener,onRemoved:listener,onActivated:listener,onUpdated:listener},
+    webNavigation:{onCreatedNavigationTarget:listener},
+  };
+  vm.runInNewContext(bundled.outputFiles[0].text,{chrome,crypto:webcrypto,fetch:async()=>({arrayBuffer:async()=>new ArrayBuffer(0)}),URL,TextEncoder,TextDecoder,performance,clearTimeout(){},setTimeout:(fn,ms)=>{timers.push([fn,ms]);return timers.length;}});
+  for(let lost=0;lost<40;lost++){
+    timers.length=0;gone();
+    const [again,ms]=timers.at(-1)??[];
+    assert.ok(again,`it tries again after ${lost} hosts lost`);assert.ok(ms<=20_000,`${ms} ms`);
+    again();
+  }
+});

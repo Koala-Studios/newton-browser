@@ -40,6 +40,26 @@ test('malformed native result envelopes cannot acknowledge an input command',asy
   }
 });
 
+test("more commands than the other side takes at once wait for their turn, and one given up leaves the queue", async t => {
+  const root = await temporaryRoot(t, "queue"), held = [];
+  let answering = false;
+  const answer = ([request, wire]) => response(wire, request, { index: request.args.index });
+  const peer = await createFakePeer(t, root, { onRequest: (request, wire) => { held.push([request, wire]); if (answering) void answer(held.at(-1)); } });
+  const client = await connect(peer);
+  try {
+    const stop = new AbortController(), dropped = [];
+    const calls = Array.from({ length: 200 }, (_, index) => index === 100 ? client.call("command", { index }, true, stop.signal).catch(error => dropped.push(error)) : client.call("command", { index }, true));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(held.length, 64, "the other side ends a connection that sends more");
+    stop.abort(new Error("given up"));
+    answering = true; for (const one of [...held]) void answer(one);
+    const answers = await Promise.all(calls), wanted = answers.map((_, index) => index).filter(index => index !== 100);
+    assert.equal(dropped.length, 1);
+    assert.deepEqual(wanted.map(index => answers[index].index), wanted);
+    assert.equal(held.length, 199, "what was given up was never sent");
+  } finally { client.close(); }
+});
+
 function endpointFor(_root, epoch) {
   return nativeSocketEndpoint(epoch);
 }

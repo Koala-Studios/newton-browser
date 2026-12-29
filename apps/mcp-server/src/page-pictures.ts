@@ -13,6 +13,7 @@ import { normalizeEngineUrl } from "@newton-browser/core";
 import type { EngineWire } from "@newton-browser/driver/connection";
 import { resolveFamily } from "./browser-runtime/default-engine-host.ts";
 import { discoverBrowserExecutable } from "./browser-runtime/browser-discovery.ts";
+import { privateBrowserExecutable } from "./browser-runtime/private-app.ts";
 import { CdpPipeTransport } from "./browser-runtime/cdp-pipe.ts";
 import { startEgressProxy } from "./browser-runtime/egress-proxy.ts";
 import { ownedEngineConnection } from "./browser-runtime/engine-host.ts";
@@ -207,7 +208,7 @@ export async function takePictures(plan: PicturesPlan, print: (line: string) => 
   try {
     if (env.NEWTON_BROWSER_EGRESS === "public") egress = await startEgressProxy();
     const profileStore = openProfileStore(path.join(private_, "identities"));
-    connection = await ownedEngineConnection({ executablePath: executable.path, browserFamily: family, profileStore, identityId: createNewtonIdentity(profileStore, { browserFamily: family }).id, ephemeralIdentity: true,
+    connection = await ownedEngineConnection({ executablePath: privateBrowserExecutable(executable, configDirectory(env)), browserFamily: family, profileStore, identityId: createNewtonIdentity(profileStore, { browserFamily: family }).id, ephemeralIdentity: true,
       ...(egress ? { proxyServer: egress.proxyServer } : {}), transportFactory: (readable, writable) => new CdpPipeTransport(readable, writable, { maxMessageBytes: 16 * 1024 * 1024 }) });
     const tabs = new Tabs(connection.wire, token), used = new Set<string>();
     const open = (root: string) => { const server = servers.get(root) ?? LocalFolder.open(root, token); servers.set(root, server); return server; };

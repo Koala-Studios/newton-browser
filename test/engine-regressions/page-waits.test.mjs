@@ -9,6 +9,7 @@ import { ownedEngineConnection } from "../../apps/mcp-server/src/browser-runtime
 import { normalizeToolArguments } from "../../apps/mcp-server/src/argument-normalization.ts";
 import { PageExecutor } from "../../packages/driver/src/page-executor.ts";
 import { compactResult } from "../../packages/core/src/receipt-encoding.ts";
+import { CommandContext } from "../../packages/driver/src/command-context.ts";
 import { SessionEngine } from "../../packages/driver/src/session-engine.ts";
 
 // Waits read the whole page four times a second and, for something that never came, until their limit: 190 of 638 minutes
@@ -27,6 +28,11 @@ const PAGES = {
   "/busy": `<title>Busy</title><div aria-busy="true" style="height:20px">Working</div><script>setTimeout(()=>document.body.append('Import done'),7000)</script>`,
   "/parts": `<title>Parts</title><ul></ul><script>let n=0;const t=setInterval(()=>{const li=document.createElement('li');li.textContent='Part '+ ++n;document.querySelector('ul').append(li);if(n===6)clearInterval(t)},200)</script>`,
   "/answered": `<title>Answered</title><p>All here</p><script>fetch('/stream')</script>`,
+  // As a shop's tracking does: scripts of its own workers, whose end the browser tells to the workers only.
+  "/workers": `<title>Workers</title><p>All here</p><script>for(let n=0;n<3;n++)new Worker('/worker.js?'+n)</script>`,
+  // Every widget keeps its content in a closed root, where only the browser itself can look.
+  "/widgets": `<title>Widgets</title><h1>Widgets</h1><script>customElements.define('x-one',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'closed'}).innerHTML='<p>Widget</p>'}});for(let n=0;n<400;n++)document.body.append(document.createElement('x-one'))</script><p>The last line</p>`,
+  "/replaced": `<title>Replaced</title><button>Insert</button><div></div><script>setInterval(()=>{document.querySelector('div').innerHTML='<iframe srcdoc="<p>helper</p>"></iframe>'},15)</script>`,
   "/ticker": `<title>Ticker</title><b></b><script>setInterval(()=>document.querySelector('b').textContent=String(Math.random()),40)</script>`,
 };
 
@@ -40,6 +46,7 @@ async function withPage(...cases) {
   const fixture = http.createServer((request, response) => {
     response.setHeader("content-type", "text/html; charset=utf-8");
     if (request.url === "/hold") { setTimeout(() => response.end("Report total 42"), 7_000); return; }
+    if (request.url.startsWith("/worker.js")) { response.setHeader("content-type", "text/javascript"); response.end("setInterval(()=>{},1000)"); return; }
     if (request.url === "/stream") { response.write("ok"); return; }
     response.end(`<!doctype html>${PAGES[request.url] ?? ""}`);
   });
@@ -185,5 +192,33 @@ test("settled waits for the page itself", { timeout: 60_000 }, () => withPage(as
   for (const written of [{ kind: "wait_for", state: "networkidle" }, { kind: "wait_for_load_state" }, { kind: "waitForNetworkIdle" }]) {
     const { args } = normalizeToolArguments("browser.act", { sessionId: "s", command: { commandId: 1, action: written } });
     assert.deepEqual(args.command.action, { kind: "wait_for", state: "settled" }, JSON.stringify(written));
+  }
+}));
+
+// Six shops of an agency, Dec 2026: every wait for "settled" ran its whole 8 seconds, for the workers of the shop's tracking.
+test("a page whose workers run on is settled", { timeout: 40_000 }, () => withPage(async ({ act, open }) => {
+  await open("/workers");
+  const settled = await act({ kind: "wait_for", state: "settled" });
+  assert.equal(settled.step.postcondition.condition, "settled", JSON.stringify(settled.receipt));
+  assert.ok(settled.ms < 4_000, `settled after ${settled.ms} ms`);
+}));
+
+// 18 of 96 page reads of a shop failed in three days: letting go of each element by itself filled the browser's queue.
+test("a page of hundreds of closed widgets is read, and asked again at once", { timeout: 40_000 }, () => withPage(async ({ open, executor }) => {
+  await open("/widgets");
+  const context = () => new CommandContext(20_000);
+  for (let read = 0; read < 3; read++) {
+    const answer = await executor.readDocument(context(), executor.bindPage(), 8192);
+    assert.match(JSON.stringify(answer), /Widgets/u);
+  }
+}));
+
+// A document's insert dialog, Dec 29 2026: it was open, and the click that opened it failed after its whole wait.
+test("a wait finds what is there beside a frame that is replaced over and over", { timeout: 40_000 }, () => withPage(async ({ act, open }) => {
+  await open("/replaced");
+  for (let round = 0; round < 5; round++) {
+    const found = await act({ kind: "wait_for", target: { kind: "semantic", role: "button", name: "Insert" }, timeoutMs: 1_500 });
+    assert.equal(found.receipt.reason, "completed", JSON.stringify(found.receipt));
+    assert.ok(found.ms < 1_000, `found after ${found.ms} ms`);
   }
 }));

@@ -35,7 +35,7 @@ export type ClaimToken = Readonly<{ tabId: number; epoch: string; generation: nu
 const methods = new Set([
   "Page.enable", "Page.setLifecycleEventsEnabled", "Page.getFrameTree", "Page.navigate", "Page.captureScreenshot",
   "Page.reload", "Page.getNavigationHistory", "Page.navigateToHistoryEntry", "Page.getLayoutMetrics",
-  "Page.handleJavaScriptDialog", "Page.createIsolatedWorld", "Page.startScreencast", "Page.stopScreencast", "Overlay.enable",
+  "Page.handleJavaScriptDialog", "Page.createIsolatedWorld", "Page.addScriptToEvaluateOnNewDocument", "Page.startScreencast", "Page.stopScreencast", "Overlay.enable",
   "Accessibility.getPartialAXTree", "Accessibility.enable", "Accessibility.getChildAXNodes", "Accessibility.queryAXTree", "Accessibility.getAXNodeAndAncestors",
   "Accessibility.getFullAXTree", "DOM.enable", "DOM.getDocument", "DOM.querySelector", "DOM.querySelectorAll", "DOM.describeNode", "DOM.resolveNode", "DOM.focus",
   "DOM.getFrameOwner", "DOM.pushNodesByBackendIdsToFrontend", "DOM.setFileInputFiles", "Page.setInterceptFileChooserDialog",
@@ -413,7 +413,7 @@ export class TabClaims {
     ]);
     if (results.some(result => result.status === "rejected")) throw new Error("update_quiescence_failed");
   }
-  private require(owner: Owner, token: ClaimToken): Claim {
+  require(owner: Owner, token: ClaimToken): Claim {
     const claim = this.claims.get(token.tabId);
     if (!this.owners.has(owner) || token.epoch !== this.epoch || !claim || claim.owner !== owner || claim.generation !== token.generation || claim.state !== "attached") throw new Error("stale_claim");
     return claim;

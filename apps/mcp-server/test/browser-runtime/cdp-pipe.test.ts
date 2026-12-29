@@ -210,19 +210,32 @@ test("rejects malformed, oversized, and incomplete EOF without leaking frame con
   }
 });
 
-test("enforces the pending cap and rejects every pending command on closure", async () => {
+test("a page's request over the limit waits its turn, one of the browser itself does not, and a closure ends them all", async () => {
   const fromBrowser = new PassThrough();
   const toBrowser = new PassThrough();
-  toBrowser.resume();
+  const sent: string[] = [];
+  toBrowser.on("data", chunk => sent.push(...String(chunk).split("\0").filter(Boolean).map(text => JSON.parse(text).method)));
   const transport = new CdpPipeTransport(fromBrowser, toBrowser, { maxPendingRequests: 2 });
-  const first = transport.send("A.one");
-  const second = transport.send("A.two");
-  const capped = await transport.send("A.three").catch((error: unknown) => error);
-  assert.ok(capped instanceof CdpTransportError);
-  assert.equal(capped.code, "cdp_pending_limit");
+  const first = transport.send("A.one", {}, "page");
+  const second = transport.send("A.two", {}, "page").catch((error) => error);
+  const third = transport.send("A.three", {}, "page");
+  const fourth = transport.send("A.four", {}, "page").catch((error) => error);
+  const left = transport.send("A.left", {}, "gone").catch((error) => error);
+  const browser = transport.send("Target.closeTarget").catch((error) => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, ["A.one", "A.two", "Target.closeTarget"]);
+  fromBrowser.write(frame({ method: "Target.detachedFromTarget", params: { sessionId: "gone" } }));
+  assert.equal((await left).code, "stale_target", "what waits for a session that ends is refused at once");
+  fromBrowser.write(frame({ id: 1, result: { value: 1 } }));
+  fromBrowser.write(frame({ id: 3, result: {} }));
+  assert.deepEqual(await first, { value: 1 });
+  await browser;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, ["A.one", "A.two", "Target.closeTarget", "A.three"], "in the order they were asked");
+  fromBrowser.write(frame({ id: 4, result: { value: 3 } }));
+  assert.deepEqual(await third, { value: 3 });
   fromBrowser.end();
-  const failures = await Promise.all([first.catch((error) => error), second.catch((error) => error)]);
-  assert.deepEqual(failures.map((error) => error.code), ["cdp_transport_closed", "cdp_transport_closed"]);
+  assert.deepEqual((await Promise.all([second, fourth])).map((error) => error.code), ["cdp_transport_closed", "cdp_transport_closed"]);
 });
 
 test("serializes writes across writable backpressure", async () => {

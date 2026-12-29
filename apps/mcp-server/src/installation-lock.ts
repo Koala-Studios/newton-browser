@@ -1,9 +1,9 @@
 import net from 'node:net';
 import fs from 'node:fs/promises';
 import {constants as fsConstants} from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {darwinPrivateDirectory} from './native-endpoint.ts';
 
 /** Darwin open(2) flag for an flock-style exclusive lock taken atomically with
  * the open. Node does not export it, but passes numeric flags through. */
@@ -36,7 +36,7 @@ export async function acquireInstallationLock(directory:string):Promise<{directo
  * directory holds an empty lock file; the kernel releases the flock when the
  * descriptor closes, including on crash, so the file itself is never stale state. */
 async function acquireDarwinLock(canonical:string,key:string):Promise<{directory:string;signal:AbortSignal;release():Promise<void>}>{
-  const root=await fs.realpath(os.tmpdir());const rootStat=await fs.lstat(root);
+  const root=await fs.realpath(darwinPrivateDirectory());const rootStat=await fs.lstat(root);
   if(!rootStat.isDirectory()||rootStat.uid!==process.getuid?.()||(rootStat.mode&0o077)!==0)throw new Error('installation_lock_failed');
   const file=path.join(root,`newton-browser-installation-${key}.lock`);
   let handle:fs.FileHandle;

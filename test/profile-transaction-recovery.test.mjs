@@ -50,6 +50,22 @@ test('actual copy-process crash recovers only its marked stage and exact store l
   } finally {temp.remove();}
 });
 
+// Dec 29: two in a hundred starts were refused at once (evidence_unavailable, browser_launch_failed) while another server started
+// or stopped: this read the other's lock as it was being written, and its profile as it was being removed.
+test('a store other servers are at work in refuses no start', () => {
+  const temp=temporaryRoot('store-at-work');
+  try {
+    const store=openProfileStore(path.join(temp.root,'store')),lock=path.join(store.root,'.newton-browser-profile-store.lock');
+    fs.mkdirSync(path.join(store.root,`nbi_${'c'.repeat(32)}`));
+    assert.equal(recoverProfileTransaction(store),'available','a profile half removed is no business of this start');
+    fs.writeFileSync(lock,'');
+    assert.equal(recoverProfileTransaction(store),'busy','a lock just made is not written yet');
+    const old=(Date.now()-STORE_TRANSACTION_STALE_MS-1000)/1000;fs.utimesSync(lock,old,old);
+    assert.equal(recoverProfileTransaction(store),'recovered','one left so holds nobody up for good');
+    assert.equal(fs.existsSync(lock),false);
+  } finally {temp.remove();}
+});
+
 // Work runs each browser host in its own PID namespace: a PID recorded there means nothing here.
 test('a store lock from another PID namespace is busy until its bounded transaction must have ended', () => {
   const temp=temporaryRoot('foreign-lock');

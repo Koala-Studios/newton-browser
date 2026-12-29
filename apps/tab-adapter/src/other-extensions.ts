@@ -12,6 +12,13 @@ export const framesOut = (scripts: PageScripts): FramesOut => {
   return { out: run(takeFramesOut), done: run(focusAgain) };
 };
 
+/** Has a session's tab that is about to be closed ask nothing (the session put a listener for `newton-leave` in its pages):
+ * Chrome shows "Leave site?" in front of whatever the person is doing, whichever tab it is about. */
+export const askNothing = async (scripts: PageScripts, tabId: number): Promise<void> => {
+  const func = () => { dispatchEvent(new Event("newton-leave")); };
+  await Promise.race([scripts.executeScript({ target: { tabId, allFrames: true }, func, injectImmediately: true }).catch(() => undefined), new Promise(resolve => setTimeout(resolve, 500))]);
+};
+
 type Quiet = { newtonQuiet?: () => void };
 /** Runs in the page, in this extension's own world, closed shadow roots included. Everything it needs is inside it. */
 function takeFramesOut(): void {

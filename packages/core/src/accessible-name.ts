@@ -18,6 +18,12 @@ export function nameKey(value: string): string {
   return readableName(value).replace(JOINERS, "").normalize("NFC");
 }
 
+/** Whether two names read the same but for capitals. A page's style can write a name in others than it has: a link named
+ * "Women" reads "women" in the page's text. */
+export function sameName(actual: string, wanted: string): boolean {
+  return nameKey(actual).toLocaleLowerCase() === nameKey(wanted).toLocaleLowerCase();
+}
+
 /** Whether a page's name matches a requested one, both read as above: exact is equality, otherwise the
  * requested text appears anywhere in the name, ignoring case. */
 export function nameMatches(actual: string, wanted: string, exact: boolean): boolean {
