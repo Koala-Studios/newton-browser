@@ -51,3 +51,38 @@ test("a page that asks whether to leave says so, at once, in every read, and the
     assert.equal(gone.observation.title, "Next", JSON.stringify(gone));
   }
 });
+
+// The operator, Dec 29 2026: "the page will just pop up into my face when a worker is just doing stuff". Chrome shows its own
+// "Leave site?" in front of everything, so in the operator's own browser it must never come to that.
+test("in the operator's own browser leaving a page with unsaved text asks without Chrome's dialog", { timeout: 60_000 }, async t => {
+  const browser = discoverBrowserExecutable({ family: "chrome", env: process.env });
+  if (!browser) { t.skip("Chrome is unavailable"); return; }
+  const root = temporaryRoot("leave-quietly"), form = `<title>Form</title><input aria-label="Name"><script>`;
+  const pages = { "/listener": `${form}addEventListener("beforeunload", event => { event.preventDefault(); });</script>`, "/handler": `${form}onbeforeunload = () => "x";</script>`,
+    "/frame": `<title>Form</title><iframe src="/listener"></iframe><input aria-label="Name">`, "/calm": `${form}addEventListener("beforeunload", () => { sessionStorage.left = 1; });</script>` };
+  const server = http.createServer((request, response) => { response.setHeader("content-type", "text/html; charset=utf-8"); response.end(pages[request.url] ?? "<title>Next</title><button>Fine</button>"); });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const store = openProfileStore(`${root.root}/identities`), url = `http://127.0.0.1:${server.address().port}`;
+  const owned = await ownedEngineConnection({ executablePath: browser.path, browserFamily: "chrome", profileStore: store, identityId: createNewtonIdentity(store, { browserFamily: "chrome" }).id, ephemeralIdentity: true });
+  let executor; const shown = [];
+  t.after(async () => { await executor?.close().catch(() => undefined); await owned.close(); server.closeAllConnections(); server.close(); root.remove(); });
+  owned.wire.onEvent(event => { if (event.method === "Page.javascriptDialogOpening") shown.push(event.params.type); });
+  executor = new PageExecutor({ ...owned, ownsBrowser: false, borrowedTab: true });
+  await executor.start(`${url}/calm`, { timeoutMs: 15_000 });
+  const engine = new SessionEngine("leave-quietly", executor);
+  const act = action => engine.submit({ commandId: engine.nextCommandId, action, timeoutMs: 8_000, maxBytes: 16_384 });
+  const type = () => act({ kind: "type", target: { kind: "selector", selector: "input" }, value: "x" });
+  await type();
+  assert.equal((await act({ kind: "navigate", url: `${url}/listener` })).observation.title, "Form", "a page that does not mind is left");
+  for (const [path, leave] of [["/listener", { kind: "navigate", url: `${url}/next` }], ["/handler", { kind: "reload" }], ["/listener", { kind: "back" }]]) {
+    await act({ kind: "navigate", url: url + path }); await type();
+    const asked = await act(leave);
+    assert.equal(asked.observation.dialog?.type, "beforeunload", JSON.stringify([path, asked]));
+    assert.equal((await act({ kind: "dialog_dismiss" })).observation.title, "Form");
+    await act(leave);
+    const left = await act({ kind: "dialog_accept" });
+    assert.equal(left.reason, "completed", JSON.stringify(left)); assert.equal(left.observation.dialog, undefined);
+    if (leave.url) assert.equal(left.observation.title, "Next");
+  }
+  assert.deepEqual(shown, [], "Chrome showed nothing");
+});

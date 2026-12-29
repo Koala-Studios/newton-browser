@@ -71,7 +71,7 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
     return owned;
   };
   return {rootTargetId:`tab_${root.tabId}`,epoch:root.epoch,claimGeneration:root.generation,signal:client.signal,borrowedTab:true,
-    tracksOwnedPages:client.hello.capabilities.includes('owned_popups'),resumesTargets:client.hello.capabilities.includes('resume_targets'),
+    tracksOwnedPages:client.hello.capabilities.includes('owned_popups'),resumesTargets:client.hello.capabilities.includes('resume_targets'),opensLinks:client.hello.capabilities.includes('open_link'),
     wire:{
       async send(method,params={},sessionId){
         if(closed)throw new Error('connection_lost');
@@ -85,6 +85,7 @@ export function existingPageConnection(client:NativeClient,root:Token,initial:Va
           receive({token:owned,event:{method:'Newton.pageClosed',params:{},sessionId:null}});
           return {};
         }
+        if(method==='Newton.openLink'){await client.call('open_link',{token:resolve(sessionId),url:params.url});return {};}
         const end=sessionId?routeEnds.get(sessionId)?.signal:undefined;
         if(end?.aborted)throw end.reason;
         const owned=resolve(sessionId),rootRoute=`tab_${owned.tabId}`;

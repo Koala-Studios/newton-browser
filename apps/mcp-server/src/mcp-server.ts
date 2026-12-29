@@ -12,7 +12,8 @@ import {
 import { EngineHost } from "./browser-runtime/engine-host.ts";
 import { ENGINE_INSTRUCTIONS, handleEngineMcp } from "./engine-mcp.ts";
 import { NEWTON_BROWSER_VERSION } from "./package-metadata.ts";
-import { createDefaultEngineHost } from "./browser-runtime/default-engine-host.ts";
+import { createDefaultEngineHost, installedBrowser } from "./browser-runtime/default-engine-host.ts";
+import { preparePrivateBrowserLater } from "./browser-runtime/private-app.ts";
 import { configDirectory } from "./config.ts";
 import { importEntry, installedSince } from "./installed-version.ts";
 
@@ -29,6 +30,7 @@ export type BrowserConnection = Readonly<{
 
 export function openBrowserConnection(input: { host?: EngineHost; classic?: boolean; clientName?: string } = {}): BrowserConnection {
   const host = input.host ?? createDefaultEngineHost();
+  if (!input.host) preparePrivateBrowserLater(installedBrowser, configDirectory());
   host.watchDirectory ??= path.join(configDirectory(), "watches");
   host.idleMs ??= EngineHost.SESSION_IDLE_MS;
   if (input.clientName !== undefined) host.clientName = input.clientName;

@@ -66,6 +66,9 @@ export class RequestTracker {
     if (!id) return;
     if (method === "Network.requestWillBeSent") {
       if (!["Document", "Script", "Stylesheet", "XHR", "Fetch"].includes(String(params.type))) return;
+      // A worker's own script: Chromium tells the page of its start and only the worker of its end. A shop's tracking runs
+      // in several, so every page of it looked busy for the longest a request counts. A page's own scripts name a cause.
+      if (params.type === "Script" && object(params.initiator).type === "other") return;
       if (this.open.size >= 2_000) this.open.delete(this.open.keys().next().value!);
       this.open.set(id, { pageId, at: performance.now(), document: params.type === "Document", own: siteOf(object(params.request).url) === siteOf(params.documentURL) }); this.last.set(pageId, performance.now()); this.begun.set(pageId, performance.now());
     } else if (method === "Network.responseReceived" || method === "Network.dataReceived") {

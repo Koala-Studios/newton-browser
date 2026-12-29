@@ -61,7 +61,7 @@ function client(idleMs) {
     return { sessionId: started.sessionId, tab: started.page.pageId };
   } };
 }
-const server = http.createServer((req, res) => { res.setHeader('content-type', 'text/html'); res.end(`<title>${req.url}</title><input aria-label="Note"><input aria-label="Name"><button onclick="document.title='pressed'">Go</button>`); });
+const server = http.createServer((req, res) => { res.setHeader('content-type', 'text/html'); if (req.url.startsWith('/draft')) return void res.end(`<title>${req.url}</title><input aria-label="Note"><a href="/elsewhere" target="_blank">Elsewhere</a><script>addEventListener('beforeunload', event => event.preventDefault())</script>`); res.end(`<title>${req.url}</title><input aria-label="Note"><input aria-label="Name"><button onclick="document.title='pressed'">Go</button>`); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 // A menu of another extension's own, opening anew at each field that gets the focus.
 const menu = path.join(temp.root, 'menu');
@@ -91,6 +91,24 @@ try {
   /** Seconds until the tab is gone, or undefined. */
   const gone = async (where, ms) => { const start = performance.now(); while (performance.now() - start < ms) { if (!await open(where)) return Math.round((performance.now() - start) / 100) / 10; await new Promise(resolve => setTimeout(resolve, 100)); } return undefined; };
   const make = idleMs => { const made = client(idleMs); clients.push(made); return made; };
+
+  // The person's window stays where it is: Chrome shows no "Leave site?" and no tab comes to the front, whether a session
+  // leaves a page with unsaved text, closes it, or clicks a link that opens a tab.
+  const ask = async expression => (await control.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result?.value;
+  await ask("chrome.debugger.onEvent.addListener((source, method, params) => { if (method === 'Page.javascriptDialogOpening') (globalThis.shown ??= []).push(params.type); })");
+  const front = () => ask("chrome.tabs.query({ active: true }).then(tabs => tabs.map(tab => tab.url).join())");
+  const calm = make(), draft = { client: calm, ...await calm.start(`${base}/draft`) }, before = await front();
+  const step = async (session, action) => { const answer = await session.client.call('browser.act', { sessionId: session.sessionId, command: { commandId: session.next = (session.next ?? 0) + 1, action } }); return answer; };
+  const write = session => step(session, { kind: 'type', target: { kind: 'semantic', role: 'textbox', name: 'Note' }, value: 'draft' });
+  await write(draft);
+  const asked = await step(draft, { kind: 'navigate', url: `${base}/draft?2` }), accepted = await step(draft, { kind: 'dialog_accept' });
+  await write(draft);
+  const linked = await step(draft, { kind: 'click', target: { text: 'Elsewhere' } });
+  const listed = await calm.call('browser.pages.list', { sessionId: draft.sessionId });
+  const kept = before === await front();
+  await calm.call('browser.session.stop', { sessionId: draft.sessionId });
+  results.quiet = { asked: asked.observation?.dialog?.type, left: accepted.reason, clicked: linked.reason, pages: listed.pages?.length, frontKept: kept, shown: await ask('globalThis.shown ?? []'), draftsLeft: await open('draft') + await open('elsewhere') };
+  if (process.env.QUIET_ONLY) throw new Error('quiet_only');
 
   // Four clients at once; the native host dies last, since that breaks every link.
   const killed = make(), closed = make(), idle = make(2500);
@@ -144,7 +162,7 @@ finally {
   if (extensionId) { const previous = process.env.HOME; process.env.HOME = home; await unregisterNativeLocal(path.join(temp.root, 'tab-adapter-native'), extensionId).catch(() => undefined); process.env.HOME = previous; }
   server.closeAllConnections(); server.close(); temp.remove();
 }
-const pass = !results.failure && results.clientKilled.tabClosedAfterSeconds < 30 && results.clientClosed.tabClosedAfterSeconds < 5 && results.unused.tabClosedAfterSeconds !== undefined
+const pass = !results.failure && results.quiet.asked === 'beforeunload' && results.quiet.pages === 2 && results.quiet.frontKept && !results.quiet.shown.length && results.quiet.draftsLeft === 0 && results.clientKilled.tabClosedAfterSeconds < 30 && results.clientClosed.tabClosedAfterSeconds < 5 && results.unused.tabClosedAfterSeconds !== undefined
   && results.unused.firstAction === 'page_reopened' && results.unused.thenAction === 'completed' && results.linkDied.nextAction === 'completed' && results.linkDied.sameTab && results.linkDied.stillOpenLater === 1 && results.linkDied.tabsAfterStop === 0
   && Object.values(results.menus).every(menu => menu.reason === 'completed')
   && results.windowless.pages === 0 && results.windowless.action === 'completed' && results.windowless.afterStop.join() === '0,1' && results.windowless.pagesLeft === 0;

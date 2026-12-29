@@ -24,7 +24,7 @@ export function browserMajorVersion(executablePath: string, platform: NodeJS.Pla
   if (cached !== undefined) return cached;
   let major: number | null = null;
   try {
-    const text = platform === "win32" ? windowsVersionDirectory(executablePath) : readVersion(executablePath);
+    const text = platform === "win32" ? windowsVersionDirectory(executablePath) : platform === "darwin" && macBundleVersion(executablePath) || readVersion(executablePath);
     const match = /(\d{2,4})\.\d+\.\d+\.\d+/u.exec(text);
     if (match) major = Number(match[1]);
   } catch { major = null; }
@@ -34,6 +34,11 @@ export function browserMajorVersion(executablePath: string, platform: NodeJS.Pla
 
 function runVersion(executable: string): string {
   return execFileSync(executable, ["--version"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
+}
+
+/** The version a Mac app states of itself. Asking the program starts it, which outlasted the limit the first time. */
+function macBundleVersion(executable: string): string {
+  try { return /<key>CFBundleShortVersionString<\/key>\s*<string>([\d.]+)<\/string>/u.exec(fs.readFileSync(path.join(path.dirname(executable), "..", "Info.plist"), "utf8"))?.[1] ?? ""; } catch { return ""; }
 }
 
 /** Windows Chrome and Edge keep a folder named after the full version beside the executable. */

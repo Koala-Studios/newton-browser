@@ -155,7 +155,7 @@ function leadingProcessCommand(commandLine: string): string {
   }
   // Linux Chromium executables do not contain spaces. macOS app bundles do;
   // match their fixed leading bundle path without inspecting later arguments.
-  const mac = /^(\/Applications\/(?:Google Chrome|Microsoft Edge)\.app\/Contents\/MacOS\/(?:Google Chrome|Microsoft Edge))(?:\s|$)/iu.exec(trimmed);
+  const mac = /^((?:\/Applications\/(?:Google Chrome|Microsoft Edge)\.app|\/.+?\/browser-app\/(?:chrome|edge)-[a-f0-9]{12}\/(?:Google Chrome|Microsoft Edge)\.app)\/Contents\/MacOS\/(?:Google Chrome|Microsoft Edge))(?:\s|$)/iu.exec(trimmed);
   if (mac?.[1]) return mac[1];
   return trimmed.split(/\s+/u, 1)[0] ?? "";
 }

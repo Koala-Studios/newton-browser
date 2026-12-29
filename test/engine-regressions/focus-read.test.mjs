@@ -75,8 +75,9 @@ for (const [frame, state, atLeast] of [["/slow", "answers a moment later", 0], [
     await executor.start(`http://127.0.0.1:${server.address().port}/`, { timeoutMs: 15_000 });
     const engine = new SessionEngine("focus-joining", executor);
     const act = action => engine.submit({ commandId: engine.nextCommandId, action, timeoutMs: 6_000, maxBytes: 8192, observe: "none" });
+    const from = performance.now(); // the frame's moment starts within the click
     assert.equal((await act({ kind: "click", target: { kind: "semantic", role: "button", name: "Join" } })).reason, "completed");
-    const from = performance.now(), typed = await act({ kind: "press", text: "ab" }), took = performance.now() - from;
+    const typed = await act({ kind: "press", text: "ab" }), took = performance.now() - from;
     assert.equal(typed.reason, "completed", JSON.stringify(typed));
     assert.ok(took >= atLeast && took < 4_000, `took ${took} ms`);
     const view = await engine.observe({ mode: "focus", maxBytes: 8192 });

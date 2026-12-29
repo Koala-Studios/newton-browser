@@ -1,5 +1,5 @@
 import { UNLISTED_CONTROLS } from "./unlisted-controls.ts";
-import { EngineError, nameKey, nameMatches, readableName, rolesFor, type EnginePageStamp, type EngineTarget } from "@newton-browser/core";
+import { EngineError, nameKey, nameMatches, sameName, readableName, rolesFor, type EnginePageStamp, type EngineTarget } from "@newton-browser/core";
 import type { CommandContext } from "./command-context.ts";
 import { type NodeBinding } from "./page-directory.ts";
 import { releaseRoleQueries, walkAXTree } from "./ax-snapshot.ts";
@@ -298,9 +298,10 @@ export class TargetResolver {
       if (found.length) return this.choose(context, found, target, firstOfMany);
     }
     const all = await this.search(context, page, axRoles, undefined, firstOfMany !== undefined || leaveOut);
-    // Named by part of its text: the one that reads exactly so comes before those that contain it.
-    const whole = !target.exact ? all.nodes.filter(node => nameKey(node.name).toLocaleLowerCase() === nameKey(target.name).toLocaleLowerCase()) : [];
-    const found = whole.length ? whole : all.nodes.filter(node => nameMatches(node.name, target.name, target.exact));
+    // The whole name, as written first, then in other capitals; only then, for one named by part of its text, those that contain it.
+    const written = target.exact ? all.nodes.filter(node => nameMatches(node.name, target.name, true)) : [];
+    const whole = written.length ? written : all.nodes.filter(node => sameName(node.name, target.name));
+    const found = whole.length || target.exact ? whole : all.nodes.filter(node => nameMatches(node.name, target.name, false));
     if (found.length) return this.choose(context, found, target, firstOfMany);
     const unlisted = target.name && ["control", "checkbox", "radio", "clickable"].includes(target.role) ? await this.unlisted(context, page, target) : [];
     if (unlisted.length) return this.choose(context, unlisted, target, firstOfMany);
@@ -317,7 +318,7 @@ export class TargetResolver {
         const objectId = string(object((await send("Runtime.evaluate", { expression: `(${UNLISTED_CONTROLS})(200,20000).items`, returnByValue: false, silent: true, objectGroup: group })).result).objectId);
         if (!objectId) return [];
         const named = array(object((await send("Runtime.callFunctionOn", { objectId, functionDeclaration: "function(){return this.map((item,index)=>({index,name:item[1],role:item[2]}));}", returnByValue: true, silent: true })).result).value);
-        const fits = named.filter(item => (target.role === "control" || item.role === target.role) && nameMatches(string(item.name), target.name, target.exact));
+        const fits = named.filter(item => (target.role === "control" || item.role === target.role) && (sameName(string(item.name), target.name) || nameMatches(string(item.name), target.name, target.exact)));
         // A filter's words often carry a count after them ("Black 74"): the one that says just the name comes first, then one that starts with it.
         const exact = fits.filter(item => nameMatches(string(item.name), target.name, true) || nameKey(string(item.name).replace(/\s*\(?\d[\d.,]*\)?$/u, "")).toLocaleLowerCase() === nameKey(target.name).toLocaleLowerCase()), first = exact.length ? exact : fits.filter(item => nameKey(string(item.name)).toLocaleLowerCase().startsWith(nameKey(target.name).toLocaleLowerCase()));
         const nodes: SemanticNode[] = [];
@@ -363,7 +364,7 @@ export class TargetResolver {
     // Every frame is searched at once, so frames that each withhold their reply cost one bound, not one each.
     const frames = await Promise.all(this.directory.frames(page.pageId).map(async frame => ({ frame, ...await this.searchFrame(context, frame, axRoles, accessibleName).catch((error: unknown): { results?: RecordValue[]; unanswered?: string } => {
       // An embedded frame replaced during the search ("no node with given id") says nothing about the page around it.
-      if (context.cancellation || !this.directory.owner(frame) || !frameLeft(error)) throw error;
+      if (context.cancellation || frame.frameId === page.frameId || !frameLeft(error)) throw error;
       return { unanswered: "An embedded frame was replaced during the search." };
     }) })));
     const nodes: SemanticNode[] = [];
@@ -406,7 +407,8 @@ export class TargetResolver {
     const byRole = (tree: readonly RecordValue[]) => [{ nodes: tree.filter(node => axRoles.includes(string(object(node.role).value))) }];
     // Chromium answers a role query only after the frame draws, and an embedded frame out of view does not draw: its
     // query waits for good, while its whole tree reads at once. So the tree is read beside a query that is slow to
-    // answer, at once for a frame known to withhold, and the first to come back is the answer.
+    // answer, at once for a frame known to withhold, and the first to come back is the answer. A query on a frame that
+    // left (it has no owner any more) is never answered either.
     const key = `${frame.frameId}:${frame.documentGeneration}`;
     let done = false, timer: ReturnType<typeof setTimeout> | undefined;
     const walked = this.directory.owner(frame) ? new Promise<RecordValue[] | undefined>(resolve => {
@@ -427,7 +429,7 @@ export class TargetResolver {
       void asked.catch(() => undefined);
       // A cross-site frame tests hits in its own document only, so it would take a click on content its hidden owner
       // keeps from view; such a frame holds no actionable target.
-      return { results: await Promise.race([asked, walked.then(async tree => !tree ? await asked : await this.shown(context, frame) ? byRole(tree) : [])]) };
+      return { results: await Promise.race([asked, walked.then(async tree => !tree ? this.directory.owner(frame) === null ? Promise.reject(new EngineError("stale_target")) : await asked : await this.shown(context, frame) ? byRole(tree) : [])]) };
     }
     catch (error) {
       if (!(error instanceof EngineError) || error.code !== "search_incomplete" || error.detail) throw error;

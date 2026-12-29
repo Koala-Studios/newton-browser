@@ -4,6 +4,7 @@ import { NEWTON_BROWSER_VERSION, shellCommand } from "./package-metadata.ts";
 import { knownKind, normalizeToolArguments, type NormalizedArguments } from "./argument-normalization.ts";
 import { correctedCall, isObject, plainName, READS, unwrapped } from "./guessed-shapes.ts";
 import type { EngineHost } from "./browser-runtime/engine-host.ts";
+import { personBrowserOpen } from "./browser-runtime/private-app.ts";
 import type { SessionEngine } from "@newton-browser/driver/session-engine";
 import { followWatch } from "./watch-file.ts";
 import { MODERN_MCP_PROTOCOL_VERSION, type ModernMcpRequest, type ModernMcpRequestContext, type ModernMcpResponse } from "./modern-mcp-stdio.ts";
@@ -332,13 +333,15 @@ async function answerEngineMcp(host: EngineHost, message: ModernMcpRequest, cont
 }
 
 const NOT_THERE: Readonly<Record<string, string>> = {
-  adapter_unavailable: `The person's browser is not connected: it is closed, or its tab add-on is off; ${SHELL ?? "newton-browser"} adapter status in a shell checks it. A page that needs none of their sign-ins opens without it: browser.session.start with url alone.`,
+  adapter_unavailable: `The person's browser is not connected: it is closed, or its tab add-on is off; ${SHELL ?? "newton-browser"} adapter status in a shell checks it. An add-on that lost its link comes back by itself within half a minute: ask again before asking the person. A page that needs none of their sign-ins opens without it: browser.session.start with url alone.`,
   adapter_not_configured: "This server has no way to the person's own browser. browser.session.start with url alone opens the page in one of its own.",
   native_connection_capacity: "The person's browser is there, but every connection to it is in use: stop a session no longer needed (browser.sessions.list), or try again later.",
 };
 /** A browser that cannot be attached to, with what to do about it. */
 function wayOn<T extends object>(status: T): T {
-  const { available, errorCode } = status as { available?: boolean; errorCode?: string }, detail = available || errorCode === undefined ? undefined : NOT_THERE[errorCode];
+  const { available, errorCode } = status as { available?: boolean; errorCode?: string };
+  const open = !available && errorCode === "adapter_unavailable" ? personBrowserOpen() : undefined;
+  const detail = available || errorCode === undefined ? undefined : `${open === false ? "Chrome is not open on this Mac. " : open ? "Chrome is open, its add-on is not linked. " : ""}${NOT_THERE[errorCode] ?? ""}` || undefined;
   return detail ? { ...status, detail } : status;
 }
 /** Whether a command begins by going to an address, so it does not depend on the page it finds. */

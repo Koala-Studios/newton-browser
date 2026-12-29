@@ -327,7 +327,7 @@ export class PageExecutor implements EngineExecutor {
   private readonly routes = new Map<string, string>();
   private readonly routeParents = new Map<string, string>();
   // Frames seen attaching but not yet committed, with when they were first seen.
-  private readonly pendingFrames = new Map<string, number>();
+  private readonly pendingFrames = new Map<string, { seen: number; pageId: string }>();
   /** Of the pending frames, those Chrome is loading. One out of view that waits to be scrolled to loads nothing. */
   private readonly loadingFrames = new Set<string>();
   // When a frame last attached, committed or went away.
@@ -427,7 +427,7 @@ export class PageExecutor implements EngineExecutor {
   private readonly suspendedInputs = new Set<NativeInput>();
   /** A person typed in this session, or the host filled a sign-in: what fields hold may be theirs, and reads no longer say it. */
   private personal = false;
-  private readonly dialogs = new Map<string, { id: string; pageId: string; route: string; type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string }>();
+  private readonly dialogs = new Map<string, { id: string; pageId: string; route: string; type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; /** Asked by us, in place of the browser's dialog: what leaves the page. */ leave?: () => Promise<RecordValue> }>();
   constructor(connection: EngineConnection) {
     this.connection = connection;
     this.directory = new PageDirectory(connection.epoch, connection.claimGeneration);
@@ -533,7 +533,7 @@ export class PageExecutor implements EngineExecutor {
           this.lastFrameChange = performance.now();
           this.prunePendingFrames();
           if (this.pendingFrames.size >= 128) { this.pendingFrames.delete(this.pendingFrames.keys().next().value!); this.degraded = true; }
-          this.pendingFrames.set(string(event.params.frameId), performance.now());
+          this.pendingFrames.set(string(event.params.frameId), { seen: performance.now(), pageId: this.routes.get(event.sessionId ?? "") ?? "" });
         } else if (event.method === "Page.frameRequestedNavigation" || event.method === "Page.frameStartedNavigating") {
           const pageId = this.routes.get(event.sessionId ?? "");
           const sameDocument = event.method === "Page.frameStartedNavigating" && /^(sameDocument|historySameDocument)$/u.test(string(event.params.navigationType));
@@ -556,12 +556,18 @@ export class PageExecutor implements EngineExecutor {
         } else if (event.method === "Page.frameStoppedLoading") {
           const pageId = this.routes.get(event.sessionId ?? ""), frameId = string(event.params.frameId);
           // Stopped without a document (a download, an empty answer): nothing more is coming.
-          if (this.loadingFrames.delete(frameId) && this.pendingFrames.has(frameId)) this.pendingFrames.set(frameId, performance.now());
+          if (this.loadingFrames.delete(frameId) && this.pendingFrames.has(frameId)) this.pendingFrames.set(frameId, { seen: performance.now(), pageId: pageId ?? "" });
           if (pageId && this.directory.isMain(pageId, event.params.frameId) && this.pendingNavigations.delete(pageId)) this.wakeConditions();
         } else if (event.method === "Page.frameNavigated") {
+          const asked = this.dialogs.get(event.sessionId ?? "");
+          if (asked?.leave && !object(event.params.frame).parentId) { this.dialogs.delete(asked.route); this.wakeConditions(); }
           this.lastFrameChange = performance.now();
           const pageId = this.routes.get(event.sessionId ?? "");
-          if (pageId && !object(event.params.frame).parentId) this.requests.left(pageId);
+          if (pageId && !object(event.params.frame).parentId) {
+            this.requests.left(pageId);
+            // What the document before it still had to load is not coming: a page kept for "back" says nothing of its frames.
+            for (const [frameId, pending] of this.pendingFrames) if (pending.pageId === pageId) { this.pendingFrames.delete(frameId); this.loadingFrames.delete(frameId); }
+          }
           if (pageId) this.frame(pageId, object(event.params.frame), event.sessionId!);
           if (pageId && this.directory.isMain(pageId, object(event.params.frame).id)) { this.pendingNavigations.delete(pageId); if (pageId === this.connection.rootTargetId) this.degraded = false; }
           this.wakeConditions();
@@ -838,7 +844,8 @@ export class PageExecutor implements EngineExecutor {
       const dialog = action.dialogId === undefined ? (open.length === 1 ? open[0] : undefined) : open.find(item => item.id === action.dialogId);
       if (!dialog) throw new EngineError("stale_target");
       if (action.promptText !== undefined && dialog.type !== "prompt") throw new EngineError("invalid_arguments");
-      await context.input(() => this.connection.wire.send("Page.handleJavaScriptDialog", { accept: action.kind === "dialog_accept", ...(action.promptText === undefined ? {} : { promptText: action.promptText }) }, dialog.route));
+      if (dialog.leave) { this.dialogs.delete(dialog.route); if (action.kind === "dialog_accept") await context.input(dialog.leave); }
+      else await context.input(() => this.connection.wire.send("Page.handleJavaScriptDialog", { accept: action.kind === "dialog_accept", ...(action.promptText === undefined ? {} : { promptText: action.promptText }) }, dialog.route));
       // Chrome answers once it is closed, and its event may follow; a next dialog comes after that event.
       if (this.dialogs.get(dialog.route)?.id === dialog.id) this.dialogs.delete(dialog.route);
       if (!this.dialogs.size) {
@@ -1065,7 +1072,7 @@ export class PageExecutor implements EngineExecutor {
     const point = await this.pointAt(context, binding, facts, press);
     const starts = this.navigationStarts; this.lastNavigation = undefined;
     if (press) {
-      await this.input!.click(binding, point.x, point.y, press, point.verify);
+      await this.clicking(context, binding, () => this.input!.click(binding, point.x, point.y, press, point.verify));
       if (facts.tag === "select" && (press.button ?? "left") === "left") this.stepFacts = { ...this.stepFacts, list: "Its options open outside the page, where no picture shows them. Choose one with {\"kind\":\"select\",\"target\",\"value\"}, by its label." };
       if (!waitFor) await this.noteNavigation(context, binding, starts);
     }
@@ -1188,10 +1195,9 @@ export class PageExecutor implements EngineExecutor {
   }
 
   private async ownList(context: CommandContext, binding: NodeBinding): Promise<NodeBinding> {
-    return this.onElement(context, binding, async (objectId, kept) => {
+    return this.onElement(context, binding, async objectId => {
       const list = string(object((await context.read(() => this.send(binding, "Runtime.callFunctionOn", { objectId, functionDeclaration: "function(){return this.localName==='option'?this.closest('select'):null;}", silent: true }))).result).objectId);
       if (!list) return binding;
-      kept.push(list);
       const node = object((await context.read(() => this.send(binding, "DOM.describeNode", { objectId: list }))).node);
       return Number.isSafeInteger(node.backendNodeId) ? { ...binding, backendNodeId: Number(node.backendNodeId) } : binding;
     });
@@ -1254,7 +1260,7 @@ export class PageExecutor implements EngineExecutor {
   private async navigate(context: CommandContext, page: EnginePageStamp, url: string): Promise<EnginePostcondition> {
     const root = this.directory.binding(page, 1);
     const before = this.directory.stamp(page.pageId).documentGeneration;
-    const result = await context.input(() => this.send(root, "Page.navigate", { url }));
+    const result = await this.leave(context, page, () => this.send(root, "Page.navigate", { url }));
     if (result.errorText) throw this.notLoaded(result.errorText, url);
     const loaderId = string(result.loaderId);
     if (loaderId) {
@@ -1270,6 +1276,32 @@ export class PageExecutor implements EngineExecutor {
     return { state: "met", kind: "navigation" };
   }
 
+  /** Leaves the page. In a person's own browser the page is asked first whether it wants to be left ("Leave site?"): Chrome's
+   * own dialog for it comes up in front of whatever the person is doing. A page that minds is reported as that dialog. */
+  private async leave(context: CommandContext, page: EnginePageStamp, go: () => Promise<RecordValue>): Promise<RecordValue> {
+    if (this.connection.borrowedTab !== true) return context.input(go);
+    const everyFrame = (expression: string) => within(Promise.all(this.directory.frames(page.pageId).slice(0, FRAMES_ASKED).map(async frame => {
+      const binding = this.directory.binding(frame, 1), contextId = await this.readonlyWorlds.context(binding);
+      return object((await this.connection.wire.send("Runtime.evaluate", { expression, contextId, returnByValue: true, silent: true }, this.directory.route(binding))).result).value === true;
+    }).map(asked => asked.catch(() => false))), 1_000).catch(() => [false]);
+    if (!(await context.read(() => everyFrame(MINDS_LEAVING))).includes(true)) return context.input(go);
+    const route = this.directory.route(this.directory.binding(page, 1));
+    this.dialogs.set(route, { id: `dialog${this.nextDialog++}`, pageId: page.pageId, route, type: "beforeunload", message: "", leave: async () => { await everyFrame(LEAVES_ANYWAY); return go(); } });
+    throw new EngineError("dialog_opened");
+  }
+  /** Runs a click. In a person's own browser a link that opens a tab of its own is opened by the adapter, behind the
+   * person's work: a tab the page opens brings the window to the front. */
+  private async clicking(context: CommandContext, binding: NodeBinding, click: () => Promise<void>): Promise<void> {
+    if (this.connection.borrowedTab !== true || this.connection.opensLinks !== true) return click();
+    const route = this.directory.route(binding), ask = async (expression: string) => object((await this.connection.wire.send("Runtime.evaluate", { expression, contextId: await this.readonlyWorlds.context(binding), returnByValue: true, silent: true }, route)).result).value;
+    const none = (error: unknown) => { context.checkpoint(); if (error instanceof EngineError && error.code === "dialog_opened") throw error; };
+    await context.read(() => ask(TAKES_LINK)).catch(none);
+    await click();
+    // A page that took the click is waited for as long as the command may take: given up sooner, its link would open nowhere.
+    const url = await context.read(() => this.dialogAware(ask(LINK_TAKEN), binding.pageId)).catch(none);
+    if (typeof url === "string") await this.connection.wire.send("Newton.openLink", { url }, this.directory.route(this.directory.binding(this.directory.stamp(binding.pageId), 1)));
+  }
+
   /** A page that did not load, with the browser's own reason (net::ERR_NAME_NOT_RESOLVED), which tells a wrong address from a site
    * that is down. Behind a proxy, only the proxy knows it. */
   private notLoaded(reason: unknown, url?: string): EngineError {
@@ -1280,7 +1312,7 @@ export class PageExecutor implements EngineExecutor {
     const root = this.directory.binding(page, 1);
     const before = this.directory.stamp(page.pageId).documentGeneration;
     if (kind === "reload") {
-      const result = await context.input(() => this.send(root, "Page.reload", {}));
+      const result = await this.leave(context, page, () => this.send(root, "Page.reload", {}));
       if (result.errorText) throw this.notLoaded(result.errorText);
       await this.waitForGeneration(context, page.pageId, before);
       return { state: "met", kind: "navigation" };
@@ -1299,7 +1331,7 @@ export class PageExecutor implements EngineExecutor {
     if (!Number.isSafeInteger(entryId)) throw new EngineError("evidence_unavailable");
     const move = this.historyMove = { pageId: page.pageId, url: pageAddress(string(targetEntry.url)), arrived: false };
     try {
-      const result = await context.input(() => this.send(root, "Page.navigateToHistoryEntry", { entryId }));
+      const result = await this.leave(context, page, () => this.send(root, "Page.navigateToHistoryEntry", { entryId }));
       if (result.errorText) throw this.notLoaded(result.errorText, string(targetEntry.url));
       await this.waitForHistoryIndex(context, page.pageId, targetIndex, () => move.arrived || this.directory.stamp(page.pageId).documentGeneration > before);
     } finally { if (this.historyMove === move) this.historyMove = undefined; }
@@ -1459,7 +1491,11 @@ export class PageExecutor implements EngineExecutor {
       return { state: "met", kind: "condition", condition: "ms" };
     }
     const from = performance.now();
-    if (waitFor.state === "settled") return this.settle(context, page, Math.min(context.deadline, from + (waitFor.timeoutMs ?? SETTLE_WAIT_MS)));
+    if (waitFor.state === "settled") {
+      const settled = await this.settle(context, page, Math.min(context.deadline, from + (waitFor.timeoutMs ?? SETTLE_WAIT_MS))), waited = Math.round(performance.now() - from);
+      if (waited >= 1_000) this.stepFacts = { ...this.stepFacts, waitedMs: waited };
+      return settled;
+    }
     // Leave a moment of the command to say what the page shows instead.
     const reserve = Math.min(1_000, Math.max(0, context.deadline - from) * 0.15);
     const deadline = Math.min(context.deadline - reserve, waitFor.timeoutMs !== undefined ? from + waitFor.timeoutMs : wholeCommand ? context.deadline : from + 10_000);
@@ -1639,7 +1675,8 @@ export class PageExecutor implements EngineExecutor {
     const target = waitFor.target;
     if (!target) return true;
     try {
-      const binding = await this.resolver.resolve(context, page, target);
+      // A frame replaced over and over (an ad, an app's helper) does not hide what is there from a wait.
+      const binding = await this.resolver.resolve(context, page, target, undefined, true);
       if (!waitFor.state || waitFor.state === "attached") return true;
       const facts = await this.resolver.inspect(context, binding, { editable: false, actionable: false, allowSensitive: true });
       if (waitFor.state === "hidden") return !facts.visible;
@@ -2488,9 +2525,9 @@ export class PageExecutor implements EngineExecutor {
     }finally{for(const objectId of [rootId,childId])if(objectId)void this.send(container,'Runtime.releaseObject',{objectId}).catch(()=>undefined);}
   }
   private async readBoundText(context:CommandContext,binding:NodeBinding,maxChars:number,maxNodes:number,useThis:boolean,preferMain=true,matchText?:string):Promise<{text:string;truncated:boolean;loading?:boolean;visited?:number;matched?:boolean;characters?:number;excluded?:boolean}> {
-    return this.onElement(context, binding, async (objectId, temporary) => {
+    return this.onElement(context, binding, async (objectId, objectGroup) => {
       // Page JS cannot see closed shadow roots; resolve them natively so their text is read.
-      const closed=await this.closedRoots(context,binding,objectId,maxNodes,temporary);
+      const closed=await this.closedRoots(context,binding,objectId,maxNodes,objectGroup);
       const result=await context.read(()=>this.send(binding,"Runtime.callFunctionOn",{objectId,functionDeclaration:DOCUMENT_READ_FUNCTION,arguments:[{value:maxChars},{value:maxNodes},{value:useThis},{value:matchText===undefined},{value:preferMain},{value:matchText??null},closed.mapId?{objectId:closed.mapId}:{value:null}],returnByValue:true,silent:true}));
       if(result.exceptionDetails)throw new EngineError("evidence_unavailable");
       this.directory.route(binding);
@@ -2505,7 +2542,7 @@ export class PageExecutor implements EngineExecutor {
    * Native CSS search pierces every author shadow root, so the top-level children of all roots
    * (:host > *) outnumber those of the open roots page JS reaches exactly when closed roots
    * exist. Only then are those children fetched; each one's root node is its closed root. */
-  private async closedRoots(context:CommandContext,binding:NodeBinding,objectId:string,maxNodes:number,temporary:string[]):Promise<{mapId?:string;incomplete:boolean}>{
+  private async closedRoots(context:CommandContext,binding:NodeBinding,objectId:string,maxNodes:number,objectGroup:string):Promise<{mapId?:string;incomplete:boolean}>{
     const open=await context.read(()=>this.send(binding,'Runtime.callFunctionOn',{objectId,functionDeclaration:OPEN_SHADOW_CHILDREN_FUNCTION,arguments:[{value:maxNodes}],returnByValue:true,silent:true}));
     const openCount=Number(object(open.result).value);
     if(open.exceptionDetails||!Number.isSafeInteger(openCount))throw new EngineError('evidence_unavailable');
@@ -2522,13 +2559,12 @@ export class PageExecutor implements EngineExecutor {
       const found=await context.read(()=>this.send(binding,'DOM.getSearchResults',{searchId,fromIndex:0,toIndex:fetched}));
       const nodes:{objectId:string}[]=[];
       for(const nodeId of Array.isArray(found.nodeIds)?found.nodeIds:[]){
-        const resolved=string(object(object(await context.read(()=>this.send(binding,'DOM.resolveNode',{nodeId}))).object).objectId);
-        if(resolved){temporary.push(resolved);nodes.push({objectId:resolved});}
+        const resolved=string(object(object(await context.read(()=>this.send(binding,'DOM.resolveNode',{nodeId,objectGroup}))).object).objectId);
+        if(resolved)nodes.push({objectId:resolved});
       }
       const map=await context.read(()=>this.send(binding,'Runtime.callFunctionOn',{objectId,functionDeclaration:'function(...nodes){const map=new Map();for(const node of nodes){const root=node.getRootNode();if(root instanceof ShadowRoot&&root.mode==="closed")map.set(root.host,root);}return map;}',arguments:nodes,silent:true}));
       const mapId=string(object(map.result).objectId);
       if(map.exceptionDetails||!mapId)throw new EngineError('evidence_unavailable');
-      temporary.push(mapId);
       return {mapId,incomplete:total>fetched};
     }finally{if(searchId)void this.send(binding,'DOM.discardSearchResults',{searchId}).catch(()=>undefined);}
   }
@@ -2911,6 +2947,7 @@ export class PageExecutor implements EngineExecutor {
     // holds the tab it renders as shown, without being activated; Chrome drops this when the debugger detaches.
     // An adapter without the method leaves the tab hidden, and reads fall back to renderHidden.
     if (isPage && this.connection.borrowedTab) await send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => undefined);
+    if (this.connection.borrowedTab) await send("Page.addScriptToEvaluateOnNewDocument", { source: LEAVES_QUIETLY, worldName: "newton-browser-read" }).catch(() => undefined);
     if (isPage) await this.live.attachPage(route, send);
     await this.diagnostics.attachRoute(send);
     await send("Target.setAutoAttach", this.autoAttach());
@@ -2935,12 +2972,12 @@ export class PageExecutor implements EngineExecutor {
   private freshFrames(): number {
     this.prunePendingFrames();
     const since = performance.now() - SETTLE_MS;
-    return [...this.pendingFrames.values()].filter(seen => seen > since).length;
+    return [...this.pendingFrames.values()].filter(({ seen }) => seen > since).length;
   }
   /** Chrome loads a document into a frame that has none yet: just attached, or out of view until now. */
   private frameLoads(pageId: string | undefined, frameId: string): void {
     if (!pageId || !frameId || this.directory.isMain(pageId, frameId) || !this.pendingFrames.has(frameId) && this.directory.frames(pageId).some(frame => frame.frameId === frameId)) return;
-    if (!this.pendingFrames.has(frameId)) this.pendingFrames.set(frameId, performance.now());
+    if (!this.pendingFrames.has(frameId)) this.pendingFrames.set(frameId, { seen: performance.now(), pageId });
     this.loadingFrames.add(frameId);
   }
   /** Wait, within the command budget, until no frame has changed for FRAME_QUIET_MS and none is attaching. Frames that
@@ -2960,7 +2997,7 @@ export class PageExecutor implements EngineExecutor {
   /** A frame that has not committed within ten seconds is treated as abandoned; one that loads nothing is not waited for. */
   private prunePendingFrames(): void {
     const now = performance.now();
-    for (const [frameId, seen] of this.pendingFrames) {
+    for (const [frameId, { seen }] of this.pendingFrames) {
       const loads = this.loadingFrames.has(frameId);
       if (seen >= now - (loads ? 10_000 : FRAME_QUIET_MS)) continue;
       this.pendingFrames.delete(frameId); this.loadingFrames.delete(frameId);
@@ -2986,15 +3023,19 @@ export class PageExecutor implements EngineExecutor {
     return method.startsWith("Input.") || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === 'DOM.setFileInputFiles' || ["Page.navigate", "Page.reload", "Page.navigateToHistoryEntry"].includes(method)
       ? this.dialogAware(operation, binding.pageId) : operation;
   }
-  /** Runs `work` with a script handle on an element, then lets go of it and of any other handle `work` put in `kept`. */
-  private async onElement<T>(context: CommandContext, binding: NodeBinding, work: (objectId: string, kept: string[]) => Promise<T>, missing: EngineErrorCode = "stale_target"): Promise<T> {
-    const objectId = string(object((await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId }))).object).objectId);
-    if (!objectId) throw new EngineError(missing);
-    const kept = [objectId];
-    try { return await work(objectId, kept); }
-    finally { for (const id of kept) void this.send(binding, "Runtime.releaseObject", { objectId: id }).catch(() => undefined); }
+  /** Runs `work` with a script handle on an element. Handles made from it join its group (the browser hands the group on);
+   * `work` names the group for any other. One message lets go of them all: a page with hundreds of closed widgets once
+   * sent one for each, and what the page was asked next was refused. */
+  private async onElement<T>(context: CommandContext, binding: NodeBinding, work: (objectId: string, objectGroup: string) => Promise<T>, missing: EngineErrorCode = "stale_target"): Promise<T> {
+    const objectGroup = `newton-element-${++this.elementGroups}`;
+    try {
+      const objectId = string(object((await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: binding.backendNodeId, objectGroup }))).object).objectId);
+      if (!objectId) throw new EngineError(missing);
+      return await work(objectId, objectGroup);
+    } finally { void Promise.resolve().then(() => this.send(binding, "Runtime.releaseObjectGroup", { objectGroup })).catch(() => undefined); }
   }
-  private async dialogAware(operation: Promise<RecordValue>, pageId: string): Promise<RecordValue> {
+  private elementGroups = 0;
+  private async dialogAware<T>(operation: Promise<T>, pageId: string): Promise<T> {
     let wake!: (openedPage: string) => void;
     const opened = new Promise<never>((_resolve, reject) => {
       wake = openedPage => { if (openedPage === pageId) reject(new EngineError("dialog_opened")); };
@@ -3051,12 +3092,11 @@ export class PageExecutor implements EngineExecutor {
     try { hit = await context.read(() => this.send(binding, "DOM.getNodeForLocation", { ...documentPoint, includeUserAgentShadowDOM: false })); }
     catch (error) { if (context.cancellation) throw error; }
     if (hit.backendNodeId !== binding.backendNodeId) {
-      await this.onElement(context, binding, async (objectId, kept) => {
+      await this.onElement(context, binding, async (objectId, objectGroup) => {
         let hitId: string | undefined;
         if (Number.isSafeInteger(hit.backendNodeId)) {
-          const hitNode = await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: hit.backendNodeId })).catch(() => ({} as RecordValue));
+          const hitNode = await context.read(() => this.send(binding, "DOM.resolveNode", { backendNodeId: hit.backendNodeId, objectGroup })).catch(() => ({} as RecordValue));
           hitId = string(object(hitNode.object).objectId);
-          if (hitId) kept.push(hitId);
         }
         // The browser's hit node is the target when it is inside it in the flat tree (shadow roots and slots included);
         // otherwise the page-side check decides, as for verifyHit.
@@ -3190,10 +3230,10 @@ export class PageExecutor implements EngineExecutor {
     }
     // The pointer can also bring another control up under it.
     if (expected) this.expect(expected, await pressedAt(context, page, place.x, place.y, this.pressedDeps(context)));
-    if (action.kind === "click_at") await this.input!.click(point.binding, point.x, point.y, action, async () => {
+    if (action.kind === "click_at") await this.clicking(context, point.binding, () => this.input!.click(point.binding, point.x, point.y, action, async () => {
       // A repeat lands only in the document that took the first click.
       if (this.directory.stamp(page.pageId).documentGeneration !== page.documentGeneration) throw new EngineError("target_moved");
-    });
+    }));
     if (action.kind === "click_at" && !action.waitFor) await this.noteNavigation(context, point.binding, starts);
     if (action.waitFor) return this.waitFor(context, page, action.waitFor);
     return { state: "not_requested" };
@@ -3203,22 +3243,31 @@ export class PageExecutor implements EngineExecutor {
    * after it. A page too busy to draw, or hidden, gets NAVIGATION_GRACE_MS. */
   private async noteNavigation(context: CommandContext, binding: NodeBinding, starts: number): Promise<void> {
     const deadline = performance.now() + NAVIGATION_GRACE_MS, { pageId } = binding;
-    let drawn = false;
-    if (this.navigationStarts === starts) void (async () => this.send(binding, "Runtime.evaluate", { expression: "new Promise(done=>requestAnimationFrame(()=>setTimeout(done)))", awaitPromise: true, silent: true }))()
-      .then(() => { drawn = true; this.wakeConditions(); }, () => undefined);
+    let drawn = false, asked = false;
+    const draw = () => { if (asked) return; asked = true; void (async () => this.send(binding, "Runtime.evaluate", { expression: "new Promise(done=>requestAnimationFrame(()=>setTimeout(done)))", awaitPromise: true, silent: true }))()
+      .then(() => { drawn = true; this.wakeConditions(); }, () => undefined); };
     // Chrome's started-loading event names no address and can come before the one that does.
     const address = () => this.lastNavigation?.top ? this.pendingNavigations.get(pageId) ?? this.lastNavigation.url : this.lastNavigation?.url;
-    while ((this.navigationStarts === starts ? !drawn : !address()) && performance.now() < deadline) {
-      try { await this.waitForCondition(context, deadline, NAVIGATION_GRACE_MS); }
-      catch (error) { if (error instanceof EngineError && error.code === "timed_out") break; throw error; }
+    let last: typeof this.lastNavigation;
+    for (;;) {
+      if (this.navigationStarts === starts) draw();
+      while ((this.navigationStarts === starts ? !drawn : !address()) && performance.now() < deadline) {
+        try { await this.waitForCondition(context, deadline, NAVIGATION_GRACE_MS); }
+        catch (error) { if (error instanceof EngineError && error.code === "timed_out") break; throw error; }
+      }
+      last = this.lastNavigation;
+      if (this.navigationStarts === starts || !last || last.pageId !== pageId) return;
+      if (last.top) break;
+      // A frame nobody sees (a tracker's, mostly) is not where the click led; a shop's click often starts one just before the page's own.
+      const { frameId } = last, seen = this.navigationStarts, frame = this.directory.frames(pageId).find(item => item.frameId === frameId);
+      const shown = frame && await this.frameShown(context, frame).catch(() => true);
+      if (this.navigationStarts !== seen && this.lastNavigation?.top) continue;
+      if (shown) break;
+      starts = seen;
+      if (performance.now() >= deadline || drawn && this.navigationStarts === seen) return;
     }
-    const last = this.lastNavigation;
-    if (this.navigationStarts === starts || !last || last.pageId !== pageId) return;
-    // A frame nobody sees (a tracker's, mostly) is not where the click led.
-    const frame = last.top ? undefined : this.directory.frames(pageId).find(item => item.frameId === last.frameId);
-    if (!last.top && !(frame && await this.frameShown(context, frame).catch(() => true))) return;
     // A frame's is told without its query, where an embedded app carries its keys.
-    const url = last.top ? address()?.slice(0, 256) : /^https?:[^?#]+/u.exec(address() ?? "")?.[0];
+    const url = last.top ? address()?.slice(0, 256) : /^https?:[^?#]+/u.exec(last.url ?? "")?.[0];
     this.stepFacts = { ...this.stepFacts, navigation: { state: "started", ...(url ? { url } : {}), ...(last.top ? {} : { inFrame: true as const }) } };
   }
   /** The element under a frame point, named as an observation names it: the innermost control around the hit node
@@ -3521,11 +3570,10 @@ export class PageExecutor implements EngineExecutor {
    * each), every box of that input in order. A password, payment or passkey field is never a code field. Only the
    * boxes' node IDs come back, never a value. With `check`, the boxes are only counted. */
   private async codeBoxes(context: CommandContext, binding: NodeBinding, length: number, check = false): Promise<NodeBinding[]> {
-    return this.onElement(context, binding, async (objectId, kept) => {
+    return this.onElement(context, binding, async objectId => {
       const found = await context.read(() => this.send(binding, "Runtime.callFunctionOn", { objectId, functionDeclaration: CODE_BOXES, arguments: [{ value: length }], returnByValue: false, silent: true }));
       if (found.exceptionDetails || object(found.result).subtype !== "array") throw new EngineError("not_code_field");
       const groupId = string(object(found.result).objectId);
-      if (groupId) kept.push(groupId);
       const properties = await context.read(() => this.send(binding, "Runtime.getProperties", { objectId: groupId, ownProperties: true }));
       const boxes: NodeBinding[] = [];
       for (const property of Array.isArray(properties.result) ? properties.result.map(object) : []) {
@@ -3769,6 +3817,25 @@ type PagePulses = { frames: Map<string, FramePulse>; pending: Map<string, Promis
 function retryableProbe(error: unknown): boolean {
   return !(error instanceof EngineError) || ["search_incomplete", "stale_target", "evidence_unavailable", "read_failed", "timed_out"].includes(error.code);
 }
+/** Whether the page would have Chrome ask before it is left. Chrome asks for a page somebody did something on, only. */
+const MINDS_LEAVING = `(()=>{if(!navigator.userActivation?.hasBeenActive)return false;const event=document.createEvent('BeforeUnloadEvent');event.initEvent('beforeunload',false,true);dispatchEvent(event);return event.defaultPrevented||event.returnValue!==''})()`;
+/** Has a page ask nothing once told `newton-leave`, by the session or by the adapter as it closes the tab. Handlers run in the
+ * order they came, so this one is there before the page's own. */
+const LEAVES_QUIETLY = `{let leaves=false;addEventListener('newton-leave',()=>{leaves=true});addEventListener('beforeunload',event=>{if(leaves)event.stopImmediatePropagation()})}`;
+const LEAVES_ANYWAY = `dispatchEvent(new Event('newton-leave'))`;
+/** Takes the address of a link that the next click would open in a tab of its own, after the page's own handlers and unless
+ * they took the click. LINK_TAKEN ends the watch and returns the address. */
+const TAKES_LINK = `(()=>{globalThis.newtonLink?.();let url;const take=event=>{
+  if(!event.isTrusted||event.defaultPrevented||event.button!==0)return;
+  const link=event.composedPath().find(node=>node instanceof HTMLAnchorElement||node instanceof HTMLAreaElement);
+  if(!link||!link.href||link.hasAttribute('download')||!/^https?:$/.test(link.protocol))return;
+  const target=(link.target||document.querySelector('base[target]')?.target||'').toLowerCase();
+  if(target!=='_blank'&&!event.metaKey&&!event.ctrlKey)return;
+  event.preventDefault();url=link.href;
+};
+addEventListener('click',take);const timer=setTimeout(()=>removeEventListener('click',take),10000);
+globalThis.newtonLink=()=>{clearTimeout(timer);removeEventListener('click',take);delete globalThis.newtonLink;return url};})()`;
+const LINK_TAKEN = `globalThis.newtonLink?.()`;
 const PARSE_WAIT_MS = 10_000;
 /** Ends the wait for parsing at PARSE_WAIT_MS, leaving up to five seconds of the budget, and at least a quarter, to read the page. */
 function parseDeadline(context: CommandContext): number {

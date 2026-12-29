@@ -3,6 +3,7 @@ import path from "node:path";
 import { EngineError } from "@newton-browser/core";
 import { ensureConfigDirectory, configDirectory, loadBrowserPreference, profileStoreDirectory } from "../config.ts";
 import { discoverBrowserExecutable, type BrowserFamily } from "./browser-discovery.ts";
+import { privateBrowserExecutable } from "./private-app.ts";
 import { collectOrphanedIdentities, openProfileStore } from "./profile-store.ts";
 import fs from "node:fs";
 import { LoginSource } from "./login-source.ts";
@@ -32,14 +33,14 @@ export function createDefaultEngineHost(env: NodeJS.ProcessEnv = process.env): E
 
   const connect = async (sourceId?: string, display?: BrowserDisplay) => {
     const family = resolveFamily(browser, env);
-    const executable = discoverBrowserExecutable({family,...(env.NEWTON_BROWSER_BROWSER_EXECUTABLE?{explicitPath:env.NEWTON_BROWSER_BROWSER_EXECUTABLE}:{}),env});
+    const executable = browserOf(family, env);
     if(!executable)throw new Error('configured_browser_unavailable');
     const source = await LoginSource.open(store, sourceRoot, sourceId ?? configuredSource ?? "default", family);
     const clone = await source.clone();
     const through = await proxy();
     const connection = await ownedEngineConnection({
       ...(through ? { proxyServer: through.proxyServer } : {}),
-      executablePath: executable.path,
+      executablePath: privateBrowserExecutable(executable, directory),
       browserFamily: family,
       profileStore: store,
       identityId: clone.identity.id,
@@ -63,11 +64,11 @@ export function createDefaultEngineHost(env: NodeJS.ProcessEnv = process.env): E
   // Sign-in for a shared login source runs as an ordinary session; Done publishes, anything else cancels.
   const maintenance: LoginMaintenance = { async begin(sourceId, display) {
     const family = resolveFamily(browser, env);
-    const executable = discoverBrowserExecutable({family,...(env.NEWTON_BROWSER_BROWSER_EXECUTABLE?{explicitPath:env.NEWTON_BROWSER_BROWSER_EXECUTABLE}:{}),env});
+    const executable = browserOf(family, env);
     if(!executable)throw new Error('configured_browser_unavailable');
     const source = await LoginSource.open(store, sourceRoot, sourceId, family);
     const through = await proxy();
-    const runtime = await source.beginMaintenance(executable.path, true, display, through?.proxyServer);
+    const runtime = await source.beginMaintenance(privateBrowserExecutable(executable, directory), true, display, through?.proxyServer);
     return { connection: { ...engineConnectionFromRuntime(runtime), ...(through ? { whyNotLoaded: through.why } : {}) }, async finish(publish) {
       if (!publish) { await source.cancelMaintenance(runtime); return undefined; }
       return { generation: (await source.publish(runtime)).generation };
@@ -103,6 +104,10 @@ export function collectOrphanedSessionCopies(env: NodeJS.ProcessEnv, liveNamespa
   }
   return collectOrphanedIdentities(store, { keep, liveNamespaces: new Set(liveNamespaces), unleasedStaleAfterMs: 30 * 60_000 });
 }
+
+const browserOf = (family: BrowserFamily, env: NodeJS.ProcessEnv) => discoverBrowserExecutable({ family, ...(env.NEWTON_BROWSER_BROWSER_EXECUTABLE ? { explicitPath: env.NEWTON_BROWSER_BROWSER_EXECUTABLE } : {}), env });
+/** The browser sessions run here. */
+export const installedBrowser = (env: NodeJS.ProcessEnv = process.env) => browserOf(resolveFamily(loadBrowserPreference({ directory: configDirectory(env), env }), env), env);
 
 export function resolveFamily(preference: "auto" | BrowserFamily, env: NodeJS.ProcessEnv): BrowserFamily {
   if (preference !== "auto") return preference;

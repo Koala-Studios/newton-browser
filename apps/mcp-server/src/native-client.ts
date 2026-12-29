@@ -7,6 +7,8 @@ const nativeTrace=diagnosticChannel('newton-browser.native-command');
 let nextTraceConnection=0;
 /** How long the add-on may take to answer. */
 const ANSWER_MS=10_000;
+/** Commands the other side takes at once (it ends a connection that sends more), and how many more may wait for a turn. */
+const PENDING_LIMIT=64,WAITING_LIMIT=4_096;
 
 type Value=Record<string,unknown>;
 export type NativeHello=Readonly<{epoch:string;digest:string;protocolMajor:1;capabilities:readonly string[]}>;
@@ -31,6 +33,9 @@ export async function connectNative(advertisement:string,expectedInstanceId?:str
   if(info.endpoint!==endpoint)throw new Error('native_advertisement_invalid');
   const socket=net.connect(endpoint),controller=new AbortController();
   const pending=new Map<number,{resolve(value:Value):void;reject(error:Error):void;timer:ReturnType<typeof setTimeout>;method:string}>();
+  // The other side takes PENDING_LIMIT at once and ends a connection that sends more, so what is over it waits its turn.
+  const waiting:{issue():void;reject(error:Error):void}[]=[];
+  const next=()=>{while(waiting.length&&pending.size<PENDING_LIMIT)waiting.shift()!.issue();};
   const listeners=new Set<(message:Value)=>void>();let nextId=1,greetingReceived=false;
   let greeted!:(value:NativeHello)=>void,failed!:(error:Error)=>void;
   const greeting=new Promise<NativeHello>((resolve,reject)=>{greeted=resolve;failed=reject;});void greeting.catch(()=>{});
@@ -38,7 +43,7 @@ export async function connectNative(advertisement:string,expectedInstanceId?:str
   const close=(error=new Error('connection_lost'))=>{
     if(controller.signal.aborted)return;
     controller.abort(error);failed(error);
-    for(const [id,record] of pending){trace(id,record.method,'closed');clearTimeout(record.timer);record.reject(error);}pending.clear();listeners.clear();channel?.close();
+    for(const [id,record] of pending){trace(id,record.method,'closed');clearTimeout(record.timer);record.reject(error);}pending.clear();for(const item of waiting.splice(0))item.reject(error);listeners.clear();channel?.close();
   };
   channel=new NativeChannel(socket,socket,raw=>{
     if(!raw||typeof raw!=='object'||Array.isArray(raw)){close();return;}
@@ -59,7 +64,7 @@ export async function connectNative(advertisement:string,expectedInstanceId?:str
     if(hasError===hasResult||(!hasError&&(!message.result||typeof message.result!=='object'||Array.isArray(message.result)))){close(new Error('native_protocol_mismatch'));return;}
     const record=pending.get(Number(message.id));if(!record)return;
     trace(Number(message.id),record.method,hasError?'error':'response');
-    pending.delete(Number(message.id));clearTimeout(record.timer);
+    pending.delete(Number(message.id));clearTimeout(record.timer);next();
     if(hasError){
       const code=typeof message.error==='string'&&/^[a-z_]{1,80}$/.test(message.error)?message.error:'connection_failed';
       // Chrome's reason for a refused attach (the adapter strips page paths), so the cause is visible.
@@ -75,17 +80,23 @@ export async function connectNative(advertisement:string,expectedInstanceId?:str
     return {hello,signal:controller.signal,
       call(method,args,readOnly=false,signal,limitMs=ANSWER_MS){
         if(controller.signal.aborted)return Promise.reject(new Error('connection_lost'));
-        if(pending.size>=64||nextId>=Number.MAX_SAFE_INTEGER)return Promise.reject(new Error('native_command_capacity'));
-        const id=nextId++;
+        if(waiting.length>=WAITING_LIMIT||nextId>=Number.MAX_SAFE_INTEGER)return Promise.reject(new Error('native_command_capacity'));
         const command=method==='command'&&args&&typeof args==='object'?(args as Value).method:method;
         const label=typeof command==='string'&&/^[a-zA-Z][a-zA-Z0-9._]{0,79}$/.test(command)?command:'unknown';
-        return new Promise((resolve,reject)=>{
-          const timer=setTimeout(()=>{trace(id,label,'timeout');settle();pending.delete(id);const error=new Error('native_command_timeout');reject(error);if(!readOnly)close(error);},limitMs);
+        const send=(resolve:(value:Value)=>void,reject:(error:Error)=>void)=>{
+          const id=nextId++;
+          const timer=setTimeout(()=>{trace(id,label,'timeout');settle();pending.delete(id);const error=new Error('native_command_timeout');reject(error);if(!readOnly)close(error);else next();},limitMs);
           const settle=()=>signal?.removeEventListener('abort',ended);
-          const ended=()=>{if(!pending.delete(id))return;clearTimeout(timer);trace(id,label,'ended');settle();reject(signal!.reason);};
+          const ended=()=>{if(!pending.delete(id))return;clearTimeout(timer);trace(id,label,'ended');settle();reject(signal!.reason);next();};
           pending.set(id,{resolve:value=>{settle();resolve(value);},reject:error=>{settle();reject(error);},timer,method:label});trace(id,label,'sent');
           signal?.addEventListener('abort',ended,{once:true});
           void channel.send({type:'request',id,method,args}).catch(()=>close());
+        };
+        return new Promise((resolve,reject)=>{
+          if(!waiting.length&&pending.size<PENDING_LIMIT){send(resolve,reject);return;}
+          const drop=()=>{const at=waiting.indexOf(item);if(at<0)return;waiting.splice(at,1);reject(signal!.reason);};
+          const item={issue(){signal?.removeEventListener('abort',drop);send(resolve,reject);},reject(error:Error){signal?.removeEventListener('abort',drop);reject(error);}};
+          waiting.push(item);signal?.addEventListener('abort',drop,{once:true});
         });
       },
       onEvent(listener){if(listeners.size>=16)throw new Error('native_listener_capacity');listeners.add(listener);return()=>{listeners.delete(listener);};},
